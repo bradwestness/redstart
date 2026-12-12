@@ -218,7 +218,7 @@ internal class ConnectionCoordinator(
         rt.pendingConnectActions.markConnectStarted(epoch, clearPending = switchingTarget)
         val previousConnectJob = prepareForReconnectLocked(prevSnap, switchingTarget, switchingHost, skipSaveCurrentDraft)
         val detachedClient = rt.clientHolder.takeForDisconnect()
-        rt.suppressErrorDialog = isAutoReconnect
+        rt.suppressErrorDialog = isAutoReconnect || p.quietFailure
         rt.hostManager.commitConnectStart(resolvedHost, trimmedUrl, p.cwd, effectiveToken, isAutoReconnect, switchingTarget, switchingHost)
         if (switchingTarget && !switchingHost) {
             val d = rt.draftStore.get(connHostId, p.preferredSessionId)
@@ -312,7 +312,7 @@ internal class ConnectionCoordinator(
             override fun onEvent(event: RedstartEvent) = rt.onHandleEvent(epoch, event)
         }
         val nextClient = runCatching { RedstartClient(trimmedUrl, reqToken, listener) }.getOrElse { err ->
-            handleConnectFailure(err, epoch, null, trimmedUrl, isAutoReconnect)
+            handleConnectFailure(err, epoch, null, trimmedUrl, isAutoReconnect, p.openEditorOnFailure, p.quietFailure)
             return
         }
         if (!rt.clientHolder.installIfCurrent(epoch, rt.connectionEpoch::get, nextClient)) {
@@ -322,7 +322,7 @@ internal class ConnectionCoordinator(
         runCatching {
             bootstrap.completeClientConnect(p, trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen, nextClient)
         }.onFailure { err ->
-            handleConnectFailure(err, epoch, nextClient, trimmedUrl, isAutoReconnect)
+            handleConnectFailure(err, epoch, nextClient, trimmedUrl, isAutoReconnect, p.openEditorOnFailure, p.quietFailure)
         }
     }
 
@@ -415,12 +415,15 @@ internal class ConnectionCoordinator(
         if (lateAction != null) dispatchPendingPostConnectAction(epoch, lateAction, rt.state.value.sessionId)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun handleConnectFailure(
         err: Throwable,
         epoch: Long,
         nextClient: RedstartClient?,
         trimmedUrl: String,
         isAutoReconnect: Boolean,
+        openEditorOnFailure: Boolean = false,
+        quietFailure: Boolean = false,
     ) {
         if (err is SessionSwitchSupersededException) {
             nextClient?.let { handleConnectSuperseded(epoch, it) }
@@ -432,28 +435,47 @@ internal class ConnectionCoordinator(
         }
         if (err is CancellationException) throw err
         if (epoch != rt.connectionEpoch.get()) return
-        commitConnectFailureState(err.message ?: err.toString(), epoch, trimmedUrl, isAutoReconnect)
+        commitConnectFailureState(
+            err.message ?: err.toString(),
+            epoch,
+            trimmedUrl,
+            isAutoReconnect,
+            openEditorOnFailure,
+            quietFailure,
+        )
     }
 
+    @Suppress("LongParameterList")
     internal fun commitConnectFailureState(
         errText: String,
         epoch: Long,
         trimmedUrl: String,
         isAutoReconnect: Boolean,
+        openEditorOnFailure: Boolean = false,
+        quietFailure: Boolean = false,
     ) {
         val vpnNow = rt.vpnMonitor.isVpnCurrentlyActive()
         val missingTailscale = !vpnNow &&
             (TailscaleDetector.isTailscaleUrl(trimmedUrl) || TailscaleDetector.isLikelyUnreachableError(errText))
         var staged: QueuedPrompt? = null
         val applied = rt.updateStateForEpoch(epoch) { cur ->
-            staged = rt.pendingPromptAfterConnect?.takeIf { (!isAutoReconnect || missingTailscale) && it.targetUrl == trimmedUrl }
-            SessionLifecycleReducers.applyConnectError(cur, vpnNow, missingTailscale, isAutoReconnect, errText, staged?.text)
+            staged = rt.pendingPromptAfterConnect?.takeIf { ((!isAutoReconnect && !quietFailure) || missingTailscale) && it.targetUrl == trimmedUrl }
+            SessionLifecycleReducers.applyConnectError(
+                cur,
+                vpnNow,
+                missingTailscale,
+                isAutoReconnect,
+                errText,
+                staged?.text,
+                openEditorOnFailure = openEditorOnFailure,
+                quietFailure = quietFailure,
+            )
         }
         if (!applied) return
         if (staged != null && rt.pendingPromptAfterConnect === staged) rt.pendingPromptAfterConnect = null
         if (epoch == rt.connectionEpoch.get()) {
             rt.stopTurnServiceIfIdle()
-            if (isAutoReconnect && !missingTailscale) scheduleAutoReconnect(epoch)
+            if ((isAutoReconnect || quietFailure) && !missingTailscale) scheduleAutoReconnect(epoch)
         }
     }
 }

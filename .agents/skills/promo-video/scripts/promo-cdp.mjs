@@ -219,6 +219,12 @@ export async function openPromoBrowser({ width = 1440, height = 900, scale = 1 }
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   })()`);
 
+  const hoverSmooth = async (selector, durationMs = 480) => {
+    const pt = await getCenter(selector);
+    if (!pt) throw new Error(`Element not found or invisible: ${selector}`);
+    await moveCursorTo(pt.x, pt.y, durationMs);
+  };
+
   const clickSmooth = async (selector, { moveMs = 460, pauseAfterMs = 260 } = {}) => {
     const pt = await getCenter(selector);
     if (!pt) throw new Error(`Element not found or invisible: ${selector}`);
@@ -332,6 +338,6 @@ export async function openPromoBrowser({ width = 1440, height = 900, scale = 1 }
   };
 
   return {
-    send, evalJs, installCursorOverlay, moveCursorTo, clickSmooth, typeSmooth, waitFor, startRecording, close,
+    send, evalJs, installCursorOverlay, moveCursorTo, hoverSmooth, clickSmooth, typeSmooth, waitFor, startRecording, close,
   };
 }

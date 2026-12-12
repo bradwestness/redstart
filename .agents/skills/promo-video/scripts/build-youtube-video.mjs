@@ -196,8 +196,8 @@ function buildDemoStage({
     filters.push('[s1][phone]overlay=1456:67:shortest=1[s2]');
     cur = 's2';
   } else {
-    filters.push('[0:v]fps=30,scale=1680:1050:flags=lanczos[web]');
-    filters.push(`[${cur}][web]overlay=120:46:shortest=1[s1]`);
+    filters.push('[0:v]fps=30,scale=1440:900:flags=lanczos[web]');
+    filters.push(`[${cur}][web]overlay=240:56:shortest=1[s1]`);
     cur = 's1';
   }
 
@@ -278,9 +278,13 @@ async function main() {
   fs.mkdirSync(opts.inDir, { recursive: true });
 
   if (opts.record) {
-    const recScript = opts.scenario === 'hands-free' ? 'record-hands-free-video.mjs' : 'record-promo-video.mjs';
+    const recScript = opts.scenario === 'hands-free'
+      ? 'record-hands-free-video.mjs'
+      : opts.scenario === 'switch-teleport'
+      ? 'record-switch-teleport-video.mjs'
+      : 'record-promo-video.mjs';
     const recArgs = ['--experimental-websocket', path.join(SCRIPT_DIR, recScript), '--out-dir', opts.inDir];
-    if (opts.withAndroid && opts.scenario !== 'hands-free') recArgs.push('--with-android');
+    if (opts.withAndroid && opts.scenario === 'default') recArgs.push('--with-android');
     execFileSync(process.execPath, recArgs, { stdio: 'inherit' });
   }
 
@@ -436,7 +440,9 @@ async function main() {
     ...(opts.thumbLine2 || timeline.thumbLine2 ? { line2: opts.thumbLine2 || timeline.thumbLine2 } : {}),
     ...(opts.thumbSubtitle || timeline.thumbSubtitle ? { subtitle: opts.thumbSubtitle || timeline.thumbSubtitle } : {}),
     ...(opts.thumbWebSec != null || timeline.thumbWebSec != null ? { webSec: opts.thumbWebSec ?? timeline.thumbWebSec } : {}),
+    ...(timeline.thumbWeb2Sec != null ? { web2Sec: timeline.thumbWeb2Sec } : {}),
     ...(opts.thumbAndroidSec != null || timeline.thumbAndroidSec != null ? { androidSec: opts.thumbAndroidSec ?? timeline.thumbAndroidSec } : {}),
+    ...(Array.isArray(timeline.thumbBadges) ? { badges: timeline.thumbBadges } : {}),
   });
   console.log(`Saved ${thumbPath} (1280x720)`);
   console.log(`Saved ${opts.outMp4} (${totalDur}s, 1920x1080 @ 30fps, AAC 192k, ${sizeMb} MB)`);

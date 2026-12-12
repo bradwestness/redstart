@@ -1,6 +1,6 @@
 //! Trusted peer remote-agent discovery and per-session local CWD tracking helpers for Host A.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -62,6 +62,32 @@ impl RemoteAgentStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = specs;
     }
 
+    /// Merges newly probed remote specs for `refreshed_host_ids` while preserving existing specs
+    /// for other still-enabled peers (preventing transient probe timeouts from tearing down live
+    /// remote-tunnel sessions) and pruning peers no longer in `enabled_host_ids`.
+    pub(crate) fn merge_online_hosts(
+        &self,
+        refreshed: Vec<RemoteAgentSpec>,
+        refreshed_host_ids: &HashSet<String>,
+        enabled_host_ids: &HashSet<String>,
+    ) -> Vec<RemoteAgentSpec> {
+        let mut guard = self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut merged: Vec<RemoteAgentSpec> = guard
+            .iter()
+            .filter(|s| {
+                let hid = s.remote_host_id.to_ascii_lowercase();
+                enabled_host_ids.contains(&hid) && !refreshed_host_ids.contains(&hid)
+            })
+            .cloned()
+            .collect();
+        merged.extend(refreshed);
+        (*guard).clone_from(&merged);
+        merged
+    }
+
     pub(crate) fn find(&self, key: &str) -> Option<RemoteAgentSpec> {
         self.specs
             .lock()
@@ -69,6 +95,15 @@ impl RemoteAgentStore {
             .iter()
             .find(|s| s.id == key)
             .cloned()
+    }
+
+    pub(crate) fn ids(&self) -> HashSet<String> {
+        self.specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|s| s.id.clone())
+            .collect()
     }
 
     pub(crate) fn contains(&self, key: &str) -> bool {
@@ -319,4 +354,112 @@ pub async fn refresh_remote_agents_for_registry(
     let count = discovered.len();
     registry.sync_remote_agents(discovered);
     count
+}
+
+/// Merges single-hop remote agents discovered during `GET /api/fleet/launch-targets` into
+/// `registry` without evicting live remote-tunnel handles for enabled peers whose probe timed out.
+/// Returns `true` when at least one online sibling peer was merged.
+pub(crate) fn sync_remote_agents_from_launch_hosts(
+    registry: &AgentRegistry,
+    peers: &[FleetPeerRecord],
+    self_host: &crate::fleet_sessions_types::LaunchHostInfo,
+    hosts: &[crate::fleet_sessions_types::LaunchHostInfo],
+) -> bool {
+    let default_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let enabled_host_ids: HashSet<String> = peers
+        .iter()
+        .map(|p| p.host_id.as_deref().unwrap_or(&p.id).to_ascii_lowercase())
+        .collect();
+    let mut refreshed_host_ids = HashSet::new();
+    let mut synced = Vec::new();
+    for h in hosts.iter().filter(|h| !h.is_self && h.online) {
+        let Some(peer_rec) = peers.iter().find(|p| {
+            p.host_id
+                .as_deref()
+                .unwrap_or(&p.id)
+                .eq_ignore_ascii_case(&h.host_id)
+        }) else {
+            continue;
+        };
+        refreshed_host_ids.insert(h.host_id.to_ascii_lowercase());
+        for a in &h.agents {
+            if a.remote_host_id.is_some() || a.id.trim().is_empty() {
+                continue;
+            }
+            synced.push(RemoteAgentSpec {
+                id: build_remote_agent_id(&h.host_id, &h.host_name, &a.id),
+                label: a.name.clone(),
+                peer: peer_rec.clone(),
+                remote_host_id: h.host_id.clone(),
+                remote_host_name: h.host_name.clone(),
+                remote_agent_id: a.id.clone(),
+                self_host_id: self_host.host_id.clone(),
+                self_host_name: self_host.host_name.clone(),
+                default_cwd: default_cwd.clone(),
+            });
+        }
+    }
+    if refreshed_host_ids.is_empty() {
+        return false;
+    }
+    registry
+        .remote_specs
+        .merge_online_hosts(synced, &refreshed_host_ids, &enabled_host_ids);
+    registry.prune_removed_remote_handles();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_spec(host_id: &str, agent: &str) -> RemoteAgentSpec {
+        RemoteAgentSpec {
+            id: format!("remote:{host_id}:{agent}"),
+            label: agent.to_owned(),
+            peer: FleetPeerRecord {
+                id: host_id.to_owned(),
+                host_id: Some(host_id.to_owned()),
+                name: host_id.to_owned(),
+                web_url: "http://127.0.0.1:9123/".to_owned(),
+                ws_url: "ws://127.0.0.1:9123/acp".to_owned(),
+                token: None,
+                tailnet_dns_name: None,
+                mac_address: None,
+                wol_broadcast: None,
+                role: None,
+                enabled: true,
+                source: crate::fleet_store::PeerSource::Manual,
+                tailscale_tags: Vec::new(),
+                created_at: 0,
+                updated_at: 0,
+            },
+            remote_host_id: host_id.to_owned(),
+            remote_host_name: host_id.to_owned(),
+            remote_agent_id: agent.to_owned(),
+            self_host_id: "self".to_owned(),
+            self_host_name: "self".to_owned(),
+            default_cwd: PathBuf::from("."),
+        }
+    }
+
+    #[test]
+    fn merge_online_hosts_preserves_transient_offline_peer_and_prunes_disabled() {
+        let store = RemoteAgentStore::default();
+        store.replace(vec![
+            test_spec("gpu-box", "qwen"),
+            test_spec("build-box", "codex"),
+            test_spec("retired-box", "claude"),
+        ]);
+        let refreshed = vec![test_spec("build-box", "gemini")];
+        let refreshed_ids = HashSet::from(["build-box".to_owned()]);
+        let enabled_ids = HashSet::from(["gpu-box".to_owned(), "build-box".to_owned()]);
+
+        let merged = store.merge_online_hosts(refreshed, &refreshed_ids, &enabled_ids);
+        let ids: HashSet<String> = merged.into_iter().map(|s| s.id).collect();
+        assert!(ids.contains("remote:gpu-box:qwen"));
+        assert!(ids.contains("remote:build-box:gemini"));
+        assert!(!ids.contains("remote:build-box:codex"));
+        assert!(!ids.contains("remote:retired-box:claude"));
+    }
 }

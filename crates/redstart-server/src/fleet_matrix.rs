@@ -135,7 +135,7 @@ fn match_mesh_peer<'a>(
     })
 }
 
-async fn probe_peer_manifest(
+pub(crate) async fn probe_peer_manifest(
     peer: &FleetPeerRecord,
     self_host_id: &str,
 ) -> Option<HostManifestResponse> {
@@ -152,7 +152,11 @@ async fn probe_peer_manifest(
         return None;
     }
     let bytes = read_bounded_bytes(resp, 128 * 1024).await.ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let manifest: HostManifestResponse = serde_json::from_slice(&bytes).ok()?;
+    if manifest.host_id.trim().eq_ignore_ascii_case(self_host_id) {
+        return None;
+    }
+    Some(manifest)
 }
 
 /// Collects self + all enabled trusted/mesh peers with their OS, arch, agents, and repo presence.

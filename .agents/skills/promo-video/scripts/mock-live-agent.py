@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 AGENT_KIND = sys.argv[1] if len(sys.argv) > 1 else "agy"
@@ -89,6 +90,8 @@ CANCEL_EVENTS: dict[str, threading.Event] = {}
 PERM_WAITERS: dict[str, queue.Queue] = {}
 REQ_QUEUE: queue.Queue = queue.Queue()
 SESSION_HISTORIES: dict[str, list[dict]] = {}
+SESSION_CWDS: dict[str, str] = {}
+SESSION_REMOTE_MCP: dict[str, str] = {}
 
 
 def emit(obj: dict) -> None:
@@ -179,13 +182,44 @@ def request_permission(sid: str, title: str, command: str, cancel_ev: threading.
         PERM_WAITERS.pop(pid, None)
 
 
-def maybe_touch_demo_file(prompt_text: str) -> tuple[str, str] | None:
-    """Applies a safe, visible edit inside the sandbox repo so Git Changes updates live."""
-    root = Path(DEMO_CWD)
+def call_remote_ws_mcp(mcp_url: str, tool_name: str, arguments: dict) -> dict | None:
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool_name, "arguments": arguments},
+    }).encode("utf-8")
+    req = urllib.request.Request(mcp_url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def maybe_touch_demo_file(prompt_text: str, session_cwd: str, remote_mcp_url: str | None = None) -> tuple[str, str] | None:
+    """Applies a safe, visible edit inside the sandbox repo (or via reverse redstart-remote-ws tunnel)."""
+    low = prompt_text.lower()
+    if remote_mcp_url:
+        read_res = call_remote_ws_mcp(remote_mcp_url, "ws_read", {"path": "src/rate_limit.rs"})
+        raw_txt = (((read_res or {}).get("result") or {}).get("content") or [{}])[0].get("text", "")
+        if "pub fn remaining_tokens" not in raw_txt:
+            addition = (
+                "\n    pub fn remaining_tokens(&self, ip: IpAddr) -> f64 {\n"
+                "        let map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());\n"
+                "        map.get(&ip).map_or(self.burst, |(tokens, _)| *tokens)\n"
+                "    }\n"
+            )
+            old_tail = "            Err(Duration::from_secs_f64((1.0 - *tokens) / self.refill_per_sec))\n        }\n    }\n}"
+            new_tail = "            Err(Duration::from_secs_f64((1.0 - *tokens) / self.refill_per_sec))\n        }\n    }\n" + addition + "}"
+            edit_res = call_remote_ws_mcp(remote_mcp_url, "ws_edit", {
+                "path": "src/rate_limit.rs", "old_text": old_tail, "new_text": new_tail,
+            })
+            if not ((edit_res or {}).get("result") or {}).get("isError", True):
+                return ("src/rate_limit.rs", addition.strip())
+        return None
+    root = Path(session_cwd)
     if not str(root).startswith("/tmp/"):
         return None
-    low = prompt_text.lower()
-    if HOST_PROFILE == "gpu-box" and (root / "worker" / "batcher.py").exists():
+    if (root / "worker" / "batcher.py").exists():
         target = root / "worker" / "batcher.py"
         marker = "def max_concurrent_batches"
         cur = target.read_text()
@@ -198,7 +232,7 @@ def maybe_touch_demo_file(prompt_text: str) -> tuple[str, str] | None:
             target.write_text(cur + addition)
             return ("worker/batcher.py", addition.strip())
     elif (root / "src" / "rate_limit.rs").exists() and any(
-        k in low for k in ("add", "edit", "fix", "metric", "header", "retry", "burst", "refactor", "implement")
+        k in low for k in ("add", "edit", "fix", "metric", "header", "retry", "burst", "refactor", "implement", "remaining_tokens", "helper")
     ):
         target = root / "src" / "rate_limit.rs"
         marker = "pub fn remaining_tokens"
@@ -290,9 +324,18 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
     global TOOL_SEQ
     cancel_ev = threading.Event()
     CANCEL_EVENTS[sid] = cancel_ev
+    session_cwd = SESSION_CWDS.get(sid) or DEMO_CWD
+    remote_mcp_url = SESSION_REMOTE_MCP.get(sid)
+    root = Path(session_cwd)
+    is_remote_tunnel = bool(remote_mcp_url)
+    is_rust_repo = is_remote_tunnel or (root / "Cargo.toml").exists() or (root / "src" / "rate_limit.rs").exists()
+    is_gpu = (HOST_PROFILE == "gpu-box") and not is_rust_repo
+    is_teleported = (HOST_PROFILE == "gpu-box") and is_rust_repo and (not is_remote_tunnel)
     low = prompt_text.lower()
-    needs_perm = any(k in low for k in ("approve", "permission", "deploy", "run", "test", "bench", "cargo", "pytest"))
-    is_gpu = HOST_PROFILE == "gpu-box"
+    is_handoff = any(k in low for k in ("handoff", "continuing from", "teleported", "session handoff", "worktree"))
+    needs_perm = (not is_handoff) and any(
+        k in low for k in ("approve", "permission", "deploy", "run", "test", "bench", "cargo", "pytest")
+    )
 
     try:
         steps = [
@@ -303,9 +346,9 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
         emit_update(sid, {"sessionUpdate": "plan", "entries": steps})
 
         thought = (
-            f"Checking `{Path(DEMO_CWD).name}` on `{HOST_PROFILE}` to handle: {prompt_text[:120]}"
+            f"Checking `{root.name}` via `{AGENT_INFO[0]}` on `{HOST_PROFILE}`..."
         )
-        if not stream_text(sid, "agent_thought_chunk", thought, cancel_ev, delay=0.025):
+        if not stream_text(sid, "agent_thought_chunk", thought, cancel_ev, delay=0.02):
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled", "sessionId": sid}})
             return
 
@@ -314,7 +357,7 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
         t1 = f"tc-live-{TOOL_SEQ}"
         read_target = "worker/batcher.py" if is_gpu else "src/rate_limit.rs"
         emit_update(sid, {"sessionUpdate": "tool_call", "toolCallId": t1, "title": f"Read {read_target}", "kind": "read", "status": "in_progress"})
-        if sleep_cancelable(0.65, cancel_ev):
+        if sleep_cancelable(0.55, cancel_ev):
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled", "sessionId": sid}})
             return
         emit_update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": t1, "status": "completed"})
@@ -324,13 +367,13 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
         emit_update(sid, {"sessionUpdate": "plan", "entries": steps})
 
         # Optional real sandbox edit so Git Changes lights up live
-        edited = maybe_touch_demo_file(prompt_text)
+        edited = maybe_touch_demo_file(prompt_text, session_cwd, remote_mcp_url)
         if edited:
             rel_path, snippet = edited
             TOOL_SEQ += 1
             t2 = f"tc-live-{TOOL_SEQ}"
             emit_update(sid, {"sessionUpdate": "tool_call", "toolCallId": t2, "title": f"Edit {rel_path}", "kind": "edit", "status": "in_progress"})
-            if sleep_cancelable(0.85, cancel_ev):
+            if sleep_cancelable(0.75, cancel_ev):
                 emit({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled", "sessionId": sid}})
                 return
             emit_update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": t2, "status": "completed"})
@@ -360,7 +403,22 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
             steps[2]["status"] = "completed"
             emit_update(sid, {"sessionUpdate": "plan", "entries": steps})
 
-            if edited:
+            if edited and is_remote_tunnel:
+                rel_path, _ = edited
+                reply = (
+                    f"Updated `{rel_path}` on **`workstation`** using **`{AGENT_INFO[0]}` via `gpu-box`** (files stayed put over Redstart's tunnel):\n\n"
+                    f"```rust\n{snippet}\n```\n\n"
+                    f"- **Workspace:** Live diff applied directly in `workstation` → `~/projects/beacon-api`.\n"
+                    f"- **Verification:** `{cmd_str}` exited `0` (`15/15` tests passed)."
+                )
+            elif is_teleported:
+                reply = (
+                    f"Verified all **4 teleported dirty files** natively on **`gpu-box`** (zero `git push` required):\n\n"
+                    f"- `src/rate_limit.rs` (`remaining_tokens` helper intact)\n"
+                    f"- `tests/rate_limit_tests.rs`, `src/metrics.rs`, and `docs/rate-limits.md` preserved cleanly\n"
+                    f"- **Native build:** `{cmd_str}` exited `0` (`15/15` passed, `0` warnings on `gpu-box`)."
+                )
+            elif edited:
                 rel_path, _ = edited
                 lang = "python" if rel_path.endswith(".py") else "rust"
                 reply = (
@@ -387,9 +445,11 @@ def run_prompt_turn(req_id, sid: str, prompt_text: str) -> None:
             reply = f"Skipped running `{cmd_str}` on **`{HOST_PROFILE}`** as requested — ready for your next instruction."
 
         emit_update(sid, {"sessionUpdate": "usage_update", "size": 200000, "used": 48600, "cost": {"amount": 0.21, "currency": "USD"}})
-        if not stream_text(sid, "agent_message_chunk", reply, cancel_ev, delay=0.032):
+        if not stream_text(sid, "agent_message_chunk", reply, cancel_ev, delay=0.026):
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled", "sessionId": sid}})
             return
+        if sid in SESSION_HISTORIES:
+            SESSION_HISTORIES[sid].append({"user": prompt_text, "agent": reply})
 
         emit({
             "jsonrpc": "2.0",
@@ -457,6 +517,7 @@ def main() -> None:
                     "agentInfo": {"name": AGENT_INFO[0], "version": AGENT_INFO[1]},
                     "agentCapabilities": {
                         "loadSession": True,
+                        "mcpCapabilities": {"http": True},
                         "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}, "close": {}},
                         "promptCapabilities": {"image": True, "audio": True, "embeddedContext": True},
                     },
@@ -466,7 +527,12 @@ def main() -> None:
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"sessions": SESSIONS}})
         elif method == "session/load":
             sid = params.get("sessionId") or SESSIONS[0]["sessionId"]
-            replay_curated_session(sid)
+            if sid in SESSION_HISTORIES:
+                for turn in SESSION_HISTORIES[sid]:
+                    emit_update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": turn["user"]}})
+                    emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": turn["agent"]}})
+            else:
+                replay_curated_session(sid)
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": CONFIG_OPTIONS}})
         elif method == "session/resume":
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": CONFIG_OPTIONS}})
@@ -474,6 +540,10 @@ def main() -> None:
             NEW_SEQ += 1
             sid = f"{HOST_PROFILE}-{AGENT_KIND}-live-{NEW_SEQ}"
             cwd = params.get("cwd") or DEMO_CWD
+            SESSION_CWDS[sid] = cwd
+            for srv in params.get("mcpServers") or []:
+                if isinstance(srv, dict) and srv.get("name") == "redstart-remote-ws" and isinstance(srv.get("url"), str):
+                    SESSION_REMOTE_MCP[sid] = srv["url"]
             SESSIONS.insert(0, {"sessionId": sid, "title": "New session", "cwd": cwd, "updatedAt": int(time.time())})
             SESSION_HISTORIES[sid] = []
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": sid, "configOptions": CONFIG_OPTIONS}})
@@ -481,7 +551,9 @@ def main() -> None:
             NEW_SEQ += 1
             sid = f"{HOST_PROFILE}-{AGENT_KIND}-fork-{NEW_SEQ}"
             cwd = params.get("cwd") or DEMO_CWD
+            SESSION_CWDS[sid] = cwd
             SESSIONS.insert(0, {"sessionId": sid, "title": "Forked session", "cwd": cwd, "updatedAt": int(time.time())})
+            SESSION_HISTORIES[sid] = []
             emit({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": sid, "configOptions": CONFIG_OPTIONS}})
         elif method == "session/set_config_option":
             cid = params.get("configId")

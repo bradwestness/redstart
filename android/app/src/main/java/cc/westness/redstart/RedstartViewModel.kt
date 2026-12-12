@@ -250,7 +250,17 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             if (needsVpnNow) {
                 _state.update { it.copy(connectionState = "Waiting for Tailscale", needsTailscaleReminder = true) }
             }
-            connect(savedUrl, saved.cwd, saved.token, saved.hostName, preferredSessionId = saved.sessionId, isAutoReconnect = needsVpnNow)
+            connection.connectInternal(
+                HostConnectParams(
+                    url = savedUrl,
+                    cwd = saved.cwd,
+                    token = saved.token,
+                    hostName = saved.hostName,
+                    preferredSessionId = saved.sessionId,
+                    quietFailure = true,
+                ),
+                isAutoReconnect = needsVpnNow,
+            )
         } else {
             lanDiscovery.start()
             _state.update { it.copy(showConnectionEditor = true) }

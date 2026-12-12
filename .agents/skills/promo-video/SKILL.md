@@ -39,6 +39,20 @@ Outputs in `/tmp/redstart-promo-out/`:
 - `youtube-thumbnail.png` — Crisp `1280×720` YouTube thumbnail composited from real captured Web & Android frames
 - `promo-web.mp4`, `promo-android.mp4`, `promo-side-by-side.mp4`, `timeline.json` — Raw synced assets for re-editing
 
+## Switch Agent vs. Move to Host Demo (`--scenario switch-teleport`)
+
+Desktop Web 1:1 walkthrough contrasting **Switch agent** (mid-session handoff / remote agent tunnel
+where files stay on `workstation`) against **Move to host** (peer-to-peer Worktree Teleport that
+bundles commits, dirty WIP, and hidden checkpoints to `gpu-box` with zero `git push`), plus a
+dual-modal `1280×720` YouTube thumbnail:
+
+```bash
+node --experimental-websocket .agents/skills/promo-video/scripts/build-youtube-video.mjs \
+  --record --scenario switch-teleport \
+  --in-dir /tmp/redstart-switch-teleport-out \
+  --out /tmp/redstart-switch-teleport-out/redstart-switch-teleport-youtube.mp4
+```
+
 ## Hands-Free Mode Feature Demo (`--scenario hands-free` + `brad-voice`)
 
 Records the real Android OLED Hands-Free Mode (`HandsFreeModeOverlay`) side-by-side with Desktop

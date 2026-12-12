@@ -242,20 +242,44 @@ class AndroidSecurityAndLifecycleTest {
             isGenerating = true,
             activityLabel = "Thinking…",
         )
-        val next = SessionLifecycleReducers.applyConnectError(
+        val savedHostErr = SessionLifecycleReducers.applyConnectError(
             current = cur,
             vpnActive = true,
             missingTailscale = false,
             isAutoReconnect = false,
             errorText = "bad cwd",
         )
-        assertFalse(next.isConnected)
-        assertFalse(next.isLoadingSession)
-        assertFalse(next.isGenerating)
-        assertNull(next.activityLabel)
-        assertEquals("Connection failed", next.connectionState)
-        assertEquals("bad cwd", next.errorDialogMessage)
-        assertTrue(next.showConnectionEditor)
+        assertFalse(savedHostErr.isConnected)
+        assertFalse(savedHostErr.isLoadingSession)
+        assertFalse(savedHostErr.isGenerating)
+        assertNull(savedHostErr.activityLabel)
+        assertEquals("Connection failed", savedHostErr.connectionState)
+        assertEquals("bad cwd", savedHostErr.errorDialogMessage)
+        assertFalse(savedHostErr.showConnectionEditor)
+
+        val quietStartupErr = SessionLifecycleReducers.applyConnectError(
+            current = cur.copy(errorDialogMessage = "stale async connect error"),
+            vpnActive = true,
+            missingTailscale = false,
+            isAutoReconnect = false,
+            errorText = "network waking up",
+            quietFailure = true,
+        )
+        assertEquals("Disconnected", quietStartupErr.connectionState)
+        assertNull(quietStartupErr.errorDialogMessage)
+        assertFalse(quietStartupErr.showConnectionEditor)
+
+        val settingsSubmitErr = SessionLifecycleReducers.applyConnectError(
+            current = cur,
+            vpnActive = true,
+            missingTailscale = false,
+            isAutoReconnect = false,
+            errorText = "bad url",
+            openEditorOnFailure = true,
+        )
+        assertEquals("Connection failed", settingsSubmitErr.connectionState)
+        assertEquals("bad url", settingsSubmitErr.errorDialogMessage)
+        assertTrue(settingsSubmitErr.showConnectionEditor)
     }
 
     @Test
