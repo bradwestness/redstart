@@ -8,6 +8,7 @@ import uniffi.redstart_core.McpServerConfig
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.SessionInfo
 import uniffi.redstart_core.SlashCommandInfo
+import uniffi.redstart_core.coreParseContextUsage
 import java.net.URLEncoder
 
 data class SessionCatalogUi(
@@ -213,50 +214,23 @@ object SessionHostApi {
         }
     }
 
-    private fun JSONObject.firstULong(vararg keys: String): ULong? {
-        for (key in keys) {
-            if (has(key) && !isNull(key)) {
-                val v = optLong(key, -1L)
-                if (v >= 0L) return v.toULong()
-            }
-        }
-        return null
-    }
-
-    private fun JSONObject.firstDouble(vararg keys: String): Double? {
-        for (key in keys) {
-            if (has(key) && !isNull(key)) {
-                val v = optDouble(key)
-                if (v.isFinite()) return v
-            }
-        }
-        return null
-    }
-
-    private fun JSONObject.firstCleanString(vararg keys: String): String? {
-        for (key in keys) {
-            optCleanString(key)?.let { return it }
-        }
-        return null
-    }
-
-    private fun parseSnapshotUsage(u: JSONObject): SessionUsageUi? {
-        val parsed = SessionUsageUi(
-            usedTokens = u.firstULong("used_tokens", "usedTokens", "used"),
-            maxTokens = u.firstULong("max_tokens", "maxTokens", "size"),
-            inputTokens = u.firstULong("input_tokens", "inputTokens"),
-            outputTokens = u.firstULong("output_tokens", "outputTokens"),
-            thoughtTokens = u.firstULong("thought_tokens", "thoughtTokens"),
-            cachedReadTokens = u.firstULong("cached_read_tokens", "cachedReadTokens"),
-            cachedWriteTokens = u.firstULong("cached_write_tokens", "cachedWriteTokens"),
-            costAmount = u.firstDouble("cost_amount", "costAmount"),
-            costCurrency = u.firstCleanString("cost_currency", "costCurrency"),
-            rateLimitLabel = u.firstCleanString("rate_limit_label", "rateLimitLabel"),
-            rateLimitStatus = u.firstCleanString("rate_limit_status", "rateLimitStatus"),
-            rateLimitUtilization = u.firstDouble("rate_limit_utilization", "rateLimitUtilization"),
-            rateLimitResetsAt = u.firstCleanString("rate_limit_resets_at", "rateLimitResetsAt"),
+    internal fun parseSnapshotUsage(u: JSONObject): SessionUsageUi? {
+        val core = coreParseContextUsage(u.toString()) ?: return null
+        return SessionUsageUi(
+            usedTokens = core.usedTokens,
+            maxTokens = core.maxTokens,
+            inputTokens = core.inputTokens,
+            outputTokens = core.outputTokens,
+            thoughtTokens = core.thoughtTokens,
+            cachedReadTokens = core.cachedReadTokens,
+            cachedWriteTokens = core.cachedWriteTokens,
+            costAmount = core.costAmount,
+            costCurrency = core.costCurrency,
+            rateLimitLabel = core.rateLimitLabel,
+            rateLimitStatus = core.rateLimitStatus,
+            rateLimitUtilization = core.rateLimitUtilization,
+            rateLimitResetsAt = core.rateLimitResetsAt,
         )
-        return parsed.takeIf { it.usedTokens != null || it.rateLimitUtilization != null || it.rateLimitStatus != null }
     }
 
     private fun parseSlashCommands(arr: JSONArray?): List<SlashCommandInfo> {
@@ -339,7 +313,7 @@ object SessionHostApi {
     }
 
     private fun mergeLivePermission(out: MutableList<TimelineItem>, d: TimelineItem.Permission) {
-        val idx = out.indexOfFirst { it is TimelineItem.Permission && it.requestId == d.requestId }
+        val idx = out.indexOfFirst { it is TimelineItem.Permission && it.rawRequestIdJson == d.rawRequestIdJson }
         if (idx >= 0) {
             val existing = out[idx] as TimelineItem.Permission
             out[idx] = d.copy(

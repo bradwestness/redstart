@@ -412,3 +412,40 @@ appHooks.renderConfigOptions = renderConfigOptions;
 appHooks.closeConfigPopover = closeConfigPopover;
 appHooks.openConfigPopover = openConfigPopover;
 appHooks.openNewSessionDialog = openNewSessionDialog;
+
+const asOptionStr = (v: unknown): string =>
+  typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : '');
+
+function buildLegacyOption(
+  id: 'mode' | 'model',
+  name: string,
+  container: unknown,
+  keys: readonly [string, string, 'id' | 'modelId'],
+): ConfigOption | null {
+  if (!isRecord(container)) return null;
+  const list = container[keys[0]];
+  if (!Array.isArray(list) || !list.length) return null;
+  const pick = (e: unknown): string =>
+    isRecord(e) ? (asOptionStr(e[keys[2]]) || asOptionStr(e.id)) : '';
+  const options = list.flatMap((e) =>
+    isRecord(e) ? [{ value: pick(e), name: asOptionStr(e.name) || pick(e) }] : []
+  );
+  return options.length
+    ? { id, name, currentValue: asOptionStr(container[keys[1]]) || pick(list[0]), options }
+    : null;
+}
+
+export function extractConfigOptions(res: unknown): ConfigOption[] {
+  if (!isRecord(res)) return [];
+  if (Array.isArray(res.configOptions) && res.configOptions.length) {
+    return res.configOptions.map(normalizeConfigOption).filter((o): o is ConfigOption => !!o);
+  }
+  return [
+    buildLegacyOption('mode', 'Mode', res.modes, ['availableModes', 'currentModeId', 'id']),
+    buildLegacyOption('model', 'Model', res.models, [
+      'availableModels',
+      'currentModelId',
+      'modelId',
+    ]),
+  ].filter((o): o is ConfigOption => o !== null);
+}

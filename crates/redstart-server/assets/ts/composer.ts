@@ -1,6 +1,6 @@
 /** Composer submission, prompt RPC dispatch, optimistic rollback, and keyboard/stop controls. */
 import { rpcCall } from '@rs/api';
-import { renderPendingAttachments } from '@rs/attachments';
+import { renderPendingAttachments, restoreFailedComposerDraft } from '@rs/attachments';
 import { executeLocalSlashCommand, parseLocalSlashCommand } from '@rs/commands';
 import { handleComposerArrowKey, resetComposerHistoryNav } from '@rs/composer_wrap';
 import { $, getErrorMessage, isRecord } from '@rs/dom';
@@ -26,7 +26,7 @@ import { extractComposerAttachments } from '@rs/user_attachments';
 import { pttState, stopPtt } from '@rs/voice';
 
 export const TRANSIENT_BUSY_RE =
-  /being cancell?ed|wait for it to finish|already running|in progress|session is busy|active turn|concurrent/i;
+  /^\s*busy\s*$|being cancell?ed|during cancel|wait for it to finish|already running|(?:prompt|turn|request) in progress|session(?: is)? busy|session_busy|agent is busy|currently busy|active turn|turn is running|concurrent (?:prompt|turn|session)/i;
 
 export interface DispatchPromptOptions {
   text: string;
@@ -54,27 +54,7 @@ function clearComposerInput(input: HTMLTextAreaElement, clearAttachments: boolea
   if (state.sessionId) state.drafts.delete(state.sessionId);
 }
 
-export function restoreFailedComposerDraft(
-  rawText: string,
-  images: readonly PendingImage[],
-  files: readonly PendingFile[],
-  targetSid: string | null = null,
-): void {
-  if (targetSid && state.sessionId !== targetSid) {
-    const prev = state.drafts.get(targetSid) ?? { text: '', images: [], files: [] };
-    state.drafts.set(targetSid, {
-      text: prev.text.trim() ? prev.text : (rawText || ''),
-      images: prev.images.length ? prev.images : images.slice(),
-      files: prev.files.length ? prev.files : files.slice(),
-    });
-    return;
-  }
-  const input = $<HTMLTextAreaElement>('rs-prompt-input');
-  if (input && !input.value.trim() && rawText) input.value = rawText;
-  if (!state.pendingImages.length && images.length) state.pendingImages = images.slice();
-  if (!state.pendingFiles.length && files.length) state.pendingFiles = files.slice();
-  renderPendingAttachments();
-}
+export { restoreFailedComposerDraft };
 
 export function removeOptimisticPromptItem(
   sid: string | null,
@@ -195,6 +175,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
   plan.renderPlanBar();
   (state.isReplaying && Array.isArray(state.replayBuffer) ? state.replayBuffer : state.items)
     .push(optimisticItem);
+  state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
   plan.updateJumpLatestBtn();
   upsertLocalSession(sid, { cwd: promptCwd }, true);
   state.localPromptSessions.set(sid, token);
@@ -222,7 +203,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
     if (stopReason === 'queued' || stopReason === 'steered') {
       switchedAway = true;
       if (stopReason === 'queued') removeOptimisticPromptItem(sid, optimisticItem, token);
-      if (stopReason === 'steered' && state.sessionId === sid) setActive('Steering…');
+      if (stopReason === 'steered' && state.sessionId === sid && isLatest()) setActive('Steering…');
     } else {
       clearOptimisticSteeredFlag(sid, optimisticItem, token);
       if (isLatest()) {
@@ -301,11 +282,19 @@ export async function handleComposerSubmit(e: Event): Promise<void> {
     state.sessionId && (state.isGenerating || state.activeTurns.has(state.sessionId)),
   );
   clearComposerInput(input, true);
-  if (activeTurn && prefs.busySendMode !== 'interrupt') {
+  if (
+    activeTurn && prefs.busySendMode !== 'interrupt' &&
+    state.ws?.readyState === WebSocket.OPEN && !state.isReplaying
+  ) {
     void enqueuePrompt(state.sessionId, { text, images, files });
     return mentions.renderSlashPopup();
   }
-  await dispatchPrompt({ text, images, files, interrupt: activeTurn });
+  await dispatchPrompt({
+    text,
+    images,
+    files,
+    interrupt: activeTurn && prefs.busySendMode === 'interrupt',
+  });
 }
 
 export function bindComposerEvents(): void {

@@ -55,7 +55,7 @@ object SessionHistoryReconciler {
         is TimelineItem.Tool -> if (item.toolCallId.isNotBlank()) "tool:${item.toolCallId}" else ""
         is TimelineItem.Subagent -> if (item.subagentId.isNotBlank()) "subagent:${item.subagentId}" else ""
         is TimelineItem.Elicitation -> "elicitation:${item.requestIdJson}"
-        is TimelineItem.Permission -> "perm:${item.requestId}"
+        is TimelineItem.Permission -> "perm:${item.rawRequestIdJson}"
         is TimelineItem.SystemDivider -> "divider:${item.label}"
         is TimelineItem.Chat -> if (item.sender == "You") {
             ""
@@ -297,11 +297,36 @@ object SessionHistoryReconciler {
         )
     }
 
+    fun cancelOpenInteractiveItems(items: List<TimelineItem>): List<TimelineItem> {
+        var changed = false
+        val updated = items.map { item ->
+            when {
+                item is TimelineItem.Permission && item.resolvedLabel == null -> {
+                    changed = true
+                    item.copy(resolvedLabel = "Cancelled")
+                }
+                item is TimelineItem.Elicitation && item.resolvedLabel == null -> {
+                    changed = true
+                    item.copy(resolvedLabel = "Cancelled")
+                }
+                else -> item
+            }
+        }
+        return if (changed) updated else items
+    }
+
     fun applyCompletedStats(
         current: RedstartUiState,
         completedStats: TurnStats,
         computedThoughtMs: Long?,
+        stopReason: String? = null,
     ): RedstartUiState {
+        val reason = stopReason?.takeIf { it.isNotBlank() && it != "end_turn" }
+        val effectiveStats = if (reason != null && completedStats.stopReason == null) {
+            completedStats.copy(stopReason = reason)
+        } else {
+            completedStats
+        }
         val list = current.items.toMutableList()
         val lastUserIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
         val lastAgentIdx = list.indexOfLast { it is TimelineItem.Chat && it.sender == "Agent" }
@@ -309,11 +334,18 @@ object SessionHistoryReconciler {
         if (lastAgentIdx >= 0) {
             val agentItem = list[lastAgentIdx] as TimelineItem.Chat
             list[lastAgentIdx] = agentItem.copy(
-                stats = TurnTelemetryApi.mergeCompletedStatsPreservingTelemetry(agentItem.stats, completedStats),
+                stats = TurnTelemetryApi.mergeCompletedStatsPreservingTelemetry(agentItem.stats, effectiveStats),
                 thoughtDurationMs = agentItem.thoughtDurationMs ?: computedThoughtMs,
             )
         }
-        return current.copy(items = list, isGenerating = false, activityLabel = null)
+        return current.copy(
+            items = cancelOpenInteractiveItems(list),
+            planSteps = finalizePlanSteps(current.planSteps, stopReason ?: "end_turn"),
+            isGenerating = false,
+            activityLabel = null,
+            activeTurns = current.sessionId?.let { current.activeTurns - it } ?: current.activeTurns,
+            hapticEventSeq = current.hapticEventSeq + 1,
+        )
     }
 
     fun rollbackSessionSelection(
@@ -380,10 +412,11 @@ object SessionHistoryReconciler {
             }
         }
         return current.copy(
-            items = list,
+            items = cancelOpenInteractiveItems(list),
             planSteps = finalizePlanSteps(current.planSteps, stopReason),
             isGenerating = false,
             activityLabel = null,
+            activeTurns = current.sessionId?.let { current.activeTurns - it } ?: current.activeTurns,
             hapticEventSeq = current.hapticEventSeq + 1,
         )
     }
@@ -416,6 +449,8 @@ object SessionHistoryReconciler {
             items[i] = when (val item = items[i]) {
                 is TimelineItem.Tool -> if (isTerminalToolStatus(item.status)) item else item.copy(status = "cancelled")
                 is TimelineItem.Subagent -> if (isTerminalToolStatus(item.status)) item else item.copy(status = "cancelled")
+                is TimelineItem.Permission -> if (item.resolvedLabel != null) item else item.copy(resolvedLabel = "Cancelled")
+                is TimelineItem.Elicitation -> if (item.resolvedLabel != null) item else item.copy(resolvedLabel = "Cancelled")
                 else -> item
             }
         }

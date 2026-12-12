@@ -1,6 +1,7 @@
 package cc.westness.redstart
 
 import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ internal fun MainDrawerContent(
         modals.unifiedSnapshot,
         modals.unifiedFilters,
         state.sessionSearchQuery,
+        state.searchSnippets,
         state.sessions,
         state.pinnedSessionIds,
         state.archivedSessionIds,
@@ -36,7 +38,8 @@ internal fun MainDrawerContent(
         buildUnifiedDrawerSessions(state, modals.unifiedSnapshot, modals.unifiedFilters)
     }
 
-    ModalDrawerSheet {
+    val drawerInteractive = drawerState.targetValue == DrawerValue.Open
+    ModalDrawerSheet(modifier = Modifier.suppressBehindDrivingMode(!drawerInteractive)) {
         UnifiedDrawerHeader(
             onClose = { scope.launch { drawerState.close() } },
             onNewSession = {
@@ -49,11 +52,10 @@ internal fun MainDrawerContent(
             ?: state.availableAgents.map { FleetSessionAgentUi(it.id, it.label) }
         UnifiedSearchAndFilterBar(
             searchQuery = state.sessionSearchQuery,
+            drawerOpen = drawerInteractive,
             onSearchChange = { q ->
                 vm.updateSessionSearch(q)
-                if (state.isConnected) {
-                    vm.fleet.updateSearchQuery(if (q.trim().length >= 2) q else "")
-                }
+                vm.fleet.updateSearchQuery(if (q.trim().length >= 2) q else "")
             },
             filters = modals.unifiedFilters,
             onFiltersChange = { next ->
@@ -65,13 +67,16 @@ internal fun MainDrawerContent(
         )
         UnifiedSessionList(
             sessions = unifiedSessionsFiltered,
-            activeTab = modals.unifiedFilters.tab,
+            filters = modals.unifiedFilters,
+            selfHostId = modals.unifiedSnapshot?.selfHostId,
             hostErrors = modals.unifiedSnapshot?.errors.orEmpty(),
             activeSessionId = state.sessionId,
             activeAgentId = state.activeAgentId,
             showHostTag = modals.unifiedSnapshot?.hasMultipleHosts == true,
             showAgentTag = drawerAgents.size > 1,
             searchQuery = state.sessionSearchQuery,
+            searchSnippets = state.searchSnippets,
+            knownSessions = modals.unifiedSnapshot?.sessions.orEmpty(),
             fleetState = state.fleet,
             worktrees = state.worktrees,
             onSelect = { item ->
@@ -196,5 +201,5 @@ private fun buildUnifiedDrawerSessions(
             )
         }
     }
-    return UnifiedMenuLogic.filterSessions(base, filters, state.sessionSearchQuery)
+    return UnifiedMenuLogic.filterSessions(base, filters, state.sessionSearchQuery, state.searchSnippets)
 }

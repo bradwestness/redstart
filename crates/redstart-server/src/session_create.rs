@@ -7,6 +7,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json};
 use serde_json::json;
+use tracing::warn;
 
 use crate::auth::{CapabilitySet, RequestAuth};
 use crate::fleet_sessions_types::{CreateSessionRequest, CreateSessionResponse};
@@ -113,9 +114,11 @@ pub(crate) async fn create_session_handler(
                 .into_response();
         }
     };
+    // Protect the newly created user session from auto-close before `prepared` drops.
+    agent_handle.note_user_session_created(&prepared.session_id);
 
     if let Some(db) = state.db().await {
-        let _ = db
+        if let Err(err) = db
             .upsert_meta(
                 &prepared.session_id,
                 None,
@@ -123,10 +126,18 @@ pub(crate) async fn create_session_handler(
                 req.title.as_deref(),
                 Some(&cwd),
             )
-            .await;
-        let _ = db
+            .await
+        {
+            warn!(session_id = %prepared.session_id, error = %err, "Failed saving newly created session metadata");
+        }
+        if let Err(err) = db
             .record_session_agent(&prepared.session_id, &agent_id)
-            .await;
+            .await
+        {
+            warn!(session_id = %prepared.session_id, agent_id = %agent_id, error = %err, "Failed recording agent for newly created session");
+        }
+    } else {
+        warn!(session_id = %prepared.session_id, agent_id = %agent_id, "Database unavailable while persisting newly created session metadata");
     }
     crate::mcp::broadcast_client_refresh(&state.phone_action_tx, "refresh_sessions");
     Json(CreateSessionResponse {

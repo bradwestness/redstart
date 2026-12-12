@@ -52,6 +52,7 @@ export interface AnchoredEphemerals {
 
 export const MIN_CHUNK_OVERLAP_CHARS = 3;
 export const MIN_FALLBACK_OVERLAP_CHARS = 4;
+export const MIN_CONTAINMENT_OVERLAP_CHARS = 24;
 export const MAX_CHUNK_OVERLAP_WINDOW = 65536;
 export const MAX_FALLBACK_OVERLAP_WINDOW = 8192;
 
@@ -133,10 +134,15 @@ export function mergeStreamingTextOverlap(
 ): string {
   const base = String(existing || '');
   const delta = String(incoming || '');
-  if (!delta) return base;
-  if (!base) return delta;
-  if (Array.isArray(chunks) && chunks.length) {
-    if (delta.length >= MIN_CHUNK_OVERLAP_CHARS && base.endsWith(delta)) return base;
+  if (!delta || !base) return base || delta;
+  const hasChunks = Array.isArray(chunks) && chunks.length > 0;
+  const minOverlap = hasChunks ? MIN_CHUNK_OVERLAP_CHARS : MIN_FALLBACK_OVERLAP_CHARS;
+  if (delta.length >= minOverlap && base.endsWith(delta)) return base;
+  if (base.length >= minOverlap && delta.startsWith(base)) return delta;
+  if (hasChunks) {
+    if (
+      chunks.length >= 2 && delta.length >= MIN_CONTAINMENT_OVERLAP_CHARS && base.includes(delta)
+    ) return base;
     const maxLen = Math.min(base.length, delta.length, MAX_CHUNK_OVERLAP_WINDOW);
     const boundaries = new Set<number>();
     let accLen = 0;
@@ -147,14 +153,11 @@ export function mergeStreamingTextOverlap(
     }
     if (!boundaries.size) return base + delta;
     const { matched, lps } = computeSuffixPrefixMatchKmp(base, delta, maxLen);
-    if (lps) {
-      for (let k = matched; k >= MIN_CHUNK_OVERLAP_CHARS; k = lps[k - 1] ?? 0) {
-        if (boundaries.has(k)) return base + delta.slice(k);
-      }
+    for (let k = lps ? matched : 0; lps && k >= MIN_CHUNK_OVERLAP_CHARS; k = lps[k - 1] ?? 0) {
+      if (boundaries.has(k)) return base + delta.slice(k);
     }
     return base + delta;
   }
-  if (delta.length >= MIN_FALLBACK_OVERLAP_CHARS && base.endsWith(delta)) return base;
   const { matched } = computeSuffixPrefixMatchKmp(base, delta, MAX_FALLBACK_OVERLAP_WINDOW);
   return matched >= MIN_FALLBACK_OVERLAP_CHARS ? base + delta.slice(matched) : base + delta;
 }

@@ -2,15 +2,163 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
+use tracing::warn;
 
 use crate::agent::AgentHandle;
+use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 use crate::plan_store::CanonicalPlanStep;
+use crate::registry::AgentActiveTurn;
 use crate::session_reconcile::SnapshotItem;
 
 pub(crate) const MAX_IN_FLIGHT_LOADS: usize = 128;
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct OpenSessionRequest {
+    pub(crate) agent_id: Option<String>,
+    pub(crate) cwd: Option<String>,
+    #[serde(default)]
+    pub(crate) mcp_servers: Vec<Value>,
+}
+
+/// Complete host-owned session snapshot returned by `POST /api/sessions/{id}/open` and
+/// `GET /api/sessions/{id}/snapshot`.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct SessionSnapshotResponse {
+    pub session_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub loaded_from_agent: bool,
+    pub short_circuited: bool,
+    pub replay_seq: u64,
+    pub items: Vec<SnapshotItem>,
+    pub plan: Vec<CanonicalPlanStep>,
+    pub config_options: Vec<Value>,
+    pub available_commands: Vec<Value>,
+    pub usage: Option<Value>,
+    pub active_turn: Option<AgentActiveTurn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_elicitations: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_permissions: Vec<Value>,
+}
+
+pub(crate) fn validate_session_id(raw: &str) -> Result<String, (StatusCode, &'static str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "session_id must not be empty"));
+    }
+    if trimmed.len() > MAX_RPC_SESSION_ID_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "session_id exceeds maximum allowed length",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(crate) fn empty_snapshot_response(
+    session_id: String,
+    agent_id: String,
+    agent: &AgentHandle,
+) -> SessionSnapshotResponse {
+    SessionSnapshotResponse {
+        session_id,
+        agent_id,
+        replay_seq: agent.latest_seq(),
+        available_commands: agent.cached_available_commands(),
+        ..SessionSnapshotResponse::default()
+    }
+}
+
+pub(crate) fn merge_replay_usage(
+    usage_state: &mut Option<redstart_protocol::ContextUsage>,
+    usage_json: &mut Option<Value>,
+    frame: &Value,
+    raw_usage: Option<&Value>,
+    meta: Option<&Value>,
+) {
+    if let Some(parsed) = redstart_protocol::parse_context_usage(frame) {
+        match usage_state {
+            Some(acc) => acc.merge(&parsed),
+            None => *usage_state = Some(parsed),
+        }
+    }
+    let mut map = usage_json
+        .take()
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if let Some(Value::Object(inc)) = raw_usage {
+        for (k, v) in inc {
+            if v.is_null() {
+                continue;
+            }
+            if matches!(k.as_str(), "size" | "contextWindow") && v.as_u64().is_none_or(|n| n == 0) {
+                continue;
+            }
+            if k == "_meta" {
+                merge_meta_object(&mut map, v);
+            } else {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if let Some(m) = meta {
+        merge_meta_object(&mut map, m);
+    }
+    if let Some(st) = usage_state {
+        if st.used_tokens > 0 || st.max_tokens > 0 {
+            map.insert("used".to_owned(), serde_json::json!(st.used_tokens));
+        }
+        if st.max_tokens > 0 {
+            map.insert("size".to_owned(), serde_json::json!(st.max_tokens));
+        }
+        for (k, opt) in [
+            ("inputTokens", st.input_tokens),
+            ("outputTokens", st.output_tokens),
+            ("thoughtTokens", st.thought_tokens),
+            ("cachedReadTokens", st.cached_read_tokens),
+            ("cachedWriteTokens", st.cached_write_tokens),
+        ] {
+            if let Some(n) = opt {
+                map.insert(k.to_owned(), serde_json::json!(n));
+            }
+        }
+        if let Some(amount) = st.cost_amount {
+            let currency = st.cost_currency.as_deref().unwrap_or("USD");
+            map.insert(
+                "cost".to_owned(),
+                serde_json::json!({ "amount": amount, "currency": currency }),
+            );
+        }
+    }
+    if !map.is_empty() {
+        *usage_json = Some(Value::Object(map));
+    }
+}
+
+fn merge_meta_object(dst: &mut serde_json::Map<String, Value>, incoming: &Value) {
+    let Some(inc_obj) = incoming.as_object() else {
+        return;
+    };
+    let entry = dst
+        .entry("_meta".to_owned())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if let Some(dst_meta) = entry.as_object_mut() {
+        for (k, v) in inc_obj {
+            if k != "usage" && !v.is_null() {
+                dst_meta.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
 /// Shared result of a single-flight `session/load` operation.
 #[derive(Clone)]
 pub(crate) struct AgentLoadOutcome {
@@ -87,6 +235,12 @@ impl SessionLoadCoordinator {
                 (existing.clone(), None)
             } else {
                 if guard.len() >= MAX_IN_FLIGHT_LOADS {
+                    warn!(
+                        agent_id,
+                        session_id,
+                        in_flight = guard.len(),
+                        "SessionLoadCoordinator saturated; falling back to persisted snapshot"
+                    );
                     return None;
                 }
                 let (tx, rx) = watch::channel(None);
@@ -111,6 +265,10 @@ impl SessionLoadCoordinator {
                 return Some(outcome);
             }
         }
+        warn!(
+            agent_id,
+            session_id, "SessionLoadCoordinator leader exited without publishing outcome"
+        );
         None
     }
 }

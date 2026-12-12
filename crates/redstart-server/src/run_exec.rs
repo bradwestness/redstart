@@ -236,7 +236,7 @@ async fn dispatch_prepared_run(
     let tok = active_ctx_token.as_deref();
     let (preempt_gen, preempt_rx) = agent.subscribe_preempt(&session.session_id);
     let still_active = is_run_attempt_active(db, run).await;
-    if !still_active || *preempt_rx.borrow() != preempt_gen {
+    if !still_active || preempt_rx.borrow().generation != preempt_gen {
         abort_preempted_run(coord, db, run, tok, still_active).await;
         return;
     }

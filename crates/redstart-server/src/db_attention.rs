@@ -154,17 +154,14 @@ impl ServerDb {
         {
             return Ok(());
         }
-        let now_secs = now_epoch_secs();
         sqlx::query(
             "INSERT INTO session_meta (session_id, pinned, archived, agent_id, updated_at)
-             VALUES (?1, 0, 0, ?2, ?3)
+             VALUES (?1, 0, 0, ?2, 0)
              ON CONFLICT(session_id) DO UPDATE SET
-                 agent_id = ?2,
-                 updated_at = MAX(session_meta.updated_at, ?3)",
+                 agent_id = ?2",
         )
         .bind(sid)
         .bind(&aid)
-        .bind(now_secs)
         .execute(self.pool())
         .await?;
         Ok(())

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.RedstartClient
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +55,8 @@ internal class ViewModelRuntime(
     val cancelledPendingQueueIds: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     val epochHostIds: ConcurrentHashMap<Long, String> = ConcurrentHashMap()
+    private val cachedSessionConfigOptions: ConcurrentHashMap<String, Pair<Long, List<ConfigOptionInfo>>> =
+        ConcurrentHashMap()
     val connectSetupLock: Any = Any()
 
     @Volatile var connectJob: Job? = null
@@ -115,4 +118,18 @@ internal class ViewModelRuntime(
 
     fun matchesActiveSessionForEpoch(epoch: Long, eventSessionId: String): Boolean =
         epoch == connectionEpoch.get() && matchesActiveSession(eventSessionId)
+
+    fun cacheConfigOptions(epoch: Long, sessionId: String, options: List<ConfigOptionInfo>) {
+        if (sessionId.isBlank()) return
+        if (cachedSessionConfigOptions.size >= 64) {
+            cachedSessionConfigOptions.entries.removeIf { it.value.first != epoch }
+            if (cachedSessionConfigOptions.size >= 64) cachedSessionConfigOptions.clear()
+        }
+        cachedSessionConfigOptions[sessionId] = epoch to options
+    }
+
+    fun cachedConfigOptions(epoch: Long, sessionId: String): List<ConfigOptionInfo>? {
+        val entry = cachedSessionConfigOptions[sessionId] ?: return null
+        return if (entry.first == epoch) entry.second else null
+    }
 }

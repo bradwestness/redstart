@@ -396,12 +396,40 @@ class MultiHostRound3RegressionTest {
             vmState.update { it.copy(activeHostId = "host-b", sessionId = "sess-b", isConnected = true) }
 
             vm.eventCoordinator.handleEvent(2L, RedstartEvent.AvailableCommands("sess-b", listOf(SlashCommandInfo("status", "Show status"))))
-            vm.eventCoordinator.handleEvent(2L, RedstartEvent.ConfigOptionsUpdated(listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))))
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.ConfigOptionsUpdated("sess-b", listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))))
+            // Background session config and usage events must NOT overwrite active session "sess-b".
+            vm.eventCoordinator.handleEvent(2L, RedstartEvent.ConfigOptionsUpdated("sess-other", listOf(ConfigOptionInfo("mode", "Mode", null, "plan", emptyList()))))
+            vm.eventCoordinator.handleEvent(
+                2L,
+                RedstartEvent.UsageUpdated(
+                    sessionId = "sess-other", usedTokens = 999u, maxTokens = 9999u,
+                    inputTokens = null, outputTokens = null, thoughtTokens = null,
+                    cachedReadTokens = null, cachedWriteTokens = null,
+                    costAmount = null, costCurrency = null,
+                    rateLimitLabel = null, rateLimitStatus = null,
+                    rateLimitUtilization = null, rateLimitResetsAt = null,
+                ),
+            )
+            // Account-wide rate-limit update (sessionId = null) DOES apply to active session.
+            vm.eventCoordinator.handleEvent(
+                2L,
+                RedstartEvent.UsageUpdated(
+                    sessionId = null, usedTokens = 0u, maxTokens = 0u,
+                    inputTokens = null, outputTokens = null, thoughtTokens = null,
+                    cachedReadTokens = null, cachedWriteTokens = null,
+                    costAmount = null, costCurrency = null,
+                    rateLimitLabel = "5h", rateLimitStatus = "allowed",
+                    rateLimitUtilization = 0.01, rateLimitResetsAt = null,
+                ),
+            )
             vm.eventCoordinator.handleEvent(2L, RedstartEvent.AuthRequired("Sign in", listOf(AuthMethodInfo("m1", "Token", null, "token"))))
             vm.eventCoordinator.handleEvent(2L, RedstartEvent.ProtocolError("Visible error"))
 
             assertEquals(1, vm.state.value.slashCommands.size)
             assertEquals(1, vm.state.value.configOptions.size)
+            assertEquals("code", vm.state.value.configOptions.first().currentValue)
+            assertEquals(null, vm.state.value.usedTokens)
+            assertEquals(0.01, vm.state.value.sessionUsage?.rateLimitUtilization ?: -1.0, 0.0001)
             assertNotNull(vm.state.value.pendingAuthPrompt)
             assertEquals(1, vm.state.value.items.size)
         } finally {

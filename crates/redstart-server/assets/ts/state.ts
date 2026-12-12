@@ -38,7 +38,7 @@ export interface AppHooks {
   openFileHistory: (path: string) => void;
   openWorkspaceInspector: (skipPolling?: boolean) => void;
   refreshInspector: (force?: boolean) => Promise<void> | void;
-  refreshSessions: () => Promise<void>;
+  refreshSessions: () => Promise<boolean | void>;
   refreshCurrentSessionSnapshotSilently: () => Promise<void>;
   selectSession: (meta: SessionRecord, silent?: boolean) => Promise<void>;
   startNewSession: (cwd?: string | null) => Promise<string | null>;
@@ -262,6 +262,9 @@ export function createInitialState(): WebState {
     refreshSessionsSeq: 0,
     activeTurnsTimer: null,
     activeTurnsSeq: 0,
+    activeTurnsSynced: false,
+    activeTurnsSyncedSeq: 0,
+    clearedActiveTurnsAt: new Map(),
     lastActiveTurnsSig: '',
     wsLiveEventSeq: 0,
     openSessionPromise: null,

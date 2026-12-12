@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 
 /**
  * Lightweight on-device SQLite FTS4 full-text index of conversation turns, scoped by `host_id`
@@ -45,6 +46,9 @@ class SessionSearchIndex(
         if (oldVersion < 3) {
             migrateToV3(db)
         }
+        if (oldVersion < 4) {
+            migrateToV4(db)
+        }
     }
 
     private fun createSchemaV3(db: SQLiteDatabase) {
@@ -65,11 +69,30 @@ class SessionSearchIndex(
                 host_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
                 indexed_at INTEGER NOT NULL,
+                title TEXT,
+                cwd TEXT,
                 PRIMARY KEY (host_id, session_id)
             )
             """.trimIndent(),
         )
     }
+
+    private fun migrateToV4(db: SQLiteDatabase) {
+        if (!columnExists(db, "indexed_sessions", "title")) {
+            db.execSQL("ALTER TABLE indexed_sessions ADD COLUMN title TEXT")
+        }
+        if (!columnExists(db, "indexed_sessions", "cwd")) {
+            db.execSQL("ALTER TABLE indexed_sessions ADD COLUMN cwd TEXT")
+        }
+    }
+
+    private fun columnExists(db: SQLiteDatabase, tableName: String, columnName: String): Boolean =
+        db.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == columnName) return true
+            }
+            false
+        }
 
     private fun tableExists(db: SQLiteDatabase, tableName: String): Boolean =
         db.rawQuery(
@@ -164,6 +187,8 @@ class SessionSearchIndex(
         sessionId: String,
         items: List<TimelineItem>,
         hostId: String = DEFAULT_HOST_ID,
+        title: String? = null,
+        cwd: String? = null,
     ) {
         val pairs = items.mapNotNull { item ->
             if (item is TimelineItem.Chat && item.body.isNotBlank()) {
@@ -172,7 +197,7 @@ class SessionSearchIndex(
                 null
             }
         }
-        indexSessionMessages(sessionId, pairs, hostId)
+        indexSessionMessages(sessionId, pairs, hostId, title = title, cwd = cwd)
     }
 
     /**
@@ -182,9 +207,13 @@ class SessionSearchIndex(
         sessionId: String,
         messages: List<Pair<String, String>>,
         hostId: String = DEFAULT_HOST_ID,
+        title: String? = null,
+        cwd: String? = null,
     ) {
         if (sessionId.isBlank()) return
         val scopedHost = normalizeHostKey(hostId)
+        val cleanTitle = title?.trim()?.ifEmpty { null }
+        val cleanCwd = cwd?.trim()?.ifEmpty { null }
         synchronized(dbLock) {
             if (closed) return
             runCatching {
@@ -207,21 +236,21 @@ class SessionSearchIndex(
                             db.insert("session_turns", null, values)
                         }
                     }
-                    val marker = ContentValues().apply {
-                        put("host_id", scopedHost)
-                        put("session_id", sessionId)
-                        put("indexed_at", System.currentTimeMillis())
-                    }
-                    db.insertWithOnConflict(
-                        "indexed_sessions",
-                        null,
-                        marker,
-                        SQLiteDatabase.CONFLICT_REPLACE,
+                    val nowMs = System.currentTimeMillis()
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO indexed_sessions (host_id, session_id, indexed_at, title, cwd) VALUES (?, ?, ?, ?, ?)",
+                        arrayOf<Any?>(scopedHost, sessionId, nowMs, cleanTitle, cleanCwd),
+                    )
+                    db.execSQL(
+                        "UPDATE indexed_sessions SET indexed_at = ?, title = COALESCE(?, title), cwd = COALESCE(?, cwd) WHERE host_id = ? AND session_id = ?",
+                        arrayOf<Any?>(nowMs, cleanTitle, cleanCwd, scopedHost, sessionId),
                     )
                     db.setTransactionSuccessful()
                 } finally {
                     runCatching { db.endTransaction() }
                 }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed indexing session $sessionId for host $scopedHost", err)
             }
         }
     }
@@ -279,9 +308,12 @@ class SessionSearchIndex(
                 val db = readableDatabase
                 db.rawQuery(
                     """
-                    SELECT host_id, session_id, snippet(session_turns, '', '', '…', 3, 14)
-                    FROM session_turns
-                    WHERE body MATCH ?
+                    SELECT t.host_id, t.session_id, snippet(session_turns, '', '', '…', 3, 14),
+                           i.title, i.cwd
+                    FROM session_turns t
+                    LEFT JOIN indexed_sessions i
+                        ON i.host_id = t.host_id AND i.session_id = t.session_id
+                    WHERE t.body MATCH ?
                     LIMIT ?
                     """.trimIndent(),
                     arrayOf(ftsQuery, (limit * 2).toString()),
@@ -294,8 +326,18 @@ class SessionSearchIndex(
                             ?.replace(Regex("\\s+"), " ")
                             ?.trim()
                             .orEmpty()
+                        val title = cursor.getString(3)?.trim()?.ifEmpty { null }
+                        val cwd = cursor.getString(4)?.trim()?.ifEmpty { null }
                         if (snippet.isNotEmpty() && seen.add(key)) {
-                            results.add(LocalFleetSearchHit(hostId = hid, sessionId = sid, snippet = snippet))
+                            results.add(
+                                LocalFleetSearchHit(
+                                    hostId = hid,
+                                    sessionId = sid,
+                                    snippet = snippet,
+                                    title = title,
+                                    cwd = cwd,
+                                ),
+                            )
                         }
                     }
                 }
@@ -328,8 +370,9 @@ class SessionSearchIndex(
     private fun normalizeHostKey(raw: String): String = raw.trim().ifBlank { DEFAULT_HOST_ID }
 
     companion object {
+        private const val TAG = "SessionSearchIndex"
         private const val DB_NAME = "redstart_search.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val MAX_BODY_CHARS = 8_000
         const val DEFAULT_HOST_ID = "_default"
     }

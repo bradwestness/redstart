@@ -11,7 +11,7 @@ fn preempt_tracker_is_monotonic_across_pruning_and_pins_subscribers() {
         let _ = tracker.preempt(&format!("s-cold-{i}"));
     }
     // Active subscriber must NEVER be evicted, and its generation stays intact.
-    assert_eq!(*hot_rx.borrow(), hot_gen);
+    assert_eq!(hot_rx.borrow().generation, hot_gen);
     assert_eq!(tracker.current_gen("s-hot"), hot_gen);
 
     // Even after a session is dropped and pruned, recreating it must NEVER reuse its old gen.
@@ -128,4 +128,97 @@ fn retryable_busy_classifier_respects_elapsed_window_and_omp_dialect() {
     assert!(is_session_not_found_error(&extract_error_detail(
         &omp_missing
     )));
+}
+
+#[tokio::test]
+async fn evaluate_session_load_reply_rejects_errors_and_timeouts_but_allows_already_loaded() {
+    use crate::agent_prompt_wait::evaluate_session_load_reply;
+
+    let (tx_ok, rx_ok) = oneshot::channel();
+    let _ = tx_ok.send(json!({"jsonrpc":"2.0","id":"l1","result":{}}));
+    assert!(
+        evaluate_session_load_reply(
+            tokio::time::timeout(Duration::from_secs(1), rx_ok).await,
+            "s-1",
+            "l1"
+        )
+        .is_ok()
+    );
+
+    let (tx_al, rx_al) = oneshot::channel();
+    let _ = tx_al.send(json!({"jsonrpc":"2.0","id":"l2","error":{"code":-32000,"message":"Session already loaded"}}));
+    assert!(
+        evaluate_session_load_reply(
+            tokio::time::timeout(Duration::from_secs(1), rx_al).await,
+            "s-1",
+            "l2"
+        )
+        .is_ok()
+    );
+
+    let (tx_err, rx_err) = oneshot::channel();
+    let _ = tx_err.send(json!({"jsonrpc":"2.0","id":"l3","error":{"code":-32000,"message":"Session permanently deleted"}}));
+    let err = evaluate_session_load_reply(
+        tokio::time::timeout(Duration::from_secs(1), rx_err).await,
+        "s-1",
+        "l3",
+    )
+    .expect_err("explicit RPC error must fail");
+    assert!(err.contains("Session permanently deleted"));
+
+    let (tx_drop, rx_drop) = oneshot::channel::<Value>();
+    drop(tx_drop);
+    assert!(
+        evaluate_session_load_reply(
+            tokio::time::timeout(Duration::from_secs(1), rx_drop).await,
+            "s-1",
+            "l4"
+        )
+        .is_err()
+    );
+
+    let (_tx_hang, rx_hang) = oneshot::channel::<Value>();
+    assert!(
+        evaluate_session_load_reply(
+            tokio::time::timeout(Duration::from_millis(5), rx_hang).await,
+            "s-1",
+            "l5"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn preempt_tracker_distinguishes_cancel_vs_steer_and_preserves_cancel_across_pipelined_steer() {
+    let tracker = SessionPreemptTracker::default();
+    let (g1, rx1) = tracker.preempt_and_subscribe_with_kind("s-k", PreemptKind::Steer);
+    assert_eq!(
+        *rx1.borrow(),
+        PreemptState {
+            generation: g1,
+            last_cancel_gen: 0,
+        }
+    );
+    let g2 = tracker.preempt("s-k");
+    assert_eq!(
+        *rx1.borrow(),
+        PreemptState {
+            generation: g2,
+            last_cancel_gen: g2,
+        }
+    );
+    assert_eq!(rx1.borrow().kind_since(g1), PreemptKind::Cancel);
+
+    // A subsequent Steer must NOT erase the earlier Cancel for waiters from `g1`.
+    let (g3, rx3) = tracker.preempt_and_subscribe_with_kind("s-k", PreemptKind::Steer);
+    assert_eq!(
+        *rx1.borrow(),
+        PreemptState {
+            generation: g3,
+            last_cancel_gen: g2,
+        }
+    );
+    assert_eq!(rx1.borrow().kind_since(g1), PreemptKind::Cancel);
+    // Waiters created at `g2` only saw the later Steer (`g3`).
+    assert_eq!(rx3.borrow().kind_since(g2), PreemptKind::Steer);
 }

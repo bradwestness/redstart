@@ -172,6 +172,68 @@ class FleetCommandCenterTest {
     }
 
     @Test
+    fun mergeFederatedSearchHitsDeduplicatesServerHostIdPreservesTitlesAndMarksDefaultSelf() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val idx = SessionSearchIndex(ctx)
+        try {
+            val uuid = "3ab8c54b-d008-48d4-8867-111122223333"
+            idx.indexSessionMessages(
+                uuid,
+                listOf("Agent" to "let's check bazzite statusline"),
+                hostId = "local-bazzite-profile",
+                title = "Statusline branch fix",
+                cwd = "/home/brad/source/statusline",
+            )
+            idx.indexSessionMessages(
+                "self-default-sess",
+                listOf("You" to "let's check local default"),
+                hostId = SessionSearchIndex.DEFAULT_HOST_ID,
+                title = "Local default title",
+            )
+
+            val localHits = idx.searchAllHosts("check", limit = 10)
+            val snap = RedstartUiState(
+                activeHostId = "host-mac",
+                hostName = "Mac",
+                url = "wss://mac.ts.net/ws",
+                savedHosts = listOf(
+                    SavedHostProfile(id = "host-mac", name = "Mac", baseUrl = "wss://mac.ts.net/ws", serverHostId = "mac"),
+                    SavedHostProfile(id = "local-bazzite-profile", name = "bazzite", baseUrl = "wss://bazzite.ts.net/ws", serverHostId = "bazzite"),
+                ),
+            )
+            val remote = listOf(
+                FleetSearchHitUi(
+                    hostId = "bazzite",
+                    hostName = "bazzite",
+                    hostWebUrl = "https://bazzite.ts.net",
+                    hostWsUrl = "wss://bazzite.ts.net/ws",
+                    isSelf = false,
+                    sessionId = uuid,
+                    sessionTitle = "Statusline branch fix",
+                    snippet = "Remote bazzite match",
+                ),
+            )
+            val merged = FleetMergeHelpers.mergeFederatedSearchHits(snap, remote, localHits)
+            assertEquals("serverHostId vs saved profile id must deduplicate", 2, merged.size)
+            val bazziteHit = merged.first { it.sessionId == uuid }
+            assertFalse("live remote hit must win over cached duplicate", bazziteHit.fromLocalIndex)
+            assertEquals("Statusline branch fix", bazziteHit.sessionTitle)
+            val defaultSelfHit = merged.first { it.sessionId == "self-default-sess" }
+            assertTrue("DEFAULT_HOST_ID cached hit must resolve as self", defaultSelfHit.isSelf)
+            assertEquals("Local default title", defaultSelfHit.sessionTitle)
+
+            // Offline fallback without remote hits preserves persisted title & cwd from v4 index.
+            val offlineMerged = FleetMergeHelpers.mergeFederatedSearchHits(snap, emptyList(), localHits)
+            val cachedBazzite = offlineMerged.first { it.sessionId == uuid }
+            assertTrue(cachedBazzite.fromLocalIndex)
+            assertEquals("Statusline branch fix", cachedBazzite.sessionTitle)
+            assertEquals("/home/brad/source/statusline", cachedBazzite.cwd)
+        } finally {
+            idx.close()
+        }
+    }
+
+    @Test
     fun applySyncedPrefsUpdatesThemeVoiceAndPersistsToSharedPrefs() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val store = ctx.getSharedPreferences("fleet_prefs_test", Context.MODE_PRIVATE)

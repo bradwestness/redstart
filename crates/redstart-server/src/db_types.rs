@@ -20,6 +20,10 @@ pub struct SearchHit {
     pub snippet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Structured timeline item persisted in `SQLite` so Web and mobile clients can hydrate and

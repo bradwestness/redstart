@@ -223,7 +223,7 @@ fn superseded_keeps_queue_is_bounded_and_preserves_newest_entries() {
             &format!("s-{i}"),
             t0 + Duration::from_millis(u64::try_from(i).unwrap_or(0)),
         );
-        drop(coord.finish_session_open(g, false, false, None));
+        drop(coord.finish_session_open(g, true, false, None));
     }
     let now = t0 + Duration::from_millis(100);
     // Most recently superseded session is still blocked.
@@ -307,4 +307,103 @@ fn resolve_state_update_target_prefers_request_agent_over_committed_state() {
         resolve_state_update_target(Some("agy"), Some("  "), Some("omp")),
         None
     );
+}
+
+#[test]
+fn failed_or_dropped_session_open_restores_previous_keep_and_clears_superseded() {
+    let coord = AutoCloseCoordinator::default();
+    let t0 = Instant::now();
+    let g1 = coord.begin_session_open_at(None, "s-good", t0);
+    drop(coord.finish_session_open(g1, true, true, None));
+    assert!(coord.is_protected("s-good"));
+
+    // Failed open (should_sweep == false) must restore s-good and remove it from superseded_keeps.
+    let t1 = t0 + Duration::from_millis(50);
+    let g_bad = coord.begin_session_open_at(None, "s-bad", t1);
+    assert!(
+        coord
+            .finish_session_open(g_bad, false, true, None)
+            .is_none()
+    );
+    assert!(coord.is_protected("s-good"));
+    assert!(!coord.is_protected("s-bad"));
+    let (keep_after_fail, _, _) = coord.snapshot_for_pass().expect("restored keep");
+    assert_eq!(keep_after_fail, "s-good");
+    assert!(
+        coord
+            .request_sweep_at("s-good", None, t1 + Duration::from_millis(10))
+            .is_some(),
+        "restored s-good must not remain blocked in superseded_keeps"
+    );
+
+    // Dropping guard mid-open without finishing must also restore s-good.
+    let g_drop = coord.begin_session_open_at(None, "s-dropped", t1 + Duration::from_millis(20));
+    drop(g_drop);
+    assert!(coord.is_protected("s-good"));
+    assert!(!coord.is_protected("s-dropped"));
+    let (keep_after_drop, _, _) = coord.snapshot_for_pass().expect("restored after drop");
+    assert_eq!(keep_after_drop, "s-good");
+}
+
+#[test]
+fn concurrent_failing_opens_for_same_session_restore_committed_keep() {
+    let coord = AutoCloseCoordinator::default();
+    let t0 = Instant::now();
+    let g_good = coord.begin_session_open_at(None, "s-good", t0);
+    drop(coord.finish_session_open(g_good, true, true, None));
+    assert!(coord.is_protected("s-good"));
+
+    // Two concurrent /open calls for the same failing session s-bad must share open_seq
+    // and never supersede each other.
+    let t1 = t0 + Duration::from_millis(50);
+    let g_bad_1 = coord.begin_session_open_at(None, "s-bad", t1);
+    let g_bad_2 = coord.begin_session_open_at(None, "s-bad", t1);
+    assert_eq!(g_bad_1.open_seq, g_bad_2.open_seq);
+
+    // First open fails while second is still pinned: must NOT trigger a sweep or clobber keep.
+    assert!(
+        coord
+            .finish_session_open(g_bad_1, false, true, None)
+            .is_none()
+    );
+    assert!(coord.is_protected("s-bad"));
+
+    // Second open also fails (last pin removed): must restore s-good and remove it from superseded_keeps.
+    assert!(
+        coord
+            .finish_session_open(g_bad_2, false, true, None)
+            .is_none()
+    );
+    assert!(!coord.is_protected("s-bad"));
+    assert!(coord.is_protected("s-good"));
+    let (keep_after, _, _) = coord.snapshot_for_pass().expect("restored committed keep");
+    assert_eq!(keep_after, "s-good");
+    assert!(
+        coord
+            .request_sweep_at("s-good", None, t1 + Duration::from_millis(10))
+            .is_some(),
+        "restored s-good must not remain blocked in superseded_keeps"
+    );
+
+    // Same behavior when concurrent guards drop without finishing.
+    let g_drop_1 = coord.begin_session_open_at(None, "s-drop", t1 + Duration::from_millis(20));
+    let g_drop_2 = coord.begin_session_open_at(None, "s-drop", t1 + Duration::from_millis(20));
+    assert_eq!(g_drop_1.open_seq, g_drop_2.open_seq);
+    drop(g_drop_1);
+    assert!(coord.is_protected("s-drop"));
+    drop(g_drop_2);
+    assert!(!coord.is_protected("s-drop"));
+    assert!(coord.is_protected("s-good"));
+    let (keep_after_drops, _, _) = coord.snapshot_for_pass().expect("restored after drops");
+    assert_eq!(keep_after_drops, "s-good");
+
+    // Clearing keep via try_authorize_hibernation also clears committed_keep.
+    assert!(coord.try_authorize_hibernation("s-good", false, true));
+    let g_after_hib = coord.begin_session_open_at(None, "s-bad-2", t1 + Duration::from_millis(30));
+    assert!(
+        coord
+            .finish_session_open(g_after_hib, false, true, None)
+            .is_none()
+    );
+    assert!(coord.snapshot_for_pass().is_none());
 }

@@ -207,7 +207,7 @@ async fn upstream_dialect_gemini_host_normalizes_config_and_legacy_set_fallback(
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
                         && options.iter().any(|o| o.id == "model" && o.current_value == "gemini-2.5-flash")
             )
@@ -216,7 +216,7 @@ async fn upstream_dialect_gemini_host_normalizes_config_and_legacy_set_fallback(
     .await;
     assert!(evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
                 && options.iter().any(|o| o.id == "model" && o.current_value == "gemini-2.5-flash")
     )));
@@ -240,7 +240,7 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
             )
         }) && evs.iter().any(|e| {
@@ -253,7 +253,7 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
     .await;
     assert!(evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
     )));
     assert!(evs.iter().any(|e| matches!(
@@ -273,7 +273,7 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "fast_mode" && o.options.len() == 2)
             )
         })
@@ -281,7 +281,7 @@ async fn upstream_dialect_claude_and_codex_normalize_mode_usage_and_v2_config() 
     .await;
     assert!(evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "fast_mode" && o.options.len() == 2)
     )));
     client.disconnect().await;
@@ -334,7 +334,7 @@ async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_ve
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
             )
         })
@@ -342,7 +342,7 @@ async fn upstream_dialect_opencode_and_goose_normalize_permissions_errors_and_ve
     .await;
     assert!(evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "mode" && o.current_value == "plan")
     )));
     assert!(
@@ -365,7 +365,7 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "fast_model"
                         && o.category.as_deref() == Some("_redstart_fast_model")
                         && o.options.iter().any(|c| c.value == "__default__")
@@ -376,7 +376,7 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
     .await;
     assert!(init_evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "fast_model"
                 && o.category.as_deref() == Some("_redstart_fast_model")
                 && o.options.iter().any(|c| c.value == "__default__")
@@ -400,13 +400,13 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
         evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "fast_model" && o.current_value == "llama-fast")
             )
         }) && evs.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options }
+                RedstartEvent::ConfigOptionsUpdated { options, .. }
                     if options.iter().any(|o| o.id == "fast_model" && o.current_value == "__default__")
             )
         })
@@ -414,12 +414,12 @@ async fn upstream_dialect_qwen_fast_model_redstart_extension() {
     .await;
     assert!(all_evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "fast_model" && o.current_value == "llama-fast")
     )));
     assert!(all_evs.iter().any(|e| matches!(
         e,
-        RedstartEvent::ConfigOptionsUpdated { options }
+        RedstartEvent::ConfigOptionsUpdated { options, .. }
             if options.iter().any(|o| o.id == "fast_model" && o.current_value == "__default__")
     )));
 

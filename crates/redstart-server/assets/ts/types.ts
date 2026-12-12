@@ -9,7 +9,6 @@ export interface DiffFileBoundary {
   oldPath: string | null;
 }
 export type DiffLineRole = 'hunk' | 'meta' | 'add' | 'del' | '';
-
 export interface ParsedDiffFile {
   path: string;
   oldPath: string | null;
@@ -19,7 +18,6 @@ export interface ParsedDiffFile {
   lines: string[];
   lineIndices: number[];
 }
-
 export interface SemanticHighlight {
   language: string;
   lines: number[][][];
@@ -57,7 +55,6 @@ export interface SessionRecord {
 import type { SessionMetaRecord } from '@rs/session_badges';
 import type { UserAttachment } from '@rs/user_attachments';
 export type { SessionMetaRecord, UserAttachment };
-
 export interface ConfigOptionChoice {
   value: string;
   name: string;
@@ -366,7 +363,7 @@ export interface RpcPendingEntry {
 export interface RpcErrorLike {
   message?: string;
   code?: number;
-  data?: string | { details?: string };
+  data?: string | { details?: string; message?: string; reason?: string };
 }
 
 export interface PendingInteractiveIdSnapshot {
@@ -483,6 +480,9 @@ export interface WebState {
   refreshSessionsSeq: number;
   activeTurnsTimer: ReturnType<typeof setTimeout> | null;
   activeTurnsSeq: number;
+  activeTurnsSynced?: boolean;
+  activeTurnsSyncedSeq: number;
+  clearedActiveTurnsAt: Map<string, number>;
   lastActiveTurnsSig: string;
   wsLiveEventSeq: number;
   silentSnapshotInFlight?: boolean;

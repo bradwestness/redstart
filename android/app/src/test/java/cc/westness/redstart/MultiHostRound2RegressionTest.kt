@@ -419,7 +419,7 @@ class MultiHostRound2RegressionTest {
             vm.eventCoordinator.handleEvent(4L, RedstartEvent.AvailableCommands("sess-a", listOf(SlashCommandInfo("stale", "desc"))))
             vm.eventCoordinator.handleEvent(
                 4L,
-                RedstartEvent.ConfigOptionsUpdated(listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))),
+                RedstartEvent.ConfigOptionsUpdated("sess-a", listOf(ConfigOptionInfo("mode", "Mode", null, "code", emptyList()))),
             )
             vm.eventCoordinator.handleEvent(4L, RedstartEvent.SessionInfoUpdated("sess-a", "Host A Title"))
             vm.eventCoordinator.handleEvent(

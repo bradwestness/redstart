@@ -179,10 +179,10 @@ internal class BackgroundSessionIndexer(
             return false
         }
         if (loadedOk) {
-            searchIndex.indexSessionMessages(candidate.id, captured, hostId)
+            searchIndex.indexSessionMessages(candidate.id, captured, hostId, title = candidate.title, cwd = candidate.cwd)
             return true
         }
-        searchIndex.indexSessionMessages(candidate.id, emptyList(), hostId)
+        searchIndex.indexSessionMessages(candidate.id, emptyList(), hostId, title = candidate.title, cwd = candidate.cwd)
         return false
     }
 

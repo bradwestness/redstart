@@ -16,9 +16,10 @@ use axum::routing::post;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
+use tracing::warn;
 
 use crate::auth::{CapabilitySet, RequestAuth};
-use crate::db::PersistedSessionEvent;
+use crate::db::{PersistedSessionEvent, truncate_utf8_bytes};
 use crate::scheduler_rpc::{SessionLoadPolicy, prepare_agent_session, start_agent_prompt};
 use crate::server::RouterState;
 use crate::session_create::resolve_session_create_cwd;
@@ -28,6 +29,8 @@ const DEFAULT_HANDOFF_MAX_TURNS: usize = 12;
 const MAX_HANDOFF_TURNS: usize = 30;
 const MAX_HANDOFF_PROMPT_BYTES: usize = 24 * 1024;
 const MAX_HANDOFF_ITEM_CHARS: usize = 1600;
+const MAX_HANDOFF_NOTE_BYTES: usize = 4 * 1024;
+const HANDOFF_SNAPSHOT_EVENT_LIMIT: i64 = 2000;
 const MAX_GIT_SUMMARY_BYTES: usize = 4 * 1024;
 const GIT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -102,6 +105,22 @@ async fn session_handoff_handler(
         )
             .into_response();
     }
+    if state.app.registry.is_session_live(source_sid)
+        || state
+            .app
+            .registry
+            .active_turns()
+            .iter()
+            .any(|t| t.session_id == source_sid)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("source session `{source_sid}` has an active turn or background tool in progress")
+            })),
+        )
+            .into_response();
+    }
 
     let Some(target_handle) = state.app.registry.get_or_spawn(target_agent_id) else {
         return (
@@ -118,11 +137,27 @@ async fn session_handoff_handler(
     let remote_agent_id = target_desc.and_then(|a| a.remote_agent_id.clone());
 
     state.indexer.flush().await;
-    let db = state.db().await;
-    let stored_meta = if let Some(db) = db.as_ref() {
-        db.get_session_meta(source_sid).await.ok().flatten()
-    } else {
-        None
+    let Some(db) = state.db().await else {
+        warn!(
+            source_sid,
+            target_agent_id, "Cannot run session handoff: database unavailable"
+        );
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "database unavailable" })),
+        )
+            .into_response();
+    };
+    let stored_meta = match db.get_session_meta(source_sid).await {
+        Ok(meta) => meta,
+        Err(err) => {
+            warn!(source_sid, error = %err, "Failed reading source session metadata for handoff");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed reading source session metadata: {err}") })),
+            )
+                .into_response();
+        }
     };
 
     let fallback_cwd = stored_meta
@@ -142,14 +177,22 @@ async fn session_handoff_handler(
         }
     };
 
-    let events = if let Some(db) = db.as_ref() {
-        db.read_session_snapshot(source_sid, 200)
-            .await
-            .map_or_default(|(evs, _)| evs)
-    } else {
-        Vec::new()
+    let events = match db
+        .read_session_snapshot(source_sid, HANDOFF_SNAPSHOT_EVENT_LIMIT)
+        .await
+    {
+        Ok((evs, _)) => evs,
+        Err(err) => {
+            warn!(source_sid, error = %err, "Failed reading source session transcript for handoff");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({ "error": format!("failed reading source session transcript: {err}") }),
+                ),
+            )
+                .into_response();
+        }
     };
-
     let source_title = stored_meta
         .as_ref()
         .and_then(|m| m.title.as_deref())
@@ -199,40 +242,33 @@ async fn session_handoff_handler(
         }
     };
     let new_session_id = prepared.session_id.clone();
-
+    // Protect the newly created user handoff session from auto-close before `prepared` drops.
+    target_handle.note_user_session_created(&new_session_id);
     let new_title = format!("{source_title} -> {target_label}");
-    if let Some(db) = db.as_ref() {
-        let _ = db
-            .upsert_meta(&new_session_id, None, None, Some(&new_title), Some(&cwd))
-            .await;
-        let _ = db
-            .record_session_agent(&new_session_id, target_agent_id)
-            .await;
-        let _ = crate::remote_agent_catalog::record_session_remote_binding(
-            db.pool(),
+    persist_handoff_meta(
+        db,
+        &new_session_id,
+        &new_title,
+        &cwd,
+        target_agent_id,
+        remote_host_id.as_deref(),
+        remote_agent_id.as_deref(),
+        source_sid,
+    )
+    .await;
+    let seeded = if req.auto_send {
+        start_handoff_seed(
+            &target_handle,
+            prepared,
+            &seed_prompt,
+            &prefix,
             &new_session_id,
-            remote_host_id.as_deref(),
-            remote_agent_id.as_deref(),
-            Some(source_sid),
+            target_agent_id,
         )
-        .await;
-    }
-
-    let mut seeded = false;
-    if req.auto_send {
-        let prompt_id = format!("{prefix}-seed");
-        if let Ok(started) =
-            start_agent_prompt(&target_handle, prepared, &seed_prompt, &prompt_id).await
-        {
-            seeded = true;
-            // Keep `StartedAgentPrompt` alive until the seed turn finishes so `PendingPromptGuard`
-            // disarms cleanly instead of emitting an immediate `session/cancel`.
-            tokio::spawn(async move {
-                let _ = started.collect(Duration::from_secs(300), 256).await;
-            });
-        }
-    }
-
+        .await
+    } else {
+        false
+    };
     (
         StatusCode::OK,
         Json(SessionHandoffResponse {
@@ -249,6 +285,80 @@ async fn session_handoff_handler(
         }),
     )
         .into_response()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_handoff_meta(
+    db: &crate::db::ServerDb,
+    new_session_id: &str,
+    new_title: &str,
+    cwd: &str,
+    target_agent_id: &str,
+    remote_host_id: Option<&str>,
+    remote_agent_id: Option<&str>,
+    source_sid: &str,
+) {
+    if let Err(err) = db
+        .upsert_meta(new_session_id, None, None, Some(new_title), Some(cwd))
+        .await
+    {
+        warn!(session_id = %new_session_id, error = %err, "Failed saving handoff session metadata");
+    }
+    if let Err(err) = db
+        .record_session_agent(new_session_id, target_agent_id)
+        .await
+    {
+        warn!(session_id = %new_session_id, target_agent_id, error = %err, "Failed recording handoff session agent");
+    }
+    if let Err(err) = crate::remote_agent_catalog::record_session_remote_binding(
+        db.pool(),
+        new_session_id,
+        remote_host_id,
+        remote_agent_id,
+        Some(source_sid),
+    )
+    .await
+    {
+        warn!(session_id = %new_session_id, source_sid, error = %err, "Failed recording handoff lineage metadata");
+    }
+}
+
+async fn start_handoff_seed(
+    target_handle: &crate::agent::AgentHandle,
+    prepared: crate::scheduler_rpc::PreparedAgentSession,
+    seed_prompt: &str,
+    prefix: &str,
+    new_session_id: &str,
+    target_agent_id: &str,
+) -> bool {
+    let prompt_id = format!("{prefix}-seed");
+    match start_agent_prompt(target_handle, prepared, seed_prompt, &prompt_id).await {
+        Ok(started) => {
+            let seed_agent = target_handle.clone();
+            let seed_sid = new_session_id.to_owned();
+            let seed_target = target_agent_id.to_owned();
+            tokio::spawn(async move {
+                if let Err(err) = started.await_with_liveness(&seed_agent).await {
+                    warn!(
+                        session_id = %seed_sid,
+                        target_agent_id = %seed_target,
+                        error = %err,
+                        "Handoff seed prompt failed or exited before completion"
+                    );
+                }
+            });
+            true
+        }
+        Err(err) => {
+            warn!(
+                session_id = %new_session_id,
+                target_agent_id,
+                error = %err,
+                "Failed starting handoff seed prompt"
+            );
+            false
+        }
+    }
 }
 
 async fn collect_git_summary(cwd: &Path) -> String {
@@ -312,6 +422,13 @@ pub(crate) fn build_handoff_seed_prompt(
         );
     }
 
+    let footer = if let Some(note) = user_note.map(str::trim).filter(|s| !s.is_empty()) {
+        let bounded_note = truncate_utf8_bytes(note, MAX_HANDOFF_NOTE_BYTES);
+        format!("\n### Handoff Instruction\n{bounded_note}\n")
+    } else {
+        "\n### Handoff Instruction\nReview the prior context and current workspace state, briefly confirm you're up to speed, and continue from where the previous agent left off.\n".to_owned()
+    };
+
     let recent_msgs: Vec<&PersistedSessionEvent> = events
         .iter()
         .filter(|e| matches!(e.kind.as_str(), "user" | "agent") && !e.body.trim().is_empty())
@@ -319,8 +436,14 @@ pub(crate) fn build_handoff_seed_prompt(
     let keep = max_turns.saturating_mul(2);
     let start = recent_msgs.len().saturating_sub(keep);
     if !recent_msgs[start..].is_empty() {
-        out.push_str("\n### Prior Conversation Context\n");
-        for ev in &recent_msgs[start..] {
+        const SECTION_HDR: &str = "\n### Prior Conversation Context\n";
+        let budget = MAX_HANDOFF_PROMPT_BYTES
+            .saturating_sub(out.len())
+            .saturating_sub(footer.len())
+            .saturating_sub(SECTION_HDR.len());
+        let mut selected = Vec::new();
+        let mut used = 0usize;
+        for ev in recent_msgs[start..].iter().rev() {
             let role = if ev.kind == "user" {
                 "User"
             } else {
@@ -328,20 +451,21 @@ pub(crate) fn build_handoff_seed_prompt(
             };
             let snippet = truncate_chars(ev.body.trim(), MAX_HANDOFF_ITEM_CHARS);
             let block = format!("\n**{role}:**\n{snippet}\n");
-            if out.len() + block.len() > MAX_HANDOFF_PROMPT_BYTES {
+            if used + block.len() > budget {
                 break;
             }
-            out.push_str(&block);
+            used += block.len();
+            selected.push(block);
+        }
+        if !selected.is_empty() {
+            out.push_str(SECTION_HDR);
+            for block in selected.into_iter().rev() {
+                out.push_str(&block);
+            }
         }
     }
 
-    if let Some(note) = user_note.map(str::trim).filter(|s| !s.is_empty()) {
-        let _ = writeln!(out, "\n### Handoff Instruction\n{note}");
-    } else {
-        out.push_str(
-            "\n### Handoff Instruction\nReview the prior context and current workspace state, briefly confirm you're up to speed, and continue from where the previous agent left off.\n",
-        );
-    }
+    out.push_str(&footer);
     out
 }
 
@@ -353,3 +477,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out.push('…');
     out
 }
+
+#[cfg(test)]
+#[path = "session_handoff_tests.rs"]
+mod tests;

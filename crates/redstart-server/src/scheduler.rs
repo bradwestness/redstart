@@ -121,19 +121,8 @@ impl SchedulerHandle {
     }
 
     async fn get_db(&self) -> Option<ServerDb> {
-        self.db_cell
-            .get_or_try_init(|| async {
-                let path = ServerDb::default_path();
-                match ServerDb::open(&path).await {
-                    Ok(db) => Ok(db),
-                    Err(err) => {
-                        warn!(error = %err, "Scheduler failed opening persistent DB; using in-memory");
-                        ServerDb::open_in_memory().await
-                    }
-                }
-            })
+        crate::server_state::get_or_init_db(&self.db_cell)
             .await
-            .ok()
             .cloned()
     }
 

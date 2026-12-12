@@ -35,6 +35,42 @@ fn parses_and_reconciles_plan_steps_across_agent_formats() {
     let reconciled = core_reconcile_plan_steps(Vec::new(), Some(json.to_owned()), false);
     assert_eq!(reconciled[1].status, "completed");
 
+    // Newer persisted plan with different steps wins over older replayed plan with more completed steps.
+    let older_replayed = vec![
+        PlanStep {
+            content: "Old step 1".into(),
+            status: "completed".into(),
+        },
+        PlanStep {
+            content: "Old step 2".into(),
+            status: "completed".into(),
+        },
+        PlanStep {
+            content: "Old step 3".into(),
+            status: "completed".into(),
+        },
+    ];
+    let newer_persisted = r#"{"steps":[{"content":"New step 1","status":"in_progress"},{"content":"New step 2","status":"pending"}]}"#;
+    let chosen = core_reconcile_plan_steps(older_replayed, Some(newer_persisted.to_owned()), true);
+    assert_eq!(chosen.len(), 2);
+    assert_eq!(chosen[0].content, "New step 1");
+    assert_eq!(chosen[1].status, "pending");
+
+    // When step contents match, higher-progress replayed plan beats stale persisted snapshot.
+    let same_replayed = vec![
+        PlanStep {
+            content: "New step 1".into(),
+            status: "completed".into(),
+        },
+        PlanStep {
+            content: "New step 2".into(),
+            status: "in_progress".into(),
+        },
+    ];
+    let chosen_same =
+        core_reconcile_plan_steps(same_replayed, Some(newer_persisted.to_owned()), true);
+    assert_eq!(chosen_same[0].status, "completed");
+
     // Cancelled stop reason marks non-terminal steps cancelled.
     let cancelled = core_finalize_plan_steps(parsed, Some("cancelled".into()));
     assert_eq!(cancelled[0].status, "completed");
@@ -79,7 +115,29 @@ fn classifies_interactive_resolved_and_phone_actions() {
             session_id: "s1".into(),
             kind: "permission".into(),
             request_id_json: "42".into(),
+            elicitation_id: None,
         }
+    );
+
+    let elic_resolved = core_classify_raw_notification(
+        r#"{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"_redstart_interactive_resolved","kind":"elicitation","requestId":"el-7","elicitationId":"eid-7"}}}"#,
+    );
+    assert_eq!(
+        elic_resolved,
+        CoreRawNotification::InteractiveResolved {
+            session_id: "s1".into(),
+            kind: "elicitation".into(),
+            request_id_json: "\"el-7\"".into(),
+            elicitation_id: Some("eid-7".into()),
+        }
+    );
+
+    // Non-integer float requestId must be rejected by shared serialize_valid_jsonrpc_id.
+    assert_eq!(
+        core_classify_raw_notification(
+            r#"{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"_redstart_interactive_resolved","kind":"permission","requestId":1.5}}}"#,
+        ),
+        CoreRawNotification::Ignored
     );
 
     let notify = core_classify_raw_notification(

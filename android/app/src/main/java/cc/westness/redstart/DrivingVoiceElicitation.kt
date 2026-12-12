@@ -102,7 +102,7 @@ internal sealed interface DrivingVoiceAnswer {
  */
 internal object DrivingVoiceElicitation {
     fun interactiveItemKey(item: TimelineItem): String? = when (item) {
-        is TimelineItem.Permission -> "p:${item.requestId}"
+        is TimelineItem.Permission -> "p:${item.rawRequestIdJson}"
         is TimelineItem.Elicitation -> "e:${item.requestIdJson}"
         else -> null
     }
@@ -180,7 +180,7 @@ internal object DrivingVoiceElicitation {
     }
 
     private fun classifyPermission(item: TimelineItem.Permission): DrivingInteractivePlan {
-        val key = "p:${item.requestId}"
+        val key = "p:${item.rawRequestIdJson}"
         if (DrivingVoiceSafety.containsSensitiveText(item.title) ||
             item.options.any { DrivingVoiceSafety.containsSensitiveText(it.name) }
         ) {

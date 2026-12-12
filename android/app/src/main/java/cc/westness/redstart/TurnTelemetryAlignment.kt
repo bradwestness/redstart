@@ -150,7 +150,14 @@ internal object TurnTelemetryAlignment {
         val existing = assistantIndices.mapNotNull { idx ->
             (items[idx] as? TimelineItem.Chat)?.stats?.telemetry
         }
-        return mergeTurnTelemetryLists(fetched, existing)
+        val merged = fetched.toMutableList()
+        for (cur in existing) {
+            if (merged.none { sameTelemetryTurn(it, cur) }) {
+                merged.add(cur)
+            }
+        }
+        merged.sortWith(::compareTelemetryOrder)
+        return if (merged.size > MAX_TURNS) merged.takeLast(MAX_TURNS) else merged
     }
 
     private fun findRightmostAnchor(
@@ -284,18 +291,24 @@ internal object TurnTelemetryAlignment {
     fun applyLiveTurnTelemetry(
         items: List<TimelineItem>,
         record: TurnTelemetryUi,
+        isGenerating: Boolean = false,
     ): List<TimelineItem> {
-        val lastUserIdx = items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-        val searchStart = if (lastUserIdx >= 0) lastUserIdx + 1 else 0
-        var targetIdx = -1
-        for (i in items.lastIndex downTo searchStart) {
-            val item = items[i]
-            if (item is TimelineItem.Chat && item.sender == "Agent" && item.body.isNotBlank()) {
-                targetIdx = i
-                break
+        val targetIdx = if (isGenerating) {
+            completedAssistantTurnIndices(items, isGenerating = true).lastOrNull() ?: return items
+        } else {
+            val lastUserIdx = items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+            val searchStart = if (lastUserIdx >= 0) lastUserIdx + 1 else 0
+            var found = -1
+            for (i in items.lastIndex downTo searchStart) {
+                val item = items[i]
+                if (item is TimelineItem.Chat && item.sender == "Agent" && item.body.isNotBlank()) {
+                    found = i
+                    break
+                }
             }
+            if (found < 0) return items
+            found
         }
-        if (targetIdx < 0) return items
         val chat = items[targetIdx] as TimelineItem.Chat
         val existing = chat.stats?.telemetry
         if (existing == record || (existing != null && isDifferentKnownTurn(existing, record))) {

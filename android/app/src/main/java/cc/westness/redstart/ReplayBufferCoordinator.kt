@@ -11,10 +11,17 @@ import uniffi.redstart_core.PlanStep
  * into a gap between disabling replay buffering and writing the snapshot.
  */
 internal class ReplayBufferCoordinator {
+    private data class BufferedInteractiveResolution(
+        val kind: String,
+        val requestId: ULong?,
+        val requestIdJson: String,
+        val elicitationId: String?,
+    )
+
     private data class DrainedReplay(
         val items: List<TimelineItem>,
         val plan: List<PlanStep>,
-        val resolvedInteractive: List<Pair<String, String>>,
+        val resolvedInteractive: List<BufferedInteractiveResolution>,
         val completedElicitationIds: Set<String>,
         val hasTurnFinished: Boolean = false,
         val turnFinishedReason: String? = null,
@@ -25,7 +32,7 @@ internal class ReplayBufferCoordinator {
     private var sessionId: String? = null
     private var items = mutableListOf<TimelineItem>()
     private var planSteps: List<PlanStep> = emptyList()
-    private var resolvedInteractive = mutableListOf<Pair<String, String>>()
+    private var resolvedInteractive = mutableListOf<BufferedInteractiveResolution>()
     private var completedElicitationIds = mutableSetOf<String>()
     private var hasBufferedTurnFinished = false
     private var bufferedTurnFinishedReason: String? = null
@@ -145,18 +152,21 @@ internal class ReplayBufferCoordinator {
         applied
     }
 
+    @Suppress("LongParameterList")
     fun recordInteractiveResolved(
         state: MutableStateFlow<RedstartUiState>,
         eventSessionId: String,
         kind: String,
         requestIdJson: String,
+        requestId: ULong? = null,
+        elicitationId: String? = null,
         isStillCurrent: () -> Boolean = { true },
     ): Boolean = synchronized(lock) {
         if (!isStillCurrent()) return false
         if (buffering) {
             if (sessionId == null || eventSessionId.isBlank() || sessionId == eventSessionId) {
-                ElicitationReplyHelper.markInteractiveResolvedInList(items, kind, requestIdJson)
-                resolvedInteractive.add(kind to requestIdJson)
+                ElicitationReplyHelper.markInteractiveResolvedInList(items, kind, requestIdJson, requestId, elicitationId)
+                resolvedInteractive.add(BufferedInteractiveResolution(kind, requestId, requestIdJson, elicitationId))
             }
             return true
         }
@@ -168,7 +178,7 @@ internal class ReplayBufferCoordinator {
             }
             applied = true
             val list = current.items.toMutableList()
-            if (ElicitationReplyHelper.markInteractiveResolvedInList(list, kind, requestIdJson)) {
+            if (ElicitationReplyHelper.markInteractiveResolvedInList(list, kind, requestIdJson, requestId, elicitationId)) {
                 current.copy(items = list)
             } else {
                 current
@@ -309,7 +319,7 @@ internal class ReplayBufferCoordinator {
 
     private fun applyBufferedResolutions(
         state: RedstartUiState,
-        resolved: List<Pair<String, String>>,
+        resolved: List<BufferedInteractiveResolution>,
         completedElicitations: Set<String>,
     ): RedstartUiState {
         if (resolved.isEmpty() && completedElicitations.isEmpty()) return state
@@ -318,13 +328,13 @@ internal class ReplayBufferCoordinator {
 
     private fun applyBufferedResolutionsToList(
         source: List<TimelineItem>,
-        resolved: List<Pair<String, String>>,
+        resolved: List<BufferedInteractiveResolution>,
         completedElicitations: Set<String>,
     ): List<TimelineItem> {
         if (resolved.isEmpty() && completedElicitations.isEmpty()) return source
         val list = source.toMutableList()
-        for ((kind, reqIdJson) in resolved) {
-            ElicitationReplyHelper.markInteractiveResolvedInList(list, kind, reqIdJson)
+        for (res in resolved) {
+            ElicitationReplyHelper.markInteractiveResolvedInList(list, res.kind, res.requestIdJson, res.requestId, res.elicitationId)
         }
         for (elicitationId in completedElicitations) {
             ElicitationStateReducers.markElicitationCompletedInList(list, elicitationId)

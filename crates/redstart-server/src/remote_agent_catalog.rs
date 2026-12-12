@@ -91,6 +91,17 @@ impl RemoteAgentStore {
             .clone();
         append_remote_descriptors(out, &snap, handles);
     }
+
+    pub(crate) fn insert_labels(&self, labels: &mut HashMap<String, String>) {
+        for spec in self
+            .specs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            labels.insert(spec.id.clone(), spec.label.clone());
+        }
+    }
 }
 
 /// Records optional remote-agent and handoff lineage metadata on `session_meta`.
@@ -201,6 +212,37 @@ pub(crate) fn bind_created_session_cwd(
     {
         executor.bind_session_cwd(sid.to_owned(), cwd);
     }
+}
+
+pub(crate) fn fail_unsent_acp_in(
+    line: &str,
+    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    st: &crate::agent_supervisor_state::SupervisorState,
+    message: &str,
+) {
+    let Ok(val) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    if val.get("method").is_none() {
+        return;
+    }
+    let Some(id) = val.get("id").filter(|v| !v.is_null()) else {
+        return;
+    };
+    if let Some(id_key) = json_id_key(id) {
+        pending_create_cwds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id_key);
+    }
+    if let Ok(err_line) = serde_json::to_string(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": -32000, "message": message }
+    })) {
+        let _ = st.active_turns.observe_stdout_line(&err_line);
+    }
+    st.broadcast_retry_error(id, message);
 }
 
 fn json_id_key(id: &Value) -> Option<String> {

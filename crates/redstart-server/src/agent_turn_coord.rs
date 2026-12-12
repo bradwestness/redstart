@@ -9,8 +9,9 @@ use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
 pub use crate::agent_prompt_wait::ActiveTurnInfo;
 use crate::agent_rpc_waiter::{
-    compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
+    PreemptRx, compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
+pub(crate) use crate::agent_turn_state::SteerFinishHandle;
 use crate::agent_turn_state::{ActiveTurnState, SuppressedTurnFinish, is_scheduled_prompt_id};
 use crate::indexer::IndexEvent;
 use crate::indexer_queue::{IndexerSlot, emit_index};
@@ -60,6 +61,14 @@ impl SteerTransitionGuard {
                 false,
             )),
         );
+    }
+
+    pub(crate) fn finish_handle(&self) -> SteerFinishHandle {
+        SteerFinishHandle::new(
+            Arc::clone(&self.tracker.inner),
+            self.session_id.clone(),
+            self.reset_gen,
+        )
     }
 }
 
@@ -189,6 +198,7 @@ impl ActiveTurnTracker {
             }
             empty
         };
+        self.interactive.unregister_pending_prompt(session_id, id);
         if became_idle {
             self.interactive.clear_session_pending(session_id);
             self.idle_notify.notify_waiters();
@@ -197,6 +207,7 @@ impl ActiveTurnTracker {
 
     pub(crate) fn unregister_loading_session(&self, session_id: &str, id: &Value) {
         self.loads.unregister(session_id, id);
+        self.interactive.unregister_pending_load(session_id, id);
     }
 
     pub(crate) fn has_in_flight_prompts(&self, session_id: &str) -> bool {
@@ -211,13 +222,13 @@ impl ActiveTurnTracker {
         session_id: &str,
         gen_rx: &mut watch::Receiver<u64>,
         start_gen: u64,
-        preempt_rx: &mut watch::Receiver<u64>,
+        preempt_rx: &mut PreemptRx,
         my_preempt_gen: u64,
         timeout: Duration,
     ) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
-            if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
+            if *gen_rx.borrow() != start_gen || preempt_rx.borrow().generation != my_preempt_gen {
                 return false;
             }
             let notified = self.idle_notify.notified();
@@ -234,7 +245,7 @@ impl ActiveTurnTracker {
                 () = &mut notified => {}
                 () = tokio::time::sleep(rem) => return !self.has_in_flight_prompts(session_id),
                 _ = gen_rx.changed() => if *gen_rx.borrow() != start_gen { return false; },
-                _ = preempt_rx.changed() => if *preempt_rx.borrow() != my_preempt_gen { return false; },
+                _ = preempt_rx.changed() => if preempt_rx.borrow().generation != my_preempt_gen { return false; },
             }
         }
     }

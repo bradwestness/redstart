@@ -1,12 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use redstart_protocol::{
-    parse_session_text_delta, parse_session_thought_delta, parse_tool_call_update,
-};
-use serde_json::Value;
-use tokio::sync::{broadcast, oneshot, watch};
-
 use crate::db::truncate_utf8_bytes;
 use crate::db_events::{MAX_BODY_BYTES, MAX_THOUGHT_BYTES, MAX_TOOL_FIELD_BYTES};
 use crate::plan_store::{CanonicalPlanStep, extract_plan_steps};
@@ -18,6 +12,13 @@ use crate::tool_classify::{ToolUiCard, classify_tool_card, is_checklist_tool_tit
 use crate::user_attachments::{
     MAX_USER_ATTACHMENTS, UserChunkContent, extract_user_chunk_contents, infer_legacy_attachments,
 };
+use redstart_protocol::{
+    ContextUsage, parse_context_usage, parse_session_text_delta, parse_session_thought_delta,
+    parse_tool_call_update,
+};
+use serde_json::Value;
+use tokio::sync::{broadcast, oneshot, watch};
+use tracing::warn;
 
 pub(crate) const MAX_REPLAY_ITEMS: usize = 2000;
 const MAX_TITLE_BYTES: usize = 512;
@@ -48,6 +49,7 @@ pub(crate) struct ReplayAccumulator {
     hidden_tool_ids: VecDeque<String>,
     pub(crate) plan: Vec<CanonicalPlanStep>,
     pub(crate) config_options: Vec<Value>,
+    usage_state: Option<ContextUsage>,
     pub(crate) usage: Option<Value>,
     next_id: usize,
 }
@@ -173,25 +175,7 @@ impl ReplayAccumulator {
                     }
                 }
             }
-            "agent_message_chunk" => {
-                if let Some(usage) = update.get("_meta").and_then(|m| m.get("usage")) {
-                    self.usage = Some(usage.clone());
-                }
-                if let Some((_, text)) = parse_session_text_delta(val)
-                    && !text.is_empty()
-                {
-                    if let Some(last) = self.items.back_mut().filter(|i| i.kind == "agent") {
-                        push_capped(&mut last.body, &text, MAX_BODY_BYTES);
-                    } else {
-                        let id = self.alloc_id("rep-a");
-                        self.push_item(agent_item(
-                            id,
-                            String::new(),
-                            cap_string(text, MAX_BODY_BYTES),
-                        ));
-                    }
-                }
-            }
+            "agent_message_chunk" => self.observe_agent_message_chunk(val, update),
             "plan" => {
                 let steps = extract_plan_steps(update);
                 if !steps.is_empty() {
@@ -203,9 +187,31 @@ impl ReplayAccumulator {
                     self.config_options.clone_from(opts);
                 }
             }
-            "usage_update" => self.usage = Some(update.clone()),
+            "usage_update" => self.merge_usage(val, Some(update), update.get("_meta")),
             "tool_call" | "tool_call_update" => self.observe_tool_update(val, update),
             _ => {}
+        }
+    }
+
+    fn observe_agent_message_chunk(&mut self, val: &Value, update: &Value) {
+        if let Some(meta) = update.get("_meta")
+            && (meta.get("usage").is_some() || parse_context_usage(val).is_some())
+        {
+            self.merge_usage(val, meta.get("usage"), Some(meta));
+        }
+        if let Some((_, text)) = parse_session_text_delta(val)
+            && !text.is_empty()
+        {
+            if let Some(last) = self.items.back_mut().filter(|i| i.kind == "agent") {
+                push_capped(&mut last.body, &text, MAX_BODY_BYTES);
+            } else {
+                let id = self.alloc_id("rep-a");
+                self.push_item(agent_item(
+                    id,
+                    String::new(),
+                    cap_string(text, MAX_BODY_BYTES),
+                ));
+            }
         }
     }
 
@@ -289,6 +295,16 @@ impl ReplayAccumulator {
         }
     }
 
+    fn merge_usage(&mut self, frame: &Value, raw_usage: Option<&Value>, meta: Option<&Value>) {
+        crate::session_load_coord::merge_replay_usage(
+            &mut self.usage_state,
+            &mut self.usage,
+            frame,
+            raw_usage,
+            meta,
+        );
+    }
+
     fn alloc_id(&mut self, prefix: &str) -> String {
         self.next_id += 1;
         format!("{prefix}-{}", self.next_id)
@@ -298,7 +314,7 @@ impl ReplayAccumulator {
 /// Collects `session/update` replay frames while awaiting lossless oneshot completion on `rpc_rx`.
 /// If the broadcast channel lags, discards partial replay items so the caller falls back to SQLite
 /// with `loaded_from_agent = false` rather than returning a gapped transcript or stalling 20s.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
 pub(crate) async fn collect_session_load_replay(
     rx: &mut broadcast::Receiver<crate::agent::OutboundFrame>,
     rpc_rx: &mut oneshot::Receiver<Value>,
@@ -315,27 +331,22 @@ pub(crate) async fn collect_session_load_replay(
 
     loop {
         if *gen_rx.borrow() != start_gen {
+            warn!(
+                session_id,
+                req_id, "Agent child restarted during session/load replay"
+            );
             break;
         }
         if tokio::time::Instant::now() >= deadline {
+            warn!(
+                session_id,
+                req_id, "Timed out collecting session/load replay"
+            );
             break;
         }
         if lagged {
-            tokio::select! {
-                res = &mut *rpc_rx => {
-                    if let Ok(val) = res {
-                        rpc_val = Some(val);
-                    }
-                    break;
-                }
-                changed = gen_rx.changed() => {
-                    if changed.is_err() || *gen_rx.borrow() != start_gen {
-                        break;
-                    }
-                }
-                () = tokio::time::sleep_until(deadline) => break,
-            }
-            continue;
+            rpc_val = await_lagged_rpc_reply(rpc_rx, gen_rx, start_gen, deadline).await;
+            break;
         }
         tokio::select! {
             res = rx.recv() => match res {
@@ -345,11 +356,15 @@ pub(crate) async fn collect_session_load_replay(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    warn!(session_id, req_id, skipped, "Broadcast lagged during session/load replay; discarding partial replay");
                     lagged = true;
                     acc.discard_partial_replay();
                 }
-                Err(broadcast::error::RecvError::Closed) => break,
+                Err(broadcast::error::RecvError::Closed) => {
+                    warn!(session_id, req_id, "Agent stdout stream closed during session/load replay");
+                    break;
+                }
             },
             res = &mut *rpc_rx => {
                 if let Ok(val) = res {
@@ -363,28 +378,60 @@ pub(crate) async fn collect_session_load_replay(
                     break;
                 }
             }
-            () = tokio::time::sleep_until(deadline) => break,
+            () = tokio::time::sleep_until(deadline) => {
+                warn!(session_id, req_id, "Timed out awaiting session/load replay response");
+                break;
+            }
         }
     }
 
-    let mut result_config_opts = Vec::new();
-    let rpc_ok = rpc_val.as_ref().is_some_and(|val| {
-        let ok = val.get("error").is_none_or(Value::is_null);
-        if ok
-            && let Some(opts) = val
-                .get("result")
-                .and_then(|r| r.get("configOptions"))
-                .and_then(Value::as_array)
-        {
-            result_config_opts.clone_from(opts);
-        }
-        ok
-    });
+    let (rpc_ok, result_config_opts) = finalize_load_reply(rpc_val.as_ref(), session_id, req_id);
     let loaded_ok = !lagged && rpc_ok;
     if !loaded_ok {
         acc.discard_partial_replay();
     }
     (loaded_ok, result_config_opts)
+}
+
+async fn await_lagged_rpc_reply(
+    rpc_rx: &mut oneshot::Receiver<Value>,
+    gen_rx: &mut watch::Receiver<u64>,
+    start_gen: u64,
+    deadline: tokio::time::Instant,
+) -> Option<Value> {
+    loop {
+        tokio::select! {
+            res = &mut *rpc_rx => return res.ok(),
+            changed = gen_rx.changed() => {
+                if changed.is_err() || *gen_rx.borrow() != start_gen {
+                    return None;
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => return None,
+        }
+    }
+}
+
+fn finalize_load_reply(
+    rpc_val: Option<&Value>,
+    session_id: &str,
+    req_id: &str,
+) -> (bool, Vec<Value>) {
+    let mut result_config_opts = Vec::new();
+    let rpc_ok = rpc_val.is_some_and(|val| {
+        let ok = val.get("error").is_none_or(Value::is_null);
+        if !ok {
+            warn!(session_id, req_id, error = %val["error"], "Agent returned JSON-RPC error for session/load");
+        } else if let Some(opts) = val
+            .get("result")
+            .and_then(|r| r.get("configOptions"))
+            .and_then(Value::as_array)
+        {
+            result_config_opts.clone_from(opts);
+        }
+        ok
+    });
+    (rpc_ok, result_config_opts)
 }
 
 fn observe_replay_frame(
@@ -418,7 +465,11 @@ fn drain_buffered_replay(
                     break;
                 }
             }
-            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+            Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                warn!(
+                    session_id,
+                    req_id, skipped, "Broadcast lagged while draining session/load replay tail"
+                );
                 *lagged = true;
                 acc.discard_partial_replay();
                 break;

@@ -308,7 +308,7 @@ internal fun FleetSearchTabContent(
                         }
                     }
                     Text(
-                        text = hit.sessionTitle ?: hit.sessionId,
+                        text = UnifiedMenuLogic.formatDisplayTitle(hit.sessionTitle, hit.cwd, hit.sessionId),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

@@ -10,13 +10,16 @@ use crate::agent::{AgentHandle, PromptSendError, SteerTransitionGuard};
 use crate::agent_load_tracker::LoadingSessionGuard;
 use crate::agent_prompt_wait::{
     LIVENESS_POLL_INTERVAL, PROMPT_IDLE_TIMEOUT, PROMPT_MAX_DURATION, WaitReplyOutcome,
-    await_prompt_reply_with_liveness,
+    await_prompt_reply_with_liveness, evaluate_session_load_reply,
 };
 use crate::agent_rpc_waiter::{
-    CANCEL_SWEEP_RETRY_WINDOW, build_host_initialize_request, extract_error_detail,
+    CANCEL_SWEEP_RETRY_WINDOW, PreemptRx, build_host_initialize_request, extract_error_detail,
     is_retryable_busy_error, is_session_not_found_error,
 };
 use crate::db::{QueuedPromptRecord, ServerDb};
+pub(crate) use crate::prompt_queue::attempt::{
+    AttemptResult, DispatchOutcome, QueueEarlyExit, early_to_outcome,
+};
 
 const CANCEL_SETTLE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -40,17 +43,59 @@ pub(crate) enum LoadSessionOutcome {
     Ready,
     Preempted,
     ChildRestarted,
+    Failed(String),
+}
+
+fn classify_init_reply(
+    agent: &AgentHandle,
+    init_id: &str,
+    res: Result<Result<Value, oneshot::error::RecvError>, tokio::time::error::Elapsed>,
+    gen_rx: &watch::Receiver<u64>,
+    start_gen: u64,
+    preempt_rx: &PreemptRx,
+    my_preempt_gen: u64,
+) -> InitOutcome {
+    match res {
+        Ok(Ok(v)) if v.get("error").is_none_or(Value::is_null) && *gen_rx.borrow() == start_gen => {
+            if preempt_rx.borrow().generation == my_preempt_gen {
+                InitOutcome::Ready
+            } else {
+                InitOutcome::Preempted
+            }
+        }
+        Ok(Ok(v)) => {
+            let detail = v.get("error").map(extract_error_detail).unwrap_or_default();
+            warn!(
+                init_id,
+                error = %detail,
+                "Host initialize for queued prompt failed or child restarted"
+            );
+            agent.cancel_pending_init(init_id);
+            InitOutcome::Failed
+        }
+        Ok(Err(_)) => {
+            warn!(init_id, "Host initialize RPC channel closed");
+            agent.cancel_pending_init(init_id);
+            InitOutcome::Failed
+        }
+        Err(_) => {
+            warn!(init_id, "Timed out waiting for host initialize reply");
+            agent.remove_internal_rpc(init_id);
+            agent.cancel_pending_init(init_id);
+            InitOutcome::Failed
+        }
+    }
 }
 
 pub(crate) async fn ensure_agent_init_for_queue(
     agent: &AgentHandle,
     gen_rx: &mut watch::Receiver<u64>,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     seq: u64,
     start_gen: u64,
     my_preempt_gen: u64,
 ) -> InitOutcome {
-    if *preempt_rx.borrow() != my_preempt_gen {
+    if preempt_rx.borrow().generation != my_preempt_gen {
         return InitOutcome::Preempted;
     }
     if *gen_rx.borrow() != start_gen {
@@ -65,7 +110,7 @@ pub(crate) async fn ensure_agent_init_for_queue(
         res = agent.try_handle_initialize_coalesced(&init_req) => res,
     };
     if coalesced.is_some() {
-        return if *preempt_rx.borrow() != my_preempt_gen {
+        return if preempt_rx.borrow().generation != my_preempt_gen {
             InitOutcome::Preempted
         } else if *gen_rx.borrow() == start_gen {
             InitOutcome::Ready
@@ -73,7 +118,7 @@ pub(crate) async fn ensure_agent_init_for_queue(
             InitOutcome::Failed
         };
     }
-    if *preempt_rx.borrow() != my_preempt_gen {
+    if preempt_rx.borrow().generation != my_preempt_gen {
         agent.cancel_pending_init(&init_id);
         return InitOutcome::Preempted;
     }
@@ -82,30 +127,22 @@ pub(crate) async fn ensure_agent_init_for_queue(
         return InitOutcome::Failed;
     }
     let rpc_rx = agent.register_internal_rpc(&init_id);
-    if agent.send_line(init_req).await.is_err() {
+    if let Err(err) = agent.send_line(init_req).await {
+        warn!(init_id, error = %err, "Failed sending host initialize request for queued prompt");
         agent.remove_internal_rpc(&init_id);
         agent.cancel_pending_init(&init_id);
         return InitOutcome::Failed;
     }
     tokio::select! {
-        res = tokio::time::timeout(Duration::from_secs(15), rpc_rx) => match res {
-            Ok(Ok(v)) if v.get("error").is_none_or(Value::is_null) && *gen_rx.borrow() == start_gen => {
-                if *preempt_rx.borrow() == my_preempt_gen {
-                    InitOutcome::Ready
-                } else {
-                    InitOutcome::Preempted
-                }
-            }
-            Err(_) => {
-                agent.remove_internal_rpc(&init_id);
-                agent.cancel_pending_init(&init_id);
-                InitOutcome::Failed
-            }
-            _ => {
-                agent.cancel_pending_init(&init_id);
-                InitOutcome::Failed
-            }
-        },
+        res = tokio::time::timeout(Duration::from_secs(15), rpc_rx) => classify_init_reply(
+            agent,
+            &init_id,
+            res,
+            gen_rx,
+            start_gen,
+            preempt_rx,
+            my_preempt_gen,
+        ),
         _ = preempt_rx.changed() => {
             agent.remove_internal_rpc(&init_id);
             InitOutcome::Preempted
@@ -122,13 +159,13 @@ pub(crate) async fn load_session_for_queued_prompt(
     db: &ServerDb,
     agent: &AgentHandle,
     gen_rx: &mut watch::Receiver<u64>,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     item: &QueuedPromptRecord,
     seq: u64,
     start_gen: u64,
     my_preempt_gen: u64,
 ) -> LoadSessionOutcome {
-    if *preempt_rx.borrow() != my_preempt_gen {
+    if preempt_rx.borrow().generation != my_preempt_gen {
         return LoadSessionOutcome::Preempted;
     }
     if *gen_rx.borrow() != start_gen {
@@ -145,7 +182,7 @@ pub(crate) async fn load_session_for_queued_prompt(
     {
         cwd = found;
     }
-    if *preempt_rx.borrow() != my_preempt_gen {
+    if preempt_rx.borrow().generation != my_preempt_gen {
         return LoadSessionOutcome::Preempted;
     }
     if *gen_rx.borrow() != start_gen {
@@ -179,13 +216,17 @@ pub(crate) async fn load_session_for_queued_prompt(
         res = tokio::time::timeout(Duration::from_secs(20), rpc_rx) => {
             if res.is_err() {
                 agent.remove_internal_rpc(&load_id);
+                agent.unregister_loading_session(&item.session_id, &Value::String(load_id.clone()));
             }
-            if *preempt_rx.borrow() != my_preempt_gen {
+            if preempt_rx.borrow().generation != my_preempt_gen {
                 LoadSessionOutcome::Preempted
             } else if *gen_rx.borrow() != start_gen {
                 LoadSessionOutcome::ChildRestarted
             } else {
-                LoadSessionOutcome::Ready
+                match evaluate_session_load_reply(res, &item.session_id, &load_id) {
+                    Ok(()) => LoadSessionOutcome::Ready,
+                    Err(msg) => LoadSessionOutcome::Failed(msg),
+                }
             }
         }
         _ = preempt_rx.changed() => {
@@ -204,7 +245,7 @@ pub(crate) async fn await_queue_rpc_reply(
     agent: &AgentHandle,
     rpc_rx: oneshot::Receiver<Value>,
     gen_rx: &mut watch::Receiver<u64>,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     session_id: &str,
     req_id: &str,
     start_gen: u64,
@@ -262,15 +303,6 @@ pub(crate) async fn await_queue_rpc_reply(
     }
 }
 
-/// Early-exit reason from queue dispatch preparation or retry backoff.
-#[derive(Clone, Copy)]
-pub(crate) enum QueueEarlyExit {
-    /// Prompt was preempted before the agent accepted it; requeue if `!cancel_first`.
-    Preempted { requeue: bool },
-    /// Transient failure (init failed or agent restarted); requeue counting toward failure limit.
-    RequeueFailure,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_queue_dispatch(
     agent: &AgentHandle,
@@ -279,13 +311,12 @@ pub(crate) async fn prepare_queue_dispatch(
     seq: u64,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
 ) -> Option<QueueEarlyExit> {
-    if *preempt_rx.borrow() != my_preempt_gen {
-        return Some(QueueEarlyExit::Preempted {
-            requeue: !cancel_first,
-        });
+    let state = *preempt_rx.borrow();
+    if state.generation != my_preempt_gen {
+        return Some(QueueEarlyExit::Preempted(state.kind_since(my_preempt_gen)));
     }
     if cancel_first {
         let _ = agent
@@ -298,8 +329,9 @@ pub(crate) async fn prepare_queue_dispatch(
                 CANCEL_SETTLE_TIMEOUT,
             )
             .await;
-        if *preempt_rx.borrow() != my_preempt_gen {
-            return Some(QueueEarlyExit::Preempted { requeue: false });
+        let state = *preempt_rx.borrow();
+        if state.generation != my_preempt_gen {
+            return Some(QueueEarlyExit::Preempted(state.kind_since(my_preempt_gen)));
         }
     }
     match ensure_agent_init_for_queue(agent, gen_rx, preempt_rx, seq, start_gen, my_preempt_gen)
@@ -307,27 +339,23 @@ pub(crate) async fn prepare_queue_dispatch(
     {
         InitOutcome::Ready => {}
         InitOutcome::Preempted => {
-            return Some(QueueEarlyExit::Preempted {
-                requeue: !cancel_first,
-            });
+            return Some(QueueEarlyExit::Preempted(
+                preempt_rx.borrow().kind_since(my_preempt_gen),
+            ));
         }
         InitOutcome::Failed => {
             warn!(queue_id = %item.id, session_id = %item.session_id, "Queued prompt init failed; re-queueing");
             return Some(QueueEarlyExit::RequeueFailure);
         }
     }
-    if *preempt_rx.borrow() != my_preempt_gen {
-        return Some(QueueEarlyExit::Preempted {
-            requeue: !cancel_first,
-        });
-    }
-    None
+    let state = *preempt_rx.borrow();
+    (state.generation != my_preempt_gen)
+        .then_some(QueueEarlyExit::Preempted(state.kind_since(my_preempt_gen)))
 }
 
 pub(crate) async fn wait_queue_retry_delay(
     delay_ms: u64,
-    cancel_first: bool,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
@@ -336,13 +364,13 @@ pub(crate) async fn wait_queue_retry_delay(
     if delay_ms > 0 {
         let preempted = tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
-            _ = preempt_rx.changed() => *preempt_rx.borrow() != my_preempt_gen,
+            _ = preempt_rx.changed() => preempt_rx.borrow().generation != my_preempt_gen,
             _ = gen_rx.changed() => false,
         };
         if preempted {
-            return Some(QueueEarlyExit::Preempted {
-                requeue: !cancel_first,
-            });
+            return Some(QueueEarlyExit::Preempted(
+                preempt_rx.borrow().kind_since(my_preempt_gen),
+            ));
         }
     }
     if *gen_rx.borrow() != start_gen {
@@ -352,55 +380,24 @@ pub(crate) async fn wait_queue_retry_delay(
         );
         return Some(QueueEarlyExit::RequeueFailure);
     }
-    if *preempt_rx.borrow() != my_preempt_gen {
-        return Some(QueueEarlyExit::Preempted {
-            requeue: !cancel_first,
-        });
-    }
-    None
-}
-
-pub(crate) enum DispatchOutcome {
-    Done,
-    Preempted,
-    Requeue { count_failure: bool },
-}
-
-pub(crate) enum AttemptResult {
-    Done,
-    Preempted,
-    PreemptedBeforeSend,
-    RetryBusy,
-    CancelSwept,
-    SessionNotFound,
-    Requeue,
-}
-
-pub(crate) fn early_to_outcome(early: QueueEarlyExit) -> DispatchOutcome {
-    match early {
-        QueueEarlyExit::Preempted { requeue: true } => DispatchOutcome::Requeue {
-            count_failure: false,
-        },
-        QueueEarlyExit::Preempted { requeue: false } => DispatchOutcome::Preempted,
-        QueueEarlyExit::RequeueFailure => DispatchOutcome::Requeue {
-            count_failure: true,
-        },
-    }
+    let state = *preempt_rx.borrow();
+    (state.generation != my_preempt_gen)
+        .then_some(QueueEarlyExit::Preempted(state.kind_since(my_preempt_gen)))
 }
 
 pub(crate) async fn acquire_lock_unless_preempted(
     lock: &Arc<tokio::sync::Mutex<()>>,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
 ) -> Option<OwnedMutexGuard<()>> {
     loop {
-        if *preempt_rx.borrow() != my_preempt_gen {
+        if preempt_rx.borrow().generation != my_preempt_gen {
             return None;
         }
         tokio::select! {
             biased;
             _ = preempt_rx.changed() => {
-                if *preempt_rx.borrow() != my_preempt_gen {
+                if preempt_rx.borrow().generation != my_preempt_gen {
                     return None;
                 }
             }
@@ -413,7 +410,7 @@ pub(crate) async fn acquire_lock_unless_preempted(
 pub(crate) async fn dispatch_single_attempt(
     agent: &AgentHandle,
     gen_rx: &mut watch::Receiver<u64>,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     item: &mut QueuedPromptRecord,
     blocks: &[Value],
     req_id: &str,
@@ -472,7 +469,7 @@ pub(crate) async fn dispatch_single_attempt(
                 r.eq_ignore_ascii_case("cancelled") || r.eq_ignore_ascii_case("canceled")
             }) && dispatch_started.elapsed()
                 < CANCEL_SWEEP_RETRY_WINDOW
-                && *preempt_rx.borrow() == my_preempt_gen;
+                && preempt_rx.borrow().generation == my_preempt_gen;
             if swept_by_prior_cancel {
                 warn!(queue_id = %item.id, req_id, "Queued/steered prompt was immediately cancelled by prior turn's cancel; retrying");
                 AttemptResult::CancelSwept

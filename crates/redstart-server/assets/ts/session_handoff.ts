@@ -20,6 +20,7 @@ export interface SessionHandoffResult {
   remote_host_id?: string | null;
   remote_host_name?: string | null;
   seeded: boolean;
+  seed_prompt?: string;
 }
 
 let activeCtx: SessionHandoffContext | null = null;
@@ -51,6 +52,7 @@ export function parseSessionHandoffResult(raw: unknown): SessionHandoffResult | 
     remote_host_id: typeof raw.remote_host_id === 'string' ? raw.remote_host_id : null,
     remote_host_name: typeof raw.remote_host_name === 'string' ? raw.remote_host_name : null,
     seeded: raw.seeded === true,
+    seed_prompt: typeof raw.seed_prompt === 'string' ? raw.seed_prompt : undefined,
   };
 }
 
@@ -172,12 +174,22 @@ async function submitHandoffForm(): Promise<void> {
     handoffBusy = false;
     $<HTMLDialogElement>('rs-handoff-dialog')?.close();
     const via = res.remote_host_name ? ` (via ${res.remote_host_name})` : '';
-    showTransientNotice(`Handed off session to ${res.agent_label}${via}`);
+    if (!res.seeded && res.seed_prompt) {
+      state.drafts.set(res.session_id, { text: res.seed_prompt, images: [], files: [] });
+    }
     await appHooks.jumpToAgentSession(res.agent_id, {
       sessionId: res.session_id,
       cwd: res.cwd,
       title: res.title,
     });
+    if (res.seeded) {
+      showTransientNotice(`Handed off session to ${res.agent_label}${via}`);
+    } else {
+      showTransientNotice(
+        `Created session on ${res.agent_label}${via}, but auto-send failed — review and send the drafted prompt.`,
+        6000,
+      );
+    }
   } catch (err) {
     if (gen !== dialogGeneration) return;
     setStatus(`Handoff failed: ${getErrorMessage(err, 'request failed')}`);

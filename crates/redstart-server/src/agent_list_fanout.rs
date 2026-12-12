@@ -31,16 +31,7 @@ pub(crate) async fn collect_cwd_hints_for_agent(
 ) -> Vec<String> {
     let mut hints = Vec::new();
     let mut fallback_cwds = Vec::new();
-    if let Ok(db) = db_cell
-        .get_or_try_init(|| async {
-            let path = ServerDb::default_path();
-            match ServerDb::open(&path).await {
-                Ok(db) => Ok(db),
-                Err(_) => ServerDb::open_in_memory().await,
-            }
-        })
-        .await
-    {
+    if let Some(db) = crate::server_state::get_or_init_db(db_cell).await {
         if let Ok(metas) = db.list_meta().await {
             for m in metas.into_iter().take(64) {
                 let Some(cwd) = m.cwd.filter(|s| !s.trim().is_empty()) else {

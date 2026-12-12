@@ -10,6 +10,7 @@ class SessionUsageUiTest {
     fun mergePreservesMaxTokensWhenPromptResultOmitsContextWindow() {
         val fromUpdate = SessionUsageUi().merge(
             RedstartEvent.UsageUpdated(
+                sessionId = "s-1",
                 usedTokens = 10_452u,
                 maxTokens = 1_048_576u,
                 inputTokens = null,
@@ -27,6 +28,7 @@ class SessionUsageUiTest {
         )
         val merged = fromUpdate.merge(
             RedstartEvent.UsageUpdated(
+                sessionId = "s-1",
                 usedTokens = 10_452u,
                 maxTokens = 0u,
                 inputTokens = 10_429u,

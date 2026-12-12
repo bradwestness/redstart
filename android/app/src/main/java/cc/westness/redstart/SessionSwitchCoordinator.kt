@@ -39,9 +39,8 @@ internal class SessionSwitchCoordinator(
             HostTargetResolver.HostSessionRoute.ActiveHost -> Unit
         }
         if (cleanAgent != null && !cleanAgent.equals(cur.activeAgentId, ignoreCase = true)) {
-            if (!prefillDraft.isNullOrBlank()) rt.draftStore.stageFallback(rt.state, cur.activeHostId, sessionId, prefillDraft)
             RedstartNotifications.clearSessionNotification(rt.application, sessionId, cur.activeHostId.ifBlank { null })
-            selectAgentAndSession(cleanAgent, sessionId, cwd = fallbackCwd)
+            selectAgentAndSession(cleanAgent, sessionId, cwd = fallbackCwd, prefillDraft = prefillDraft)
             return
         }
         selectSessionById(sessionId, prefillDraft, fallbackCwd = fallbackCwd)
@@ -54,7 +53,7 @@ internal class SessionSwitchCoordinator(
         cleanAgent: String?,
         fallbackCwd: String?,
     ) {
-        if (!prefillDraft.isNullOrBlank()) rt.draftStore.mergeText(targetHost.id, sessionId, prefillDraft)
+        if (!prefillDraft.isNullOrBlank()) rt.draftStore.mergeDraft(targetHost.id, sessionId, prefillDraft)
         RedstartNotifications.clearSessionNotification(rt.application, sessionId, targetHost.id)
         val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
         val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: targetHost.defaultCwd
@@ -75,11 +74,14 @@ internal class SessionSwitchCoordinator(
     fun selectSessionById(sessionId: String, prefillDraft: String? = null, fallbackCwd: String? = null) {
         if (sessionId.isBlank()) return
         val hostId = rt.state.value.activeHostId
-        if (!prefillDraft.isNullOrBlank()) {
-            rt.draftStore.stageFallback(rt.state, hostId, sessionId, prefillDraft)
-        }
+        val draft = prefillDraft?.takeIf { it.isNotBlank() }
+        if (draft != null) rt.draftStore.mergeDraft(hostId, sessionId, draft)
         RedstartNotifications.clearSessionNotification(rt.application, sessionId, hostId.ifBlank { null })
-        rt.state.update { SessionHistoryReconciler.clearSessionAttention(it, sessionId) }
+        rt.state.update { cur ->
+            val base = SessionHistoryReconciler.clearSessionAttention(cur, sessionId)
+            if (draft == null || (base.sessionId != sessionId && base.sessionId != null)) base
+            else base.copy(composerDraft = DraftRestoreReducers.mergeRestoredDraftText(base.composerDraft, draft))
+        }
         val cur = rt.state.value
         val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: cur.cwd
         if (!rt.onEnsureConnectedOrDefer(PendingPostConnectAction.SelectSession(sessionId), targetCwd, sessionId)) {
@@ -90,7 +92,12 @@ internal class SessionSwitchCoordinator(
         selectSession(existing ?: SessionInfo(id = sessionId, title = null, cwd = targetCwd))
     }
 
-    fun selectAgent(agent: ServerAgentInfo, targetSessionId: String? = null, targetCwd: String? = null) {
+    fun selectAgent(
+        agent: ServerAgentInfo,
+        targetSessionId: String? = null,
+        targetCwd: String? = null,
+        prefillDraft: String? = null,
+    ) {
         val s = rt.state.value
         val validAgentId = ServerUrlResolver.sanitizeAgentId(agent.id) ?: return
         if (s.url.isBlank()) return
@@ -99,6 +106,9 @@ internal class SessionSwitchCoordinator(
         val nextUrl = ServerUrlResolver.buildAgentWsUrl(s.url, agent.wsPath)
         val desiredSid = targetSessionId?.takeIf { it.isNotBlank() }
             ?: rt.hostManager.savedSessionForAgent(s.activeHostId, validAgentId)?.takeIf { it !in s.archivedSessionIds }
+        if (!prefillDraft.isNullOrBlank() && !desiredSid.isNullOrBlank()) {
+            rt.draftStore.mergeDraft(s.activeHostId, desiredSid, prefillDraft)
+        }
         val effectiveCwd = targetCwd?.takeIf { it.isNotBlank() } ?: s.cwd
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> rt.hostManager.rememberAgentSession(s.activeHostId, curId, sid) }
@@ -116,10 +126,15 @@ internal class SessionSwitchCoordinator(
         )
     }
 
-    fun selectAgentAndSession(agentId: String?, sessionId: String, cwd: String? = null) {
+    fun selectAgentAndSession(
+        agentId: String?,
+        sessionId: String,
+        cwd: String? = null,
+        prefillDraft: String? = null,
+    ) {
         val rawAgent = agentId?.trim().orEmpty()
         if (rawAgent.isEmpty() || rawAgent.equals(rt.state.value.activeAgentId, ignoreCase = true)) {
-            selectSessionById(sessionId, fallbackCwd = cwd)
+            selectSessionById(sessionId, prefillDraft = prefillDraft, fallbackCwd = cwd)
             return
         }
         val cleanAgent = ServerUrlResolver.sanitizeAgentId(rawAgent) ?: return
@@ -131,7 +146,7 @@ internal class SessionSwitchCoordinator(
                 running = true,
                 wsPath = "/acp/${ServerUrlResolver.encodePathSegment(cleanAgent)}",
             )
-        selectAgent(matched, targetSessionId = sessionId, targetCwd = cwd)
+        selectAgent(matched, targetSessionId = sessionId, targetCwd = cwd, prefillDraft = prefillDraft)
     }
 
     fun selectSession(session: SessionInfo) {
@@ -203,7 +218,7 @@ internal class SessionSwitchCoordinator(
         if (!rt.isSelectionCurrent(myGen, myEpoch)) return
         if (snapshot != null) {
             val committed = rt.commitSnapshotFromReplay(sessionId, snapshot, myGen, myEpoch) ?: return
-            rt.searchIndex.indexSession(sessionId, committed, previousState.activeHostId)
+            indexSessionWithMeta(previousState, sessionId, committed, snapshot.cwd ?: targetCwd)
             if (!rt.isSelectionCurrent(myGen, myEpoch)) return
             finishSessionSelectionUi(previousState, sessionId, snapshot.cwd?.takeIf { it.isNotBlank() } ?: targetCwd, myEpoch)
             return
@@ -231,16 +246,8 @@ internal class SessionSwitchCoordinator(
         myEpoch: Long,
     ) {
         rt.onPersistConnection(
-            previousState.url,
-            previousState.hostName,
-            cwd,
-            previousState.token,
-            sessionId,
-            myEpoch,
-            previousState.activeAgentId,
-            true,
-            null,
-            null,
+            previousState.url, previousState.hostName, cwd, previousState.token, sessionId,
+            myEpoch, previousState.activeAgentId, true, null, null,
         )
         rt.gitActions.invalidatePendingPoll()
         rt.workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch)
@@ -262,7 +269,7 @@ internal class SessionSwitchCoordinator(
     ) {
         if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
             val reconciled = rt.commitReconciledFromReplay(sessionId, loadResult.isSuccess, persistedHistory, myGen, myEpoch) ?: return
-            rt.searchIndex.indexSession(sessionId, reconciled, previousState.activeHostId)
+            indexSessionWithMeta(previousState, sessionId, reconciled, targetCwd)
             if (!rt.isSelectionCurrent(myGen, myEpoch)) return
             finishSessionSelectionUi(previousState, sessionId, targetCwd, myEpoch)
         } else {
@@ -271,6 +278,11 @@ internal class SessionSwitchCoordinator(
                 rt.isSelectionCurrent(myGen, myEpoch)
             }
         }
+    }
+
+    private fun indexSessionWithMeta(prev: RedstartUiState, sid: String, items: List<TimelineItem>, fallbackCwd: String) {
+        val meta = prev.sessions.firstOrNull { it.id == sid }
+        rt.searchIndex.indexSession(sid, items, prev.activeHostId, title = meta?.title, cwd = meta?.cwd ?: fallbackCwd)
     }
 
     fun clearCurrentSession() {
@@ -310,7 +322,8 @@ internal class SessionSwitchCoordinator(
             } else {
                 committed = true
                 val sessions = mergeSessionsPreservingActive(s.sessions, s.sessions, id, cleanCwd)
-                SessionHistoryReconciler.resetForFreshSession(s, id, cleanCwd, sessions)
+                val next = SessionHistoryReconciler.resetForFreshSession(s, id, cleanCwd, sessions)
+                rt.cachedConfigOptions(myEpoch, id)?.let { next.copy(configOptions = it) } ?: next
             }
         }
         return committed
@@ -372,7 +385,7 @@ internal class SessionSwitchCoordinator(
             } else {
                 committed = true
                 val sessions = mergeSessionsPreservingActive(state.sessions, state.sessions, forkedId, targetCwd)
-                if (sameSession) {
+                val next = if (sameSession) {
                     state.withBanner("Forked session").copy(
                         sessionId = forkedId,
                         cwd = targetCwd,
@@ -385,6 +398,7 @@ internal class SessionSwitchCoordinator(
                 } else {
                     SessionHistoryReconciler.resetForFreshSession(state, forkedId, targetCwd, sessions, "Forked session")
                 }
+                rt.cachedConfigOptions(myEpoch, forkedId)?.let { next.copy(configOptions = it) } ?: next
             }
         }
         return committed

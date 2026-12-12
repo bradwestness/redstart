@@ -361,7 +361,7 @@ pub(crate) fn track_inbound_rpc(
     line: &str,
     steer_ctx: &mut Option<(u64, crate::agent_turn_coord::SteerTransitionGuard)>,
     notify_prompt_on_reset: bool,
-) -> Option<crate::agent_turn_coord::SteerTransitionGuard> {
+) -> Option<crate::agent_stream_state::CancelledAsyncSteer> {
     const MAX_PENDING_CONFIG_REQS: usize = 32;
     const MAX_PENDING_STEERS: usize = 16;
 
@@ -411,7 +411,10 @@ pub(crate) fn track_inbound_rpc(
         }
         "session/prompt" => {
             if let (Some(req_id), Some(sid)) = (id, extract_sid()) {
-                let stale = guard.async_steers.remove_guard(&sid);
+                let stale = guard
+                    .async_steers
+                    .remove(&sid)
+                    .map(crate::agent_stream_state::CancelledAsyncSteer::superseded);
                 push_bounded(
                     &mut guard.pending_prompt_ids,
                     (req_id, sid, notify_prompt_on_reset),
@@ -422,13 +425,19 @@ pub(crate) fn track_inbound_rpc(
         }
         "session/cancel" => {
             if let Some(sid) = extract_sid() {
-                return guard.async_steers.remove_guard(&sid);
+                return guard
+                    .async_steers
+                    .remove(&sid)
+                    .map(crate::agent_stream_state::CancelledAsyncSteer::cancelled);
             }
         }
         "session/close" => {
             if let Some(sid) = extract_sid() {
                 guard.ctx_binding.revoke_for_session(&sid);
-                return guard.async_steers.remove_guard(&sid);
+                return guard
+                    .async_steers
+                    .remove(&sid)
+                    .map(crate::agent_stream_state::CancelledAsyncSteer::cancelled);
             }
         }
         "authenticate" | "_session/steering" | "session/set_config_option" => {

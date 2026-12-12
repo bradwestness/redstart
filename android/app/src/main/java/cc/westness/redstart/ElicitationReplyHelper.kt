@@ -12,6 +12,8 @@ import uniffi.redstart_core.UserQuestionOptionInfo
 private val NUMBERED_LINE_RE = Regex("^(\\d+)[.\\):]\\s*(.*)$")
 private val INTEGER_RE = Regex("^[+-]?\\d+$")
 private val ALL_RECOMMENDED_RE = Regex("\\b(all\\s+)?recommended\\b", RegexOption.IGNORE_CASE)
+private const val SYNTHETIC_UI_PERM_KEY_BIT = 0x8000_0000_0000_0000uL
+private const val RUST_SYNTHETIC_PERM_ID_BASE = 0x4000_0000_0000_0001uL
 
 internal sealed interface ComposerQuestionReply {
     data class ElicitationAnswer(val requestIdJson: String, val contentJson: String) : ComposerQuestionReply
@@ -113,32 +115,51 @@ internal object ElicitationReplyHelper {
         list: MutableList<TimelineItem>,
         kind: String,
         requestIdJson: String,
+        requestId: ULong? = null,
+        elicitationId: String? = null,
     ): Boolean {
         var changed = false
         for (i in list.indices) {
             val cur = list[i]
-            if (kind == "elicitation" && cur is TimelineItem.Elicitation &&
-                cur.requestIdJson == requestIdJson && cur.resolvedLabel == null
-            ) {
-                list[i] = cur.copy(resolvedLabel = "Answered")
-                changed = true
-            } else if (kind == "permission" && cur is TimelineItem.Permission &&
-                cur.requestId.toString() == requestIdJson.trim('"') && cur.resolvedLabel == null
-            ) {
-                list[i] = cur.copy(resolvedLabel = "Answered")
+            val matched = when {
+                kind == "elicitation" && cur is TimelineItem.Elicitation ->
+                    matchesResolvedElicitation(cur, requestIdJson, elicitationId)
+                kind == "permission" && cur is TimelineItem.Permission ->
+                    matchesResolvedPermission(cur, requestId, requestIdJson)
+                else -> false
+            }
+            if (matched) {
+                list[i] = when (cur) {
+                    is TimelineItem.Elicitation -> cur.copy(resolvedLabel = "Answered")
+                    is TimelineItem.Permission -> cur.copy(resolvedLabel = "Answered")
+                    else -> cur
+                }
                 changed = true
             }
         }
         return changed
     }
 
-    fun parseInteractiveResolved(obj: JSONObject): Triple<String, String, String>? {
-        if (obj.optSafeString("method") != "session/update") return null
-        val p = obj.optJSONObject("params") ?: return null
-        val u = p.optJSONObject("update") ?: return null
-        if (u.optSafeString("sessionUpdate") != "_redstart_interactive_resolved") return null
-        val reqIdJson = u.opt("requestId")?.let(::serializeRpcId) ?: return null
-        return Triple(p.optSafeString("sessionId"), u.optSafeString("kind"), reqIdJson)
+    private fun matchesResolvedElicitation(
+        cur: TimelineItem.Elicitation,
+        requestIdJson: String,
+        elicitationId: String?,
+    ): Boolean {
+        if (cur.resolvedLabel != null) return false
+        val matchesReqId = requestIdJson.isNotEmpty() && cur.requestIdJson == requestIdJson
+        val matchesElicId = !elicitationId.isNullOrBlank() && cur.elicitationId == elicitationId
+        return matchesReqId || matchesElicId
+    }
+
+    private fun matchesResolvedPermission(
+        cur: TimelineItem.Permission,
+        requestId: ULong?,
+        requestIdJson: String,
+    ): Boolean {
+        if (cur.resolvedLabel != null) return false
+        val matchesRawJson = requestIdJson.isNotEmpty() && cur.rawRequestIdJson == requestIdJson
+        val matchesHandle = requestId != null && cur.requestId == requestId
+        return matchesRawJson || matchesHandle
     }
 
     fun parsePendingElicitationJson(obj: JSONObject): TimelineItem.Elicitation? {
@@ -164,7 +185,8 @@ internal object ElicitationReplyHelper {
 
     fun parsePendingPermissionJson(obj: JSONObject): TimelineItem.Permission? {
         val idVal = obj.opt("id") ?: return null
-        val reqId = (idVal as? Number)?.toLong()?.takeIf { it >= 0L }?.toULong() ?: return null
+        val rawIdJson = serializeRpcId(idVal) ?: return null
+        val reqId = resolvePermissionUiKey(idVal, rawIdJson)
         val params = obj.optJSONObject("params") ?: return null
         val tc = params.optJSONObject("toolCall")
         val title = tc?.optSafeString("title")?.trim().orEmpty().ifEmpty { "Permission requested" }
@@ -173,19 +195,35 @@ internal object ElicitationReplyHelper {
             ?: tc?.optJSONObject("rawInput")?.optJSONArray("questions")
         val questions = parsePermissionQuestions(rawQ)
         return TimelineItem.Permission(
-            id = "p-$reqId",
+            id = "p-$rawIdJson",
             requestId = reqId,
             title = title,
             options = options,
             questions = questions,
+            rawRequestIdJson = rawIdJson,
         )
     }
 }
 
 private fun serializeRpcId(idVal: Any): String? = when (idVal) {
-    is Number -> idVal.toString()
+    is Byte, is Short, is Int, is Long, is java.math.BigInteger -> idVal.toString()
     is String -> JSONObject.quote(idVal)
     else -> null
+}
+
+private fun resolvePermissionUiKey(idVal: Any, rawRequestIdJson: String): ULong {
+    val numeric = when (idVal) {
+        is Byte, is Short, is Int, is Long, is java.math.BigInteger -> rawRequestIdJson.toULongOrNull()
+        else -> null
+    }
+    if (numeric != null && numeric < RUST_SYNTHETIC_PERM_ID_BASE) {
+        return numeric
+    }
+    var hash = 0xcbf29ce484222325uL
+    for (b in rawRequestIdJson.toByteArray(Charsets.UTF_8)) {
+        hash = (hash xor b.toUByte().toULong()) * 0x100000001b3uL
+    }
+    return hash or SYNTHETIC_UI_PERM_KEY_BIT
 }
 
 private fun assignMultiQuestion(

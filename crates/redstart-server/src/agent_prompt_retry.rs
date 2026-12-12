@@ -17,12 +17,13 @@ pub use crate::agent_load_tracker::{
 };
 use crate::agent_prompt_wait::{
     LIVENESS_POLL_INTERVAL, PROMPT_IDLE_TIMEOUT, PROMPT_MAX_DURATION, WaitReplyOutcome,
-    await_prompt_reply_with_liveness,
+    await_prompt_reply_with_liveness, evaluate_session_load_reply,
 };
 use crate::agent_rpc_waiter::{
-    CANCEL_SWEEP_RETRY_WINDOW, extract_error_detail, is_retryable_busy_error,
+    CANCEL_SWEEP_RETRY_WINDOW, PreemptRx, extract_error_detail, is_retryable_busy_error,
 };
 pub use crate::agent_rpc_waiter::{is_session_not_found_error, is_transient_busy_error};
+use crate::agent_stream_state::build_cancelled_steer_reply as build_cancelled_response;
 use crate::db::ServerDb;
 
 const BUSY_RETRY_DELAYS_MS: [u64; 8] = [250, 400, 650, 1000, 1300, 1600, 2000, 2500];
@@ -82,7 +83,7 @@ pub(crate) struct ClientPromptRecoveryCtx {
     pub disconnect_rx: watch::Receiver<bool>,
     pub gen_rx: watch::Receiver<u64>,
     pub start_gen: u64,
-    pub preempt: (u64, watch::Receiver<u64>),
+    pub preempt: (u64, PreemptRx),
     pub turn_guard: SteerTransitionGuard,
 }
 
@@ -95,11 +96,11 @@ enum ClientDispatchErr {
 fn aborted_retry_response(
     disconnect_rx: &watch::Receiver<bool>,
     req_id: &Value,
-    preempt_rx: &watch::Receiver<u64>,
+    preempt_rx: &PreemptRx,
     my_preempt_gen: u64,
     turn_guard: &SteerTransitionGuard,
 ) -> Option<String> {
-    if *preempt_rx.borrow() == my_preempt_gen {
+    if preempt_rx.borrow().generation == my_preempt_gen {
         format_if_connected(disconnect_rx, || {
             build_error_response(req_id, -32000, "Agent connection interrupted")
         })
@@ -131,16 +132,16 @@ async fn decide_client_retry(
     resp: &Value,
     dispatch_started: tokio::time::Instant,
     state: &mut ClientRetryState,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
 ) -> RetryDecision {
     if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
         let detail = extract_error_detail(err);
-        let ok = if !state.reloaded_missing && is_session_not_found_error(&detail) {
+        if !state.reloaded_missing && is_session_not_found_error(&detail) {
             state.reloaded_missing = true;
-            reload_missing_session(
+            return reload_missing_session(
                 agent,
                 db_cell,
                 session_id,
@@ -150,25 +151,32 @@ async fn decide_client_retry(
                 gen_rx,
                 start_gen,
             )
-            .await
-        } else if is_retryable_busy_error(&detail, dispatch_started.elapsed())
+            .await;
+        }
+        if is_retryable_busy_error(&detail, dispatch_started.elapsed())
             && state.busy_attempt < BUSY_RETRY_DELAYS_MS.len()
         {
             let delay_ms = BUSY_RETRY_DELAYS_MS[state.busy_attempt];
             state.busy_attempt += 1;
             debug!(session_id = %session_id, busy_attempt = state.busy_attempt, delay_ms, "Backing off transient busy error");
-            sleep_unless_preempted(delay_ms, preempt_rx, my_preempt_gen, gen_rx, start_gen).await
-        } else {
-            return RetryDecision::Final;
-        };
-        return if ok {
-            RetryDecision::Continue
-        } else {
-            RetryDecision::Abort
-        };
+            return if sleep_unless_preempted(
+                delay_ms,
+                preempt_rx,
+                my_preempt_gen,
+                gen_rx,
+                start_gen,
+            )
+            .await
+            {
+                RetryDecision::Continue
+            } else {
+                RetryDecision::Abort
+            };
+        }
+        return RetryDecision::Final;
     }
     if is_cancel_swept_response(resp, dispatch_started)
-        && *preempt_rx.borrow() == my_preempt_gen
+        && preempt_rx.borrow().generation == my_preempt_gen
         && state.cancel_sweep_retries < 2
     {
         state.cancel_sweep_retries += 1;
@@ -209,7 +217,7 @@ pub(crate) async fn execute_client_prompt_with_recovery(
     let mut dispatch_idx = 0usize;
 
     loop {
-        if *preempt_rx.borrow() != my_preempt_gen {
+        if preempt_rx.borrow().generation != my_preempt_gen {
             return format_if_connected(&disconnect_rx, || build_cancelled_response(&req_id));
         }
         if *gen_rx.borrow() != start_gen {
@@ -340,20 +348,20 @@ fn is_cancel_swept_response(resp: &Value, dispatch_started: tokio::time::Instant
 
 async fn sleep_unless_preempted(
     delay_ms: u64,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
 ) -> bool {
-    if *preempt_rx.borrow() != my_preempt_gen || *gen_rx.borrow() != start_gen {
+    if preempt_rx.borrow().generation != my_preempt_gen || *gen_rx.borrow() != start_gen {
         return false;
     }
     let preempted = tokio::select! {
         () = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
-        _ = preempt_rx.changed() => *preempt_rx.borrow() != my_preempt_gen,
+        _ = preempt_rx.changed() => preempt_rx.borrow().generation != my_preempt_gen,
         _ = gen_rx.changed() => false,
     };
-    !preempted && *gen_rx.borrow() == start_gen && *preempt_rx.borrow() == my_preempt_gen
+    !preempted && *gen_rx.borrow() == start_gen && preempt_rx.borrow().generation == my_preempt_gen
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -362,21 +370,18 @@ async fn reload_missing_session(
     db_cell: &Arc<OnceCell<ServerDb>>,
     session_id: &str,
     batch: u64,
-    preempt_rx: &mut watch::Receiver<u64>,
+    preempt_rx: &mut PreemptRx,
     my_preempt_gen: u64,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
-) -> bool {
-    if *preempt_rx.borrow() != my_preempt_gen || *gen_rx.borrow() != start_gen {
-        return false;
+) -> RetryDecision {
+    if preempt_rx.borrow().generation != my_preempt_gen || *gen_rx.borrow() != start_gen {
+        return RetryDecision::Abort;
     }
-    debug!(
-        session_id = %session_id,
-        "Host recovering missing session via silent session/load before retrying prompt"
-    );
+    debug!(session_id = %session_id, "Host recovering missing session via silent session/load before retrying prompt");
     let cwd = resolve_session_cwd(agent, db_cell, session_id).await;
-    if *preempt_rx.borrow() != my_preempt_gen || *gen_rx.borrow() != start_gen {
-        return false;
+    if preempt_rx.borrow().generation != my_preempt_gen || *gen_rx.borrow() != start_gen {
+        return RetryDecision::Abort;
     }
     let load_id = format!("rs-prompt-load-{batch}");
     let mut load_guard = LoadingSessionGuard::new(agent, session_id, &load_id);
@@ -384,11 +389,7 @@ async fn reload_missing_session(
         "jsonrpc": "2.0",
         "id": load_id,
         "method": "session/load",
-        "params": {
-            "sessionId": session_id,
-            "cwd": cwd,
-            "mcpServers": []
-        }
+        "params": { "sessionId": session_id, "cwd": cwd, "mcpServers": [] }
     })
     .to_string();
     // Do NOT short-circuit via active_session_load when explicitly recovering SessionNotFound.
@@ -403,24 +404,34 @@ async fn reload_missing_session(
             .is_err()
         {
             agent.remove_internal_rpc(&load_id);
-            return false;
+            return RetryDecision::Abort;
         }
         load_guard.disarm();
-        tokio::select! {
+        let load_ok = tokio::select! {
             res = tokio::time::timeout(RELOAD_REPLY_TIMEOUT, rpc_rx) => {
                 if res.is_err() {
                     agent.remove_internal_rpc(&load_id);
+                    agent.unregister_loading_session(session_id, &Value::String(load_id.clone()));
                 }
+                evaluate_session_load_reply(res, session_id, &load_id).is_ok()
             }
-            _ = preempt_rx.changed() => {
-                agent.remove_internal_rpc(&load_id);
-            }
-            _ = gen_rx.changed() => {
-                agent.remove_internal_rpc(&load_id);
-            }
+            _ = preempt_rx.changed() => { agent.remove_internal_rpc(&load_id); false }
+            _ = gen_rx.changed() => { agent.remove_internal_rpc(&load_id); false }
+        };
+        if *gen_rx.borrow() != start_gen || preempt_rx.borrow().generation != my_preempt_gen {
+            return RetryDecision::Abort;
         }
+        return if load_ok {
+            RetryDecision::Continue
+        } else {
+            RetryDecision::Final
+        };
     }
-    *gen_rx.borrow() == start_gen && *preempt_rx.borrow() == my_preempt_gen
+    if *gen_rx.borrow() == start_gen && preempt_rx.borrow().generation == my_preempt_gen {
+        RetryDecision::Continue
+    } else {
+        RetryDecision::Abort
+    }
 }
 
 async fn resolve_session_cwd(
@@ -484,13 +495,4 @@ async fn await_internal_reply(
             None
         }
     }
-}
-
-fn build_cancelled_response(req_id: &Value) -> Option<String> {
-    serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "result": { "stopReason": "cancelled" }
-    }))
-    .ok()
 }

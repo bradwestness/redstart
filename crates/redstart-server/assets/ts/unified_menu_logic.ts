@@ -217,6 +217,7 @@ export function filterUnifiedSessions(
   items: readonly UnifiedSessionRecord[],
   f: UnifiedMenuFilters,
   rawQuery: string,
+  searchSnippets?: Readonly<Record<string, string>>,
 ): UnifiedSessionRecord[] {
   const q = rawQuery.trim().toLowerCase();
   return items.filter((item) => {
@@ -226,6 +227,7 @@ export function filterUnifiedSessions(
     if (f.hostId && item.host_id !== f.hostId) return false;
     if (f.agentId && item.agent_id !== f.agentId) return false;
     if (q) {
+      if (item.is_self && Boolean(searchSnippets?.[item.session_id])) return true;
       const hay = [
         item.title ?? '',
         item.cwd ?? '',
@@ -287,4 +289,30 @@ export function formatUnifiedMetaParts(
     folder: folder || undefined,
     age: age || undefined,
   };
+}
+
+function toEpochSecs(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+  }
+  if (typeof raw === 'string' && raw) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed / 1000);
+  }
+  return 0;
+}
+
+export function resolveLocalSessionUpdatedAt(
+  sessionUpdatedAt: unknown,
+  metaUpdatedAt: unknown,
+  recencyScoreMs: number,
+): number {
+  const fromSession = toEpochSecs(sessionUpdatedAt);
+  if (fromSession > 0) return fromSession;
+  const fromMeta = toEpochSecs(metaUpdatedAt);
+  if (fromMeta > 0) return fromMeta;
+  if (Number.isFinite(recencyScoreMs) && recencyScoreMs > 0) {
+    return Math.floor(recencyScoreMs / 1000);
+  }
+  return Math.floor(Date.now() / 1000);
 }

@@ -343,3 +343,64 @@ fn replay_accumulator_hides_followup_checklist_updates_and_clears_plan_on_nontex
         Some("image/png")
     );
 }
+
+#[test]
+fn replay_accumulator_merges_usage_without_wiping_context_size_or_cost() {
+    let mut acc = ReplayAccumulator::default();
+    acc.observe_update(
+        "s-u",
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-u",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 40_000,
+                    "size": 200_000,
+                    "cost": { "amount": 0.042, "currency": "USD" },
+                    "_meta": {
+                        "_claude/rateLimit": {
+                            "rateLimitType": "five_hour",
+                            "status": "allowed",
+                            "utilization": 0.25
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    // Follow-up agent_message_chunk._meta.usage omits `size`, `cost`, and rate limit.
+    acc.observe_update(
+        "s-u",
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-u",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "hello" },
+                    "_meta": {
+                        "usage": {
+                            "inputTokens": 1200,
+                            "outputTokens": 300,
+                            "totalTokens": 1500
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    let usage = acc.usage.expect("merged usage present");
+    assert_eq!(
+        usage["size"], 200_000,
+        "size from usage_update must be preserved"
+    );
+    assert_eq!(usage["used"], 1500);
+    assert_eq!(usage["inputTokens"], 1200);
+    assert_eq!(usage["outputTokens"], 300);
+    assert_eq!(usage["cost"]["amount"], 0.042);
+    assert_eq!(usage["cost"]["currency"], "USD");
+    assert_eq!(usage["_meta"]["_claude/rateLimit"]["status"], "allowed");
+}

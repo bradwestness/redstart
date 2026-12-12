@@ -4,6 +4,7 @@ import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import {
   markInteractiveItemsResolvedForSession,
   markInteractiveResolved,
+  resumeWaitingActivityIfIdle,
 } from '@rs/interactive_state';
 import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
 import {
@@ -98,19 +99,22 @@ export function respondPermission(
   if (!permSid || permSid === state.sessionId) {
     state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
   }
-  const existingPerms = permSid ? state.pendingPermissions.get(permSid) : undefined;
-  if (permSid && existingPerms) {
-    const rem = existingPerms.filter((p) => p.requestId !== item.requestId);
-    if (rem.length) state.pendingPermissions.set(permSid, rem);
-    else {
-      state.pendingPermissions.delete(permSid);
+  if (permSid) {
+    const existingPerms = state.pendingPermissions.get(permSid);
+    if (existingPerms) {
+      const rem = existingPerms.filter((p) => p.requestId !== item.requestId);
+      if (rem.length) state.pendingPermissions.set(permSid, rem);
+      else state.pendingPermissions.delete(permSid);
+    }
+    if (
+      !(state.pendingPermissions.get(permSid)?.length ||
+        state.pendingElicitations.get(permSid)?.length)
+    ) {
       clearSessionNeedsInput(permSid);
     }
-  } else if (permSid) {
-    clearSessionNeedsInput(permSid);
   }
-  if (opt || hasAnswers) setLiveActivity('Working…');
-  else syncTabStatus();
+  resumeWaitingActivityIfIdle(permSid);
+  syncTabStatus();
   appHooks.syncComposerActionButton();
   renderTimeline();
   return true;
@@ -398,48 +402,45 @@ export function applySessionCatalog(
   catalog: unknown,
   agentId: string | null,
   activeSeqBefore?: number,
-): void {
+): boolean {
+  if (!isRecord(catalog) || !Array.isArray(catalog.sessions)) return false;
   const nextList: SessionRecord[] = [];
-  if (isRecord(catalog) && Array.isArray(catalog.sessions)) {
-    state.meta = {};
-    for (const rawEntry of catalog.sessions) {
-      if (!isRecord(rawEntry) || typeof rawEntry.session_id !== 'string' || !rawEntry.session_id) {
-        continue;
-      }
-      const sid = rawEntry.session_id;
-      const title = typeof rawEntry.title === 'string'
-        ? sanitizeSessionTitle(rawEntry.title)
-        : null;
-      const cwd = typeof rawEntry.cwd === 'string' && rawEntry.cwd ? rawEntry.cwd : null;
-      const updatedAt = typeof rawEntry.updated_at === 'number' ? rawEntry.updated_at : 0;
-      state.meta[sid] = {
-        session_id: sid,
-        pinned: Boolean(rawEntry.pinned),
-        archived: Boolean(rawEntry.archived),
-        title,
-        cwd,
-        updated_at: updatedAt,
-      };
-      nextList.push({
-        sessionId: sid,
-        title,
-        cwd,
-        updated_at: updatedAt,
-        sessionRole: typeof rawEntry.session_role === 'string' ? rawEntry.session_role : null,
-        parentSessionId: typeof rawEntry.parent_session_id === 'string'
-          ? rawEntry.parent_session_id
-          : null,
-        liveState: typeof rawEntry.live_state === 'string' ? rawEntry.live_state : null,
-        messageCount: typeof rawEntry.message_count === 'number' ? rawEntry.message_count : null,
-        revisionCount: typeof rawEntry.revision_count === 'number' ? rawEntry.revision_count : null,
-      });
+  state.meta = {};
+  for (const rawEntry of catalog.sessions) {
+    if (!isRecord(rawEntry) || typeof rawEntry.session_id !== 'string' || !rawEntry.session_id) {
+      continue;
     }
-    if (
-      Array.isArray(catalog.active_turns) &&
-      (activeSeqBefore === undefined || (state.activeTurnsSeq || 0) === activeSeqBefore)
-    ) {
-      syncCatalogActiveTurns(catalog.active_turns, agentId);
-    }
+    const sid = rawEntry.session_id;
+    const title = typeof rawEntry.title === 'string' ? sanitizeSessionTitle(rawEntry.title) : null;
+    const cwd = typeof rawEntry.cwd === 'string' && rawEntry.cwd ? rawEntry.cwd : null;
+    const updatedAt = typeof rawEntry.updated_at === 'number' ? rawEntry.updated_at : 0;
+    state.meta[sid] = {
+      session_id: sid,
+      pinned: Boolean(rawEntry.pinned),
+      archived: Boolean(rawEntry.archived),
+      title,
+      cwd,
+      updated_at: updatedAt,
+    };
+    nextList.push({
+      sessionId: sid,
+      title,
+      cwd,
+      updated_at: updatedAt,
+      sessionRole: typeof rawEntry.session_role === 'string' ? rawEntry.session_role : null,
+      parentSessionId: typeof rawEntry.parent_session_id === 'string'
+        ? rawEntry.parent_session_id
+        : null,
+      liveState: typeof rawEntry.live_state === 'string' ? rawEntry.live_state : null,
+      messageCount: typeof rawEntry.message_count === 'number' ? rawEntry.message_count : null,
+      revisionCount: typeof rawEntry.revision_count === 'number' ? rawEntry.revision_count : null,
+    });
+  }
+  if (
+    Array.isArray(catalog.active_turns) &&
+    (activeSeqBefore === undefined || (state.activeTurnsSeq || 0) === activeSeqBefore)
+  ) {
+    syncCatalogActiveTurns(catalog.active_turns, agentId);
   }
   const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
   if (state.sessionId && !nextList.some((s) => s.sessionId === state.sessionId)) {
@@ -453,37 +454,37 @@ export function applySessionCatalog(
   }
   state.sessions = nextList;
   renderSessions();
+  return true;
 }
 
 let latestRefreshInFlight: {
   seq: number;
   ws: WebSocket | null;
   agentId: string | null;
-  promise: Promise<void>;
+  promise: Promise<boolean>;
 } | null = null;
 
-export function refreshSessions(): Promise<void> {
+export function refreshSessions(): Promise<boolean> {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
   const activeSeqBefore = state.activeTurnsSeq || 0;
   const qAgent = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
-  const run = (async (): Promise<void> => {
+  const run = (async (): Promise<boolean> => {
     const catalog = await apiGet<SessionCatalogPayload>(`/api/sessions${qAgent}`).catch(() => null);
-    if (state.ws !== ws || state.activeAgentId !== agentId) return;
+    if (state.ws !== ws || state.activeAgentId !== agentId) return false;
     if (reqSeq !== state.refreshSessionsSeq) {
       const newer = latestRefreshInFlight;
-      if (newer && newer.seq !== reqSeq && newer.ws === ws && newer.agentId === agentId) {
-        await newer.promise;
+      if (newer && newer.seq > reqSeq && newer.ws === ws && newer.agentId === agentId) {
+        return await newer.promise;
       }
-      return;
+      return false;
     }
-    applySessionCatalog(catalog, agentId, activeSeqBefore);
+    if (!applySessionCatalog(catalog, agentId, activeSeqBefore)) return false;
     void wt.refreshWorktrees();
     void unifiedMenu.refreshUnifiedSessions();
-  })().finally(() => {
-    if (latestRefreshInFlight?.seq === reqSeq) latestRefreshInFlight = null;
-  });
+    return true;
+  })();
   latestRefreshInFlight = { seq: reqSeq, ws, agentId, promise: run };
   return run;
 }

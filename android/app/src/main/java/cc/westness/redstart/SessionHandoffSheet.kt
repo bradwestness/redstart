@@ -58,6 +58,7 @@ internal data class SessionHandoffResultUi(
     val remoteHostId: String?,
     val remoteHostName: String?,
     val seeded: Boolean,
+    val seedPrompt: String = "",
 )
 
 internal fun formatAgentChipLabel(name: String, remoteHostName: String?): String {
@@ -120,6 +121,7 @@ internal object SessionHandoffApi {
             remoteHostId = obj.optString("remote_host_id", "").ifBlank { null },
             remoteHostName = obj.optString("remote_host_name", "").ifBlank { null },
             seeded = obj.optBoolean("seeded", false),
+            seedPrompt = if (obj.isNull("seed_prompt")) "" else obj.optString("seed_prompt", ""),
         )
     }.getOrNull()
 

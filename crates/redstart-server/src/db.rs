@@ -513,7 +513,9 @@ impl ServerDb {
         let rows = sqlx::query(
             "SELECT f.session_id,
                     snippet(session_turns_fts, 2, '', '', '…', 14) AS snip,
-                    m.agent_id
+                    m.agent_id,
+                    m.title,
+                    m.cwd
              FROM session_turns_fts f
              LEFT JOIN session_meta m ON m.session_id = f.session_id
              WHERE f.body MATCH ?
@@ -534,17 +536,20 @@ impl ServerDb {
             }
             let raw_snip: String = row.get("snip");
             let clean = raw_snip.split_whitespace().collect::<Vec<_>>().join(" ");
-            let agent_id: Option<String> = row
-                .try_get::<Option<String>, _>("agent_id")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
+            let opt_col = |col: &str| {
+                row.try_get::<Option<String>, _>(col)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            };
             if !clean.is_empty() {
                 hits.push(SearchHit {
                     session_id: sid,
                     snippet: clean,
-                    agent_id,
+                    agent_id: opt_col("agent_id"),
+                    title: opt_col("title"),
+                    cwd: opt_col("cwd"),
                 });
             }
             if i64::try_from(hits.len()).unwrap_or(cap) >= cap {

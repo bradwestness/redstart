@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
@@ -239,6 +240,11 @@ fun RedstartApp(
     val nudgeAnchors = remember { NudgeAnchorRegistry() }
     val nudgeController = rememberFeatureNudgeController(state.url, state.token, state.isConnected)
     val nudgePrefs by nudgeController.prefs.collectAsState()
+    val hasAnyOverlay = modals.hasAnyOverlay(drawerState.isOpen)
+    val drawerOpeningOrOpen = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+    val keyboardDismissState = rememberComposerKeyboardDismissState(
+        hasComposerKeyboardBlockingOverlay(state, modals, drawerOpeningOrOpen),
+    )
 
     CompositionLocalProvider(
         LocalWorkspaceFileHandler provides handleWorkspaceFileHref,
@@ -274,6 +280,7 @@ fun RedstartApp(
                     )
                 }
                 Scaffold(
+                    modifier = Modifier.dismissKeyboardOnOutsidePointer(keyboardDismissState),
                     topBar = {
                         RedstartTopBar(
                             state = state,
@@ -341,15 +348,23 @@ fun RedstartApp(
                             scope = scope,
                             modifier = Modifier.weight(1f),
                         )
-                        ComposerDock(
-                            state = state,
-                            vm = vm,
-                            modals = modals,
-                            nudgeController = nudgeController,
-                            haptics = haptics,
-                            onRequestMicPermission = captureActions.requestMicPermission,
-                            onEnterDrivingMode = captureActions.requestEnterDrivingMode,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .trackComposerKeyboardBounds(keyboardDismissState),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ComposerDock(
+                                state = state,
+                                vm = vm,
+                                modals = modals,
+                                nudgeController = nudgeController,
+                                haptics = haptics,
+                                onRequestMicPermission = captureActions.requestMicPermission,
+                                onEnterDrivingMode = captureActions.requestEnterDrivingMode,
+                                onComposerFocusChanged = { keyboardDismissState.isComposerFocused = it },
+                            )
+                        }
                     }
                 }
             }
@@ -357,7 +372,7 @@ fun RedstartApp(
                 state = state,
                 controller = nudgeController,
                 anchorRegistry = nudgeAnchors,
-                hasActiveOverlay = modals.hasAnyOverlay(drawerState.isOpen),
+                hasActiveOverlay = hasAnyOverlay,
                 onTriggerServerUpdate = { ver ->
                     vm.showTransientBanner("Updating server to v$ver…")
                     vm.serverSelfUpdate.triggerUpdate()

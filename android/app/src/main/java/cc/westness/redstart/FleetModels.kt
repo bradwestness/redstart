@@ -99,6 +99,8 @@ data class LocalFleetSearchHit(
     val hostId: String,
     val sessionId: String,
     val snippet: String,
+    val title: String? = null,
+    val cwd: String? = null,
 )
 
 data class FleetUiState(

@@ -308,6 +308,10 @@ async fn index_inbound_cancel(
     sid: &str,
 ) {
     buf.finish_session(db, sid).await;
+    if buf.clear_open_bg_tools(sid) {
+        broadcast_active_turns_changed(deps.phone_action_tx, sid);
+        deps.notify_wake();
+    }
     let _ = db.finalize_in_progress_tools(sid, "cancelled").await;
     let _ = db.finalize_plan_event(sid, "cancelled").await;
     if let Some(runs) = deps.runs {
@@ -327,23 +331,21 @@ async fn finalize_turn_finished(
 ) {
     let agent_id = buf.session_agent(sid).map(str::to_owned);
     buf.finish_session(db, sid).await;
-    let tool_status = if reason_str.eq_ignore_ascii_case("cancelled")
+    let (tool_status, run_status) = if reason_str.eq_ignore_ascii_case("cancelled")
         || reason_str.eq_ignore_ascii_case("canceled")
     {
-        "cancelled"
+        ("cancelled", RunStatus::Cancelled)
     } else if is_error_resp {
-        "failed"
+        ("failed", RunStatus::Failed)
     } else {
-        "completed"
+        ("completed", RunStatus::Completed)
     };
+    if tool_status != "completed" {
+        buf.clear_open_bg_tools(sid);
+    }
     let _ = db.finalize_in_progress_tools(sid, tool_status).await;
     let _ = db.finalize_plan_event(sid, reason_str).await;
     if let Some(runs) = deps.runs {
-        let run_status = match tool_status {
-            "cancelled" => RunStatus::Cancelled,
-            "failed" => RunStatus::Failed,
-            _ => RunStatus::Completed,
-        };
         runs.on_turn_finished(db, sid, run_status, reason_str).await;
     }
     let tx = deps.phone_action_tx;

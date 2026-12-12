@@ -13,7 +13,7 @@ use tracing::warn;
 use crate::agent_prompt_queue_ext::build_queue_update_frame;
 use crate::auth::RequestAuth;
 use crate::db::{QueuedPromptRecord, ServerDb};
-use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
+use crate::prompt_queue_drain_guard::{InflightQueueGuard, try_track_drain_dispatch};
 use crate::prompt_queue_store::{
     EnqueueError, EnqueuePromptInput, MAX_QUEUE_SUMMARY_TEXT_CHARS, MAX_QUEUED_GLOBAL,
     MAX_QUEUED_PER_SESSION, build_queue_label, enqueue_prompt_bounded,
@@ -24,6 +24,46 @@ use crate::server::RouterState;
 use tokio::sync::broadcast;
 
 const MAX_QUEUE_BODY_BYTES: usize = 17 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SendNowErrorKind {
+    Capacity,
+    AgentUnavailable,
+}
+
+pub(crate) struct SendNowError {
+    kind: SendNowErrorKind,
+    _inflight: InflightQueueGuard,
+}
+
+impl SendNowError {
+    pub(crate) fn capacity(inflight: InflightQueueGuard) -> Self {
+        Self {
+            kind: SendNowErrorKind::Capacity,
+            _inflight: inflight,
+        }
+    }
+
+    pub(crate) fn agent_unavailable(inflight: InflightQueueGuard) -> Self {
+        Self {
+            kind: SendNowErrorKind::AgentUnavailable,
+            _inflight: inflight,
+        }
+    }
+
+    pub(crate) fn status_and_message(&self, agent_id: &str) -> (StatusCode, String) {
+        match self.kind {
+            SendNowErrorKind::Capacity => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent steer operations in progress.".to_owned(),
+            ),
+            SendNowErrorKind::AgentUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Agent {} is unavailable.", agent_id.trim()),
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct EnqueueRequest {
@@ -197,17 +237,15 @@ async fn send_now_handler(
     match take_queued_prompt(db.pool(), &id).await {
         Ok(Some(rec)) => {
             let sid = rec.session_id.clone();
-            if let Err(_inflight) =
-                state
-                    .prompt_queue
-                    .spawn_send_now(db.clone(), rec.clone(), inflight)
+            if let Err(err) = state
+                .prompt_queue
+                .spawn_send_now(db.clone(), rec.clone(), inflight)
             {
-                let _ = requeue_prompt(db.pool(), &rec).await;
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many concurrent steer operations in progress.",
-                )
-                    .into_response();
+                if let Err(db_err) = requeue_prompt(db.pool(), &rec).await {
+                    warn!(queue_id = %rec.id, error = %db_err, "Failed requeueing prompt after send-now rejection");
+                }
+                let (status, msg) = err.status_and_message(&rec.agent_id);
+                return (status, msg).into_response();
             }
             state
                 .prompt_queue
@@ -282,7 +320,13 @@ pub(crate) async fn persist_requeue_item(
     item: &QueuedPromptRecord,
 ) -> bool {
     if !item.id.starts_with("steer-") {
-        return requeue_prompt(db.pool(), item).await.is_ok();
+        return match requeue_prompt(db.pool(), item).await {
+            Ok(()) => true,
+            Err(err) => {
+                warn!(queue_id = %item.id, error = %err, "Failed re-persisting queued prompt");
+                false
+            }
+        };
     }
     match requeue_prompt_bounded(db.pool(), item, MAX_QUEUED_PER_SESSION, MAX_QUEUED_GLOBAL).await {
         Ok(()) => true,

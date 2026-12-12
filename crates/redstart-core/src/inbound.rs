@@ -1,14 +1,18 @@
 use redstart_protocol::{
-    AuthMethod, McpServerSpec, format_rpc_error, parse_auth_required_update,
+    AuthMethod, McpServerSpec, format_rpc_error, is_user_message_chunk, parse_auth_required_update,
     parse_available_commands, parse_compaction_update, parse_config_options, parse_context_usage,
     parse_current_mode_update, parse_elicitation_complete, parse_elicitation_request,
     parse_permission_request, parse_plan_update, parse_queue_update, parse_session_info_update,
-    parse_session_text_delta, parse_session_thought_delta, parse_stop_reason,
-    parse_subagent_update, parse_tool_call_update, parse_user_text_delta,
+    parse_session_text_delta, parse_session_thought_delta, parse_subagent_update,
+    parse_tool_call_update, parse_user_text_delta,
 };
 use serde_json::Value;
-use tracing::{debug, warn};
+use tracing::warn;
 
+use crate::inbound_responses::{
+    InboundReply, extract_session_id, handle_response_frame, usage_to_event,
+};
+use crate::timeline_reducer::{ParsedInteractiveResolved, parse_interactive_resolved};
 use crate::{
     AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ElicitationFieldInfo,
     ElicitationOptionInfo, MAX_FFI_ERROR_CHARS, MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig,
@@ -16,11 +20,16 @@ use crate::{
     SlashCommandInfo, UserQuestionInfo, UserQuestionOptionInfo, truncate_chars,
 };
 
+pub(crate) struct InboundFrameResult {
+    pub(crate) events: Vec<RedstartEvent>,
+    pub(crate) reply: Option<InboundReply>,
+}
+
 pub(crate) fn handle_inbound_frame(
     raw: &str,
     pending: &PendingMap,
     permission_ids: &PermissionIdMap,
-) -> Vec<RedstartEvent> {
+) -> InboundFrameResult {
     let mut events = Vec::new();
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
         warn!("Received non-JSON frame from Redstart server");
@@ -30,12 +39,15 @@ pub(crate) fn handle_inbound_frame(
                 truncate_chars(raw, MAX_FFI_ERROR_CHARS)
             ),
         });
-        return events;
+        return InboundFrameResult {
+            events,
+            reply: None,
+        };
     };
 
     if value.get("method").is_none() && value.get("id").is_some_and(|v| !v.is_null()) {
-        handle_response_frame(value, pending, &mut events);
-        return events;
+        let reply = handle_response_frame(value, pending, &mut events);
+        return InboundFrameResult { events, reply };
     }
 
     // Top-level JSON-RPC error with null/missing `id` (e.g., parse errors).
@@ -45,65 +57,16 @@ pub(crate) fn handle_inbound_frame(
         events.push(RedstartEvent::ProtocolError {
             message: format_rpc_error(err),
         });
-        return events;
+        return InboundFrameResult {
+            events,
+            reply: None,
+        };
     }
 
     handle_notification_frame(raw, &value, permission_ids, &mut events);
-    events
-}
-
-pub(crate) fn usage_to_event(usage: redstart_protocol::ContextUsage) -> RedstartEvent {
-    RedstartEvent::UsageUpdated {
-        used_tokens: usage.used_tokens,
-        max_tokens: usage.max_tokens,
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        thought_tokens: usage.thought_tokens,
-        cached_read_tokens: usage.cached_read_tokens,
-        cached_write_tokens: usage.cached_write_tokens,
-        cost_amount: usage.cost_amount,
-        cost_currency: usage.cost_currency,
-        rate_limit_label: usage.rate_limit_label,
-        rate_limit_status: usage.rate_limit_status,
-        rate_limit_utilization: usage.rate_limit_utilization,
-        rate_limit_resets_at: usage.rate_limit_resets_at,
-    }
-}
-
-fn handle_response_frame(value: Value, pending: &PendingMap, events: &mut Vec<RedstartEvent>) {
-    if let Some(id) = value.get("id").and_then(Value::as_u64)
-        && let Some(tx) = pending.lock().ok().and_then(|mut guard| guard.remove(id))
-    {
-        let _ = tx.send(Ok(value));
-        return;
-    }
-    let Some(session_id) = value
-        .get("result")
-        .and_then(|r| r.get("sessionId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-    else {
-        debug!(
-            id = ?value.get("id"),
-            "Ignoring unmatched response without sessionId"
-        );
-        return;
-    };
-    if let Some(usage) = parse_context_usage(&value) {
-        events.push(usage_to_event(usage));
-    }
-    if let Some(stop_reason) = parse_stop_reason(&value) {
-        if matches!(stop_reason.as_str(), "queued" | "steered") {
-            return;
-        }
-        events.push(RedstartEvent::TurnFinished {
-            session_id,
-            stop_reason: Some(stop_reason),
-        });
-    } else {
-        debug!(id = ?value.get("id"), "Received response for unmatched request id");
+    InboundFrameResult {
+        events,
+        reply: None,
     }
 }
 
@@ -156,6 +119,26 @@ fn try_handle_extension_notification(value: &Value, events: &mut Vec<RedstartEve
     true
 }
 
+fn interactive_resolved_to_event(
+    resolved: ParsedInteractiveResolved,
+    permission_ids: &PermissionIdMap,
+) -> RedstartEvent {
+    let request_id = if resolved.kind == "permission" {
+        permission_ids.lock().ok().and_then(|mut g| {
+            g.resolve_and_remove_by_raw_id(resolved.numeric_request_id, &resolved.request_id_json)
+        })
+    } else {
+        None
+    };
+    RedstartEvent::InteractiveResolved {
+        session_id: resolved.session_id,
+        kind: resolved.kind,
+        request_id,
+        request_id_json: resolved.request_id_json,
+        elicitation_id: resolved.elicitation_id,
+    }
+}
+
 fn handle_notification_frame(
     raw: &str,
     value: &Value,
@@ -166,17 +149,26 @@ fn handle_notification_frame(
         if let Some(ev) = permission_prompt_to_event(prompt, permission_ids) {
             events.push(ev);
         }
+    } else if let Some(resolved) = value.as_object().and_then(parse_interactive_resolved) {
+        events.push(interactive_resolved_to_event(resolved, permission_ids));
     } else if try_handle_extension_notification(value, events) {
         // Handled by Redstart ACP v1 extension parser above.
     } else if let Some((session_id, text)) = parse_session_text_delta(value) {
         if !text.is_empty() {
-            events.push(RedstartEvent::TextDelta { session_id, text });
+            events.push(RedstartEvent::TextDelta {
+                session_id: session_id.clone(),
+                text,
+            });
         }
         if let Some(usage) = parse_context_usage(value) {
-            events.push(usage_to_event(usage));
+            events.push(usage_to_event(Some(session_id), usage));
         }
     } else if let Some((session_id, text)) = parse_user_text_delta(value) {
-        events.push(RedstartEvent::UserTextDelta { session_id, text });
+        if !text.is_empty() {
+            events.push(RedstartEvent::UserTextDelta { session_id, text });
+        }
+    } else if is_user_message_chunk(value) {
+        // Never fall through to RawNotification for non-text/empty user_message_chunk frames.
     } else if let Some((session_id, text)) = parse_session_thought_delta(value) {
         events.push(RedstartEvent::ThoughtDelta { session_id, text });
     } else if let Some(tool) = parse_tool_call_update(value) {
@@ -228,7 +220,7 @@ fn handle_notification_frame(
             mode_id,
         });
     } else if let Some(usage) = parse_context_usage(value) {
-        events.push(usage_to_event(usage));
+        events.push(usage_to_event(extract_session_id(value), usage));
     } else if is_metadata_only_tool_update(value) {
         // Ignore Qwen `_meta.toolLifecycle`-only `tool_call_update` pings without polluting RawNotification.
     } else {
@@ -238,7 +230,10 @@ fn handle_notification_frame(
                 json: truncate_chars(raw, MAX_FFI_RAW_NOTIFICATION_CHARS),
             });
         } else {
-            events.push(RedstartEvent::ConfigOptionsUpdated { options: opts });
+            events.push(RedstartEvent::ConfigOptionsUpdated {
+                session_id: extract_session_id(value),
+                options: opts,
+            });
         }
     }
 }
@@ -332,12 +327,14 @@ fn permission_prompt_to_event(
     prompt: redstart_protocol::PermissionPrompt,
     permission_ids: &PermissionIdMap,
 ) -> Option<RedstartEvent> {
+    let request_id_json = prompt.request_id_json.clone();
     let request_id = permission_ids
         .lock()
         .ok()?
         .resolve_inbound(prompt.request_id, prompt.request_id_json)?;
     Some(RedstartEvent::PermissionRequest {
         request_id,
+        request_id_json,
         session_id: prompt.session_id,
         title: prompt.title,
         options: prompt
@@ -369,94 +366,68 @@ fn permission_prompt_to_event(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex as StdMutex};
-
-    use super::*;
-    use crate::{PendingState, PermissionIdState};
-
-    #[test]
-    fn unmatched_string_id_responses_emit_turn_finished_and_no_protocol_error() {
-        let pending: PendingMap = Arc::new(StdMutex::new(PendingState::new()));
-        let perm_ids: PermissionIdMap = Arc::new(StdMutex::new(PermissionIdState::new()));
-
-        // Host-queued prompt completion with string id and sessionId emits TurnFinished cleanly.
-        let evs = handle_inbound_frame(
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-0","result":{"stopReason":"end_turn","sessionId":"s-1"}}"#,
-            &pending,
-            &perm_ids,
-        );
-        assert_eq!(evs.len(), 1);
-        assert!(matches!(
-            &evs[0],
-            RedstartEvent::TurnFinished { session_id, stop_reason }
-                if session_id == "s-1" && stop_reason.as_deref() == Some("end_turn")
-        ));
-
-        // Host-queued or background string-id JSON-RPC error MUST NOT emit spurious ProtocolError.
-        let err_evs = handle_inbound_frame(
-            r#"{"jsonrpc":"2.0","id":"qprompt-1-1","error":{"code":-32000,"message":"busy"}}"#,
-            &pending,
-            &perm_ids,
-        );
-        assert_eq!(err_evs, Vec::<RedstartEvent>::new());
-    }
-
-    #[test]
-    fn unmatched_responses_without_session_id_are_ignored() {
-        let pending: PendingMap = Arc::new(StdMutex::new(PendingState::new()));
-        let perm_ids: PermissionIdMap = Arc::new(StdMutex::new(PermissionIdState::new()));
-
-        // Standard ACP response from another client/session omits result.sessionId and MUST NOT
-        // emit unscoped UsageUpdated or TurnFinished { session_id: "" }.
-        let evs = handle_inbound_frame(
-            r#"{"jsonrpc":"2.0","id":999,"result":{"stopReason":"end_turn","usage":{"inputTokens":200,"totalTokens":300}}}"#,
-            &pending,
-            &perm_ids,
-        );
-        assert!(
-            evs.is_empty(),
-            "expected no events for unscoped unmatched response, got {evs:?}"
-        );
-
-        // Blank whitespace-only sessionId must also be ignored.
-        let blank_evs = handle_inbound_frame(
-            r#"{"jsonrpc":"2.0","id":1000,"result":{"stopReason":"end_turn","sessionId":"   "}}"#,
-            &pending,
-            &perm_ids,
-        );
-        assert_eq!(blank_evs, Vec::<RedstartEvent>::new());
-    }
-
-    #[test]
-    fn string_id_permission_request_maps_to_stable_synthetic_id() {
-        let pending: PendingMap = Arc::new(StdMutex::new(PendingState::new()));
-        let perm_ids: PermissionIdMap = Arc::new(StdMutex::new(PermissionIdState::new()));
-        let frame = r#"{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s-1","toolCall":{"title":"Run command"},"options":[{"optionId":"allow_once","name":"Allow"}]}}"#;
-
-        let evs1 = handle_inbound_frame(frame, &pending, &perm_ids);
-        let evs2 = handle_inbound_frame(frame, &pending, &perm_ids);
-        let RedstartEvent::PermissionRequest {
-            request_id: id1, ..
-        } = &evs1[0]
-        else {
-            panic!("expected PermissionRequest, got {evs1:?}");
-        };
-        let RedstartEvent::PermissionRequest {
-            request_id: id2, ..
-        } = &evs2[0]
-        else {
-            panic!("expected PermissionRequest, got {evs2:?}");
-        };
-        assert_eq!(id1, id2, "replayed string id should map to same handle");
-        assert_eq!(
-            perm_ids
-                .lock()
-                .expect("lock")
-                .lookup_raw_id(*id1)
-                .as_deref(),
-            Some("\"perm-1\"")
-        );
-    }
+pub(crate) fn build_raw_permission_payload(
+    request_id_json: &str,
+    option_id: Option<&str>,
+    answers: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(String, String), crate::RedstartError> {
+    let parsed = serde_json::from_str::<Value>(request_id_json.trim()).map_err(|_| {
+        crate::RedstartError::RequestFailed {
+            reason: "invalid permission request id".to_owned(),
+        }
+    })?;
+    let canonical = redstart_protocol::serialize_valid_jsonrpc_id(&parsed).ok_or_else(|| {
+        crate::RedstartError::RequestFailed {
+            reason: "invalid permission request id".to_owned(),
+        }
+    })?;
+    let payload = match answers {
+        Some(map) if !map.is_empty() => {
+            redstart_protocol::build_permission_response_raw_id_with_answers(
+                &canonical,
+                option_id,
+                Some(map),
+            )
+        }
+        _ => redstart_protocol::build_permission_response_raw_id(&canonical, option_id),
+    };
+    Ok((canonical, payload))
 }
+
+pub(crate) fn build_handle_permission_payload(
+    permission_ids: &PermissionIdMap,
+    request_id: u64,
+    option_id: Option<&str>,
+    answers: Option<&std::collections::HashMap<String, String>>,
+) -> Result<String, crate::RedstartError> {
+    let resolved = permission_ids
+        .lock()
+        .ok()
+        .and_then(|g| g.resolve_outbound(request_id))
+        .ok_or_else(|| crate::RedstartError::RequestFailed {
+            reason: "permission request handle expired or unknown".to_owned(),
+        })?;
+    let payload = match (resolved, answers.filter(|m| !m.is_empty())) {
+        (crate::ResolvedPermissionId::RawJson(raw_id), Some(map)) => {
+            redstart_protocol::build_permission_response_raw_id_with_answers(
+                &raw_id,
+                option_id,
+                Some(map),
+            )
+        }
+        (crate::ResolvedPermissionId::RawJson(raw_id), None) => {
+            redstart_protocol::build_permission_response_raw_id(&raw_id, option_id)
+        }
+        (crate::ResolvedPermissionId::Numeric(id), Some(map)) => {
+            redstart_protocol::build_permission_response_with_answers(id, option_id, Some(map))
+        }
+        (crate::ResolvedPermissionId::Numeric(id), None) => {
+            redstart_protocol::build_permission_response(id, option_id)
+        }
+    };
+    Ok(payload)
+}
+
+#[cfg(test)]
+#[path = "inbound_tests.rs"]
+mod tests;

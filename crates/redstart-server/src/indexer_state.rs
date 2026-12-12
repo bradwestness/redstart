@@ -418,6 +418,10 @@ impl IndexerBuffer {
         self.sessions.remove(sid);
     }
 
+    pub(crate) fn clear_open_bg_tools(&mut self, sid: &str) -> bool {
+        self.open_bg_tools.remove(sid).is_some()
+    }
+
     pub(crate) fn clear_bg_tools(&mut self, sid: &str) {
         self.open_bg_tools.remove(sid);
         self.telemetry.clear_session(sid);

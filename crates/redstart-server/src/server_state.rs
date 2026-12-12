@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicUsize;
 
 use redstart_protocol::PairingUri;
 use tokio::sync::{OnceCell, broadcast};
-use tracing::warn;
+use tracing::error;
 
 use crate::db::ServerDb;
 use crate::prompt_queue::PromptQueueHandle;
@@ -53,13 +53,23 @@ impl RouterState {
 }
 
 pub(crate) async fn get_or_init_db(cell: &OnceCell<ServerDb>) -> Option<&ServerDb> {
+    get_or_init_db_at(cell, &ServerDb::default_path()).await
+}
+
+async fn get_or_init_db_at<'a>(
+    cell: &'a OnceCell<ServerDb>,
+    path: &std::path::Path,
+) -> Option<&'a ServerDb> {
     cell.get_or_try_init(|| async {
-        let path = ServerDb::default_path();
-        match ServerDb::open(&path).await {
+        match ServerDb::open(path).await {
             Ok(db) => Ok(db),
             Err(err) => {
-                warn!(error = %err, "Failed opening persistent SQLite DB; falling back to in-memory");
-                ServerDb::open_in_memory().await
+                error!(
+                    path = %path.display(),
+                    error = %err,
+                    "Failed opening persistent SQLite DB; leaving DB uninitialized for retry"
+                );
+                Err(err)
             }
         }
     })
@@ -172,5 +182,42 @@ pub(crate) fn init_router_state_with_auth(
         matrix_runs: crate::fleet_matrix::MatrixRunStore::default(),
         remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry::default(),
         _mesh_refresh: Arc::new(mesh_refresh),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_persistent_db_open_does_not_latch_in_memory_and_allows_retry() {
+        let cell: OnceCell<ServerDb> = OnceCell::new();
+        let tmp = std::env::temp_dir().join(format!(
+            "redstart-db-retry-test-{}-{}",
+            std::process::id(),
+            crate::db_attention::now_epoch_millis()
+        ));
+        std::fs::write(&tmp, b"not-a-directory").expect("create blocking file");
+        let bad_path = tmp.join("redstart.db");
+        assert!(
+            get_or_init_db_at(&cell, &bad_path).await.is_none(),
+            "failed persistent DB open must return None rather than latching an ephemeral DB"
+        );
+        assert!(
+            cell.get().is_none(),
+            "OnceCell must remain uninitialized after failed open"
+        );
+
+        let _ = std::fs::remove_file(&tmp);
+        let good_dir = tmp.with_extension("dir");
+        let good_path = good_dir.join("redstart.db");
+        let db = get_or_init_db_at(&cell, &good_path)
+            .await
+            .expect("retry against valid persistent path must succeed");
+        db.upsert_meta("s-persist", None, None, Some("Real DB"), None)
+            .await
+            .expect("write succeeds");
+        assert!(cell.get().is_some());
+        let _ = std::fs::remove_dir_all(&good_dir);
     }
 }

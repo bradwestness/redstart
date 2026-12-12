@@ -173,6 +173,8 @@ internal object UnifiedMenuLogic {
     }
 
     fun emptyListMessage(searchQuery: String, activeTab: UnifiedFilterTab): String = when {
+        searchQuery.isNotBlank() && activeTab == UnifiedFilterTab.LIVE -> "No matching live sessions."
+        searchQuery.isNotBlank() && activeTab == UnifiedFilterTab.PINNED -> "No matching pinned sessions."
         searchQuery.isNotBlank() -> "No matching sessions."
         activeTab == UnifiedFilterTab.LIVE -> "No live sessions."
         activeTab == UnifiedFilterTab.PINNED -> "No pinned sessions."
@@ -183,6 +185,7 @@ internal object UnifiedMenuLogic {
         sessions: List<UnifiedSessionUi>,
         filters: UnifiedFilterState,
         query: String,
+        searchSnippets: Map<String, String> = emptyMap(),
     ): List<UnifiedSessionUi> {
         val q = query.trim().lowercase()
         val filtered = sessions.filter { item ->
@@ -194,7 +197,8 @@ internal object UnifiedMenuLogic {
             }
             val hostOk = filters.hostId == null || item.hostId == filters.hostId
             val agentOk = filters.agentId == null || item.agentId == filters.agentId
-            val queryOk = q.isEmpty() || listOfNotNull(
+            val snippetMatch = q.isNotEmpty() && item.isSelf && !searchSnippets[item.sessionId].isNullOrBlank()
+            val queryOk = q.isEmpty() || snippetMatch || listOfNotNull(
                 item.title,
                 item.cwd,
                 item.hostName,
@@ -205,6 +209,20 @@ internal object UnifiedMenuLogic {
             archivedOk && tabOk && hostOk && agentOk && queryOk
         }
         return sortSessions(filtered)
+    }
+
+    fun filterDrawerRemoteSearchHits(
+        fleetState: FleetUiState,
+        query: String,
+        filters: UnifiedFilterState,
+        selfHostId: String?,
+    ): List<FleetSearchHitUi> {
+        if (filters.tab != UnifiedFilterTab.ALL || query.trim().length < 2) return emptyList()
+        if (filters.hostId != null && filters.hostId == selfHostId) return emptyList()
+        return fleetState.remoteSearchHitsFor(query).filter { hit ->
+            (filters.hostId == null || hit.hostId == filters.hostId) &&
+                (filters.agentId == null || hit.agentId == filters.agentId)
+        }
     }
 
     fun pickRecommendedHost(

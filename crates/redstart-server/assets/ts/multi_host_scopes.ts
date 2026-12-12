@@ -3,6 +3,7 @@ import { apiGet } from '@rs/api';
 import { setAttentionPopoverOpen } from '@rs/attention';
 import { $, escapeHtml, getBasePrefix, getShellEl } from '@rs/dom';
 import { appHooks, state } from '@rs/state';
+import { formatUnifiedSessionTitle } from '@rs/unified_menu_logic';
 
 interface FleetSearchHitJson {
   host_id: string;
@@ -12,6 +13,7 @@ interface FleetSearchHitJson {
   session_id: string;
   agent_id?: string | null;
   session_title?: string | null;
+  cwd?: string | null;
   snippet: string;
   from_local_index?: boolean;
 }
@@ -278,10 +280,33 @@ function initSidebarCrossHostSearch(): void {
     remoteList.innerHTML = '';
   };
 
+  let lastHits: FleetSearchHitJson[] = [];
+  let lastHostCount = 1;
+  let lastQuery = '';
+
+  const readActiveChipFilter = (containerId: string, attr: string): string | null => {
+    const active = $(containerId)?.querySelector<HTMLElement>('.active');
+    const val = (active?.getAttribute(attr) || '').trim();
+    return val || null;
+  };
+
   const renderHits = (hits: FleetSearchHitJson[], hostCount: number): void => {
-    const remoteOnly = hits.filter((h) => !h.is_self);
+    const hostFilter = readActiveChipFilter('rs-filter-host-chips', 'data-host-id');
+    const agentFilter = readActiveChipFilter('rs-filter-agent-chips', 'data-agent-id');
+    const selfHostId = ($('rs-filter-host-chips')?.querySelector<HTMLElement>('[data-is-self="1"]')
+      ?.getAttribute('data-host-id') || '').trim();
+    if (hostFilter && selfHostId && hostFilter === selfHostId) {
+      clearRemote();
+      return;
+    }
+    const remoteOnly = hits.filter((h) => {
+      if (h.is_self) return false;
+      if (hostFilter && h.host_id !== hostFilter) return false;
+      if (agentFilter && (h.agent_id || '').trim() !== agentFilter) return false;
+      return true;
+    });
     if (!remoteOnly.length) {
-      if (!btn && hostCount <= 1) {
+      if (!btn && (hostCount <= 1 || hostFilter || agentFilter)) {
         clearRemote();
         return;
       }
@@ -292,7 +317,9 @@ function initSidebarCrossHostSearch(): void {
       return;
     }
     const rows = remoteOnly.map((hit) => {
-      const title = escapeHtml((hit.session_title || '').trim() || hit.session_id);
+      const title = escapeHtml(
+        formatUnifiedSessionTitle(hit.session_title, hit.cwd, hit.session_id),
+      );
       const badge = escapeHtml(hit.from_local_index ? `${hit.host_name} · Cached` : hit.host_name);
       const snip = escapeHtml(hit.snippet || '');
       const agentId = (hit.agent_id || '').trim();
@@ -314,18 +341,30 @@ function initSidebarCrossHostSearch(): void {
     remoteList.hidden = false;
   };
 
+  const isRemoteSearchTabAllowed = (): boolean =>
+    Boolean(btn) || state.filter === 'recent' || state.filter === 'all';
+
   const runSearch = (): void => {
     const q = inp.value.trim();
-    if (!allHosts || q.length < 2) {
+    if (!allHosts || !isRemoteSearchTabAllowed() || q.length < 2) {
       searchSeq += 1;
+      lastQuery = '';
+      lastHits = [];
       clearRemote();
+      return;
+    }
+    if (q === lastQuery && lastHits.length > 0) {
+      renderHits(lastHits, lastHostCount);
       return;
     }
     const mySeq = ++searchSeq;
     void apiGet<FleetSearchJson>(`/api/fleet/search?q=${encodeURIComponent(q)}&limit=12`)
       .then((res) => {
-        if (mySeq !== searchSeq || !allHosts) return;
-        renderHits(Array.isArray(res?.hits) ? res.hits : [], res?.searched_hosts ?? 1);
+        if (mySeq !== searchSeq || !allHosts || !isRemoteSearchTabAllowed()) return;
+        lastQuery = q;
+        lastHits = Array.isArray(res?.hits) ? res.hits : [];
+        lastHostCount = res?.searched_hosts ?? 1;
+        renderHits(lastHits, lastHostCount);
       })
       .catch(() => {
         if (mySeq === searchSeq) clearRemote();
@@ -342,18 +381,40 @@ function initSidebarCrossHostSearch(): void {
 
   inp.addEventListener('input', () => {
     clearTimeout(timer);
-    if (!allHosts || inp.value.trim().length < 2) {
+    if (!allHosts || !isRemoteSearchTabAllowed() || inp.value.trim().length < 2) {
       searchSeq += 1;
+      lastQuery = '';
+      lastHits = [];
       clearRemote();
       return;
     }
     timer = setTimeout(runSearch, 220);
   });
+
+  document.addEventListener('click', (ev: MouseEvent) => {
+    const raw = ev.target;
+    if (
+      !raw || typeof raw !== 'object' || !('closest' in raw) || typeof raw.closest !== 'function'
+    ) {
+      return;
+    }
+    const hit = raw.closest('[data-filter]') ||
+      raw.closest('#rs-filter-host-chips') ||
+      raw.closest('#rs-filter-agent-chips') ||
+      raw.closest('#rs-filter-reset-btn');
+    if (!hit) return;
+    queueMicrotask(() => {
+      clearTimeout(timer);
+      runSearch();
+    });
+  }, { capture: true });
 }
 
 function bindGlobalHostJumpDelegation(): void {
   document.addEventListener('click', (ev: MouseEvent) => {
-    const target = ev.target instanceof Element ? ev.target : null;
+    const target = typeof Element !== 'undefined' && ev.target instanceof Element
+      ? ev.target
+      : null;
     const jumpBtn = target?.closest<HTMLButtonElement>('[data-fleet-jump="1"]');
     if (!jumpBtn) return;
     ev.preventDefault();

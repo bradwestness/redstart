@@ -85,7 +85,12 @@ fn rejects_reserved_internal_rpc_ids_with_or_without_method() {
     assert!(is_internal_host_rpc_frame(autoclose_ok));
     assert!(is_internal_host_rpc_frame(autoclose_err));
     let mut tracker = ClientLoadTracker::default();
-    for line in [autoclose_ok, autoclose_err] {
+    for line in [
+        autoclose_ok,
+        autoclose_err,
+        r#"{"jsonrpc":"2.0","id":"rt-deadbeef-1","result":{}}"#,
+    ] {
+        assert!(is_internal_host_rpc_frame(line));
         let frame = OutboundFrame {
             seq: None,
             line: line.to_owned(),
@@ -95,16 +100,23 @@ fn rejects_reserved_internal_rpc_ids_with_or_without_method() {
         };
         assert!(tracker.transform_outbound(&frame).is_none());
     }
+    assert!(is_reserved_internal_rpc_id_str("rt-deadbeef-1"));
+    let rt_req = r#"{"jsonrpc":"2.0","id":"rt-deadbeef-1","method":"session/prompt","params":{"sessionId":"s-1"}}"#;
+    assert!(validate_client_rpc_metadata(rt_req).is_some());
+    assert!(reject_reserved_client_rpc_id(rt_req).is_some());
 }
 
 #[test]
-fn clear_stale_session_preserves_actively_streaming_load_and_clears_hung_load() {
+fn clear_stale_session_preserves_fresh_and_streaming_loads_and_clears_stalled_loads() {
     let tracker = SessionLoadTracker::default();
-    tracker.record_load("s-hung", Value::String("rs-open-load-1".to_owned()));
-    assert!(tracker.has_active_load("s-hung", STALE_LOAD_IDLE_THRESHOLD));
-    // Never emitted a replay frame: clear_stale_session clears it immediately.
-    tracker.clear_stale_session("s-hung", STALE_LOAD_IDLE_THRESHOLD);
-    assert!(!tracker.is_loading("s-hung"));
+    tracker.record_load("s-fresh", Value::String("rs-open-load-1".to_owned()));
+    assert!(tracker.has_active_load("s-fresh", STALE_LOAD_IDLE_THRESHOLD));
+    // Freshly started load before first replay frame arrives must be preserved within idle_threshold.
+    tracker.clear_stale_session("s-fresh", STALE_LOAD_IDLE_THRESHOLD);
+    assert!(tracker.is_loading("s-fresh"));
+    // Once idle threshold elapses with no activity, clear_stale_session clears it.
+    tracker.clear_stale_session("s-fresh", Duration::ZERO);
+    assert!(!tracker.is_loading("s-fresh"));
 
     tracker.record_load("s-stream", Value::String("rs-open-load-2".to_owned()));
     assert!(tracker.note_replay_update("s-stream"));
@@ -129,7 +141,8 @@ async fn wait_for_prompts_idle_wakes_immediately_and_reservation_is_atomic() {
         r#"{"jsonrpc":"2.0","id":"p-1","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
     );
     let (_gen_tx, mut gen_rx) = tokio::sync::watch::channel(0u64);
-    let (_preempt_tx, mut preempt_rx) = tokio::sync::watch::channel(0u64);
+    let (_preempt_tx, mut preempt_rx) =
+        tokio::sync::watch::channel(crate::agent_rpc_waiter::PreemptState::default());
     let t2 = tracker.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(15)).await;

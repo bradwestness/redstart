@@ -1,8 +1,6 @@
 package cc.westness.redstart
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConnectionState
 import uniffi.redstart_core.RedstartEvent
 import uniffi.redstart_core.ServerHandshakeEventInfo
@@ -62,6 +60,7 @@ internal class RedstartEventCoordinator(
             is RedstartEvent.PermissionRequest -> rawDispatcher.handlePermissionRequest(epoch, connHostId, event)
             is RedstartEvent.ElicitationRequest -> rawDispatcher.handleElicitationRequest(epoch, connHostId, event)
             is RedstartEvent.ElicitationCompleted -> rawDispatcher.handleElicitationCompleted(epoch, event)
+            is RedstartEvent.InteractiveResolved -> rawDispatcher.handleInteractiveResolvedEvent(epoch, connHostId, event)
             is RedstartEvent.PromptQueueUpdated -> handlePushQueueUpdate(epoch, event)
             is RedstartEvent.SessionCompacted -> handleSessionCompacted(epoch, event)
             is RedstartEvent.SubagentUpdated -> handleSubagentUpdated(epoch, event)
@@ -84,13 +83,24 @@ internal class RedstartEventCoordinator(
     }
 
     private fun handleConfigOptionsUpdated(epoch: Long, event: RedstartEvent.ConfigOptionsUpdated) {
-        if (rt.bgIndexer.isActiveForEpoch(epoch)) return
-        rt.updateStateForEpoch(epoch) { it.copy(configOptions = event.options) }
+        if (epoch != rt.connectionEpoch.get() || rt.bgIndexer.isActiveForEpoch(epoch)) return
+        val sid = event.sessionId
+        if (sid != null) {
+            rt.cacheConfigOptions(epoch, sid, event.options)
+            if (!rt.matchesActiveSessionForEpoch(epoch, sid)) return
+        }
+        rt.updateStateForEpoch(epoch) { cur ->
+            if (sid != null && sid.isNotBlank() && cur.sessionId != sid) cur else cur.copy(configOptions = event.options)
+        }
     }
 
     private fun handleUsageUpdated(epoch: Long, event: RedstartEvent.UsageUpdated) {
-        if (rt.bgIndexer.isActiveForEpoch(epoch)) return
-        rt.updateStateForEpoch(epoch) { SessionLifecycleReducers.applyUsageEvent(it, event) }
+        if (epoch != rt.connectionEpoch.get() || rt.bgIndexer.isActiveForEpoch(epoch)) return
+        val sid = event.sessionId
+        if (sid != null && !rt.matchesActiveSessionForEpoch(epoch, sid)) return
+        rt.updateStateForEpoch(epoch) { cur ->
+            if (sid != null && sid.isNotBlank() && cur.sessionId != sid) cur else SessionLifecycleReducers.applyUsageEvent(cur, event)
+        }
     }
 
     private fun handleSessionInfoUpdated(epoch: Long, event: RedstartEvent.SessionInfoUpdated) {
@@ -333,29 +343,8 @@ internal class RedstartEventCoordinator(
             return
         }
         val sid = event.sessionId.ifBlank { rt.state.value.sessionId.orEmpty() }
-        val buffered = rt.replayBuffer.recordTurnFinishedIfBuffering(sid, event.stopReason) { epoch == rt.connectionEpoch.get() }
-        if (!buffered) {
-            var snapshot: List<TimelineItem>? = null
-            val applied = rt.updateStateForEpoch(epoch) { current ->
-                snapshot = current.items
-                SessionHistoryReconciler.applyTurnFinished(current, event.stopReason)
-            }
-            if (!applied) return
-            val itemsToIndex = snapshot.orEmpty()
-            if (sid.isNotBlank()) {
-                rt.scope.launch(Dispatchers.IO) {
-                    if (epoch == rt.connectionEpoch.get()) rt.searchIndex.indexSession(sid, itemsToIndex, connHostId)
-                }
-            }
-        }
-        if (epoch != rt.connectionEpoch.get()) return
-        rt.voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = !buffered && !isNonRelistenStopReason(event.stopReason))
-        rt.gitActions.invalidatePendingPoll()
-        rt.workspaceInspector.refreshWorkspace(expectedEpoch = epoch)
-        rt.refreshSessionsAndWorktrees(expectedEpoch = epoch)
-        rt.sessionRefresher.syncActiveTurns(expectedEpoch = epoch)
-        if (sid.isNotBlank()) rt.sessionRefresher.refreshQueueForSession(sid, expectedEpoch = epoch)
-        rt.stopTurnServiceIfIdle()
+        if (rt.hasActiveLocalPromptFor(sid)) return
+        rawDispatcher.finishActiveSessionTurn(epoch, connHostId, sid, event.stopReason, triggerSilentSnapshot = false)
     }
 
     private fun handleBackgroundTurnFinished(epoch: Long, connHostId: String, sessionId: String) {

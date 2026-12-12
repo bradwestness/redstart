@@ -23,6 +23,7 @@ pub enum CoreRawNotification {
         session_id: String,
         kind: String,
         request_id_json: String,
+        elicitation_id: Option<String>,
     },
     AttentionChanged,
     Notify {
@@ -76,12 +77,44 @@ fn opt_str_non_blank(obj: &serde_json::Map<String, Value>, key: &str) -> Option<
     }
 }
 
-fn serialize_rpc_id(val: &Value) -> Option<String> {
-    match val {
-        Value::Number(n) => Some(n.to_string()),
-        Value::String(s) if !s.is_empty() => serde_json::to_string(s).ok(),
-        _ => None,
+pub(crate) struct ParsedInteractiveResolved {
+    pub(crate) session_id: String,
+    pub(crate) kind: String,
+    pub(crate) numeric_request_id: Option<u64>,
+    pub(crate) request_id_json: String,
+    pub(crate) elicitation_id: Option<String>,
+}
+
+pub(crate) fn parse_interactive_resolved(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<ParsedInteractiveResolved> {
+    if opt_str(obj, "method") != "session/update" {
+        return None;
     }
+    let params = obj.get("params")?.as_object()?;
+    let update = params.get("update")?.as_object()?;
+    if opt_str(update, "sessionUpdate") != "_redstart_interactive_resolved" {
+        return None;
+    }
+    let raw_req_id = update.get("requestId").filter(|v| !v.is_null());
+    let (numeric_request_id, request_id_json) = match raw_req_id {
+        Some(v) => (
+            v.as_u64(),
+            redstart_protocol::serialize_valid_jsonrpc_id(v)?,
+        ),
+        None => (None, String::new()),
+    };
+    let elicitation_id = opt_str_non_blank(update, "elicitationId").map(|s| s.trim().to_owned());
+    if request_id_json.is_empty() && elicitation_id.is_none() {
+        return None;
+    }
+    Some(ParsedInteractiveResolved {
+        session_id: opt_str(params, "sessionId"),
+        kind: opt_str(update, "kind"),
+        numeric_request_id,
+        request_id_json,
+        elicitation_id,
+    })
 }
 
 /// Returns `true` if a tool call status is terminal (`completed`, `failed`, `error`, `cancelled`).
@@ -230,18 +263,27 @@ pub fn core_reconcile_plan_steps(
         .map_or_else(Vec::new, core_parse_plan_json);
     let chosen = match (!replayed_plan.is_empty(), !persisted_plan.is_empty()) {
         (true, true) => {
-            let rep_resolved = replayed_plan
-                .iter()
-                .filter(|s| core_is_terminal_plan_status(&s.status))
-                .count();
-            let per_resolved = persisted_plan
-                .iter()
-                .filter(|s| core_is_terminal_plan_status(&s.status))
-                .count();
-            if per_resolved >= rep_resolved {
-                persisted_plan
+            let same_plan = replayed_plan.len() == persisted_plan.len()
+                && replayed_plan
+                    .iter()
+                    .zip(persisted_plan.iter())
+                    .all(|(r, p)| r.content == p.content);
+            if same_plan {
+                let rep_resolved = replayed_plan
+                    .iter()
+                    .filter(|s| core_is_terminal_plan_status(&s.status))
+                    .count();
+                let per_resolved = persisted_plan
+                    .iter()
+                    .filter(|s| core_is_terminal_plan_status(&s.status))
+                    .count();
+                if per_resolved >= rep_resolved {
+                    persisted_plan
+                } else {
+                    replayed_plan
+                }
             } else {
-                replayed_plan
+                persisted_plan
             }
         }
         (false, true) => persisted_plan,
@@ -347,19 +389,12 @@ pub fn core_classify_raw_notification(raw_json: &str) -> CoreRawNotification {
 fn classify_interactive_resolved(
     obj: &serde_json::Map<String, Value>,
 ) -> Option<CoreRawNotification> {
-    if opt_str(obj, "method") != "session/update" {
-        return None;
-    }
-    let params = obj.get("params")?.as_object()?;
-    let update = params.get("update")?.as_object()?;
-    if opt_str(update, "sessionUpdate") != "_redstart_interactive_resolved" {
-        return None;
-    }
-    let req_id_json = update.get("requestId").and_then(serialize_rpc_id)?;
+    let parsed = parse_interactive_resolved(obj)?;
     Some(CoreRawNotification::InteractiveResolved {
-        session_id: opt_str(params, "sessionId"),
-        kind: opt_str(update, "kind"),
-        request_id_json: req_id_json,
+        session_id: parsed.session_id,
+        kind: parsed.kind,
+        request_id_json: parsed.request_id_json,
+        elicitation_id: parsed.elicitation_id,
     })
 }
 

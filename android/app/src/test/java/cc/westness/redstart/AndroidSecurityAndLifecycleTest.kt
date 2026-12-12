@@ -185,9 +185,12 @@ class AndroidSecurityAndLifecycleTest {
         val state = MutableStateFlow(RedstartUiState(sessionId = "sess-A", isLoadingSession = true))
 
         coordinator.begin("sess-A")
+        val syntheticPermHandle = 0x4000_0000_0000_0001uL
         // Resolution arrives over WebSocket while openSession() is still in-flight (cards not in replay items yet)
         coordinator.recordInteractiveResolved(state, "sess-A", "permission", "42")
+        coordinator.recordInteractiveResolved(state, "sess-A", "permission", "\"perm-str\"", requestId = syntheticPermHandle)
         coordinator.recordInteractiveResolved(state, "sess-A", "elicitation", "\"el-7\"")
+        coordinator.recordInteractiveResolved(state, "sess-A", "elicitation", "", elicitationId = "elic-by-id")
         coordinator.recordElicitationCompleted(state, "sess-A", "elic-url-9")
 
         val snap = SessionSnapshotUi(
@@ -197,7 +200,9 @@ class AndroidSecurityAndLifecycleTest {
             replaySeq = 10L,
             items = listOf(
                 TimelineItem.Permission("p-42", 42uL, "Run tests?", emptyList(), resolvedLabel = null),
+                TimelineItem.Permission("p-str", syntheticPermHandle, "Run shell?", emptyList(), resolvedLabel = null),
                 TimelineItem.Elicitation("el-7", "\"el-7\"", "form", "Pick option", resolvedLabel = null),
+                TimelineItem.Elicitation("el-8", "\"el-8\"", "form", "Confirm", elicitationId = "elic-by-id", resolvedLabel = null),
                 TimelineItem.Elicitation("el-9", "\"el-9\"", "url", "Sign in", elicitationId = "elic-url-9", resolvedLabel = null),
             ),
             plan = emptyList(),
@@ -207,10 +212,12 @@ class AndroidSecurityAndLifecycleTest {
 
         assertTrue(coordinator.commitSnapshot(state, "sess-A", snap) { true })
         val items = state.value.items
-        assertEquals(3, items.size)
+        assertEquals(5, items.size)
         assertEquals("Answered", (items[0] as TimelineItem.Permission).resolvedLabel)
-        assertEquals("Answered", (items[1] as TimelineItem.Elicitation).resolvedLabel)
-        assertEquals("Completed", (items[2] as TimelineItem.Elicitation).resolvedLabel)
+        assertEquals("Answered", (items[1] as TimelineItem.Permission).resolvedLabel)
+        assertEquals("Answered", (items[2] as TimelineItem.Elicitation).resolvedLabel)
+        assertEquals("Answered", (items[3] as TimelineItem.Elicitation).resolvedLabel)
+        assertEquals("Completed", (items[4] as TimelineItem.Elicitation).resolvedLabel)
     }
 
     @Test

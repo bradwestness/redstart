@@ -12,8 +12,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     ActiveConnection, ConnectionState, EVENT_CHANNEL_CAPACITY, EventEnvelope, PendingMap,
-    PendingState, RedstartClient, RedstartError, RedstartEvent, RedstartEventListener,
-    drain_pending,
+    PendingRpcKind, PendingState, RedstartClient, RedstartError, RedstartEvent,
+    RedstartEventListener, drain_pending,
 };
 
 struct RecordingListener {
@@ -86,9 +86,10 @@ async fn pending_state_closed_prevents_call_rpc_hang_after_drain() {
     // hanging forever on `resp_rx.await`. Now it must immediately return `NotConnected`.
     let res = tokio::time::timeout(
         Duration::from_millis(200),
-        client.call_rpc(
+        client.call_unbounded_rpc(
             42,
             r#"{"jsonrpc":"2.0","id":42,"method":"$/ping"}"#.to_owned(),
+            PendingRpcKind::None,
         ),
     )
     .await
@@ -325,6 +326,7 @@ async fn send_ping_times_out_when_server_never_replies() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn string_and_negative_permission_ids_roundtrip_verbatim_over_websocket() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -427,12 +429,22 @@ async fn string_and_negative_permission_ids_roundtrip_verbatim_over_websocket() 
     assert_eq!(second_reply["id"], -7);
     assert_eq!(second_reply["result"]["answers"]["0"], "Yes");
 
+    // Responding already removed synthetic handles from PermissionIdState; a second reply fails cleanly.
+    let duplicate_err = client
+        .respond_permission(first_id, Some("allow_once".to_owned()))
+        .await
+        .expect_err("answered synthetic handle must be removed immediately");
+    assert!(matches!(
+        duplicate_err,
+        RedstartError::RequestFailed { reason } if reason.contains("expired or unknown")
+    ));
+
     client.disconnect().await;
     server_task.await.expect("server task");
 
-    // Stale synthetic handles from the disconnected epoch must be cleared and rejected.
+    // Stale synthetic handles from the disconnected epoch must remain rejected.
     let stale_err = client
-        .respond_permission(first_id, Some("allow_once".to_owned()))
+        .respond_permission(second_id, Some("proceed_once".to_owned()))
         .await
         .expect_err("stale synthetic handle must fail after disconnect");
     assert!(matches!(

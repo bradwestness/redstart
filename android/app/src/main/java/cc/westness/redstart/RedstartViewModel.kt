@@ -51,7 +51,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         state = _state,
         connectionEpoch = connectionEpoch,
-        onJumpToAgentSession = ::selectAgentAndSession,
+        onJumpToAgentSession = { agentId, sessionId, cwd -> selectAgentAndSession(agentId, sessionId, cwd) },
         onActionError = { msg -> _state.update { it.withBanner(msg) } },
     )
     private val voiceCoordinator: VoiceSessionCoordinator = VoiceSessionCoordinator(
@@ -83,7 +83,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         searchIndex = searchIndex,
         onSelectHostAndSession = { hid, sid, draft -> selectHostAndSession(hid, sid, draft) },
         onSelectHostProfile = ::selectHostProfile,
-        onSelectAgentAndSession = ::selectAgentAndSession,
+        onSelectAgentAndSession = { agentId, sessionId -> selectAgentAndSession(agentId, sessionId) },
         onApplySyncedPrefs = { map ->
             FleetMergeHelpers.applySyncedPrefsToState(map, _state, prefs, { v, r -> voice.configureTts(v, r, _state.value.speechPitch) }) { mode ->
                 hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) }
@@ -175,7 +175,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         rt.onScheduleAutoReconnect = connection::scheduleAutoReconnect
         rt.onApplyRemoteBusySendMode = connection::applyRemoteBusySendMode
         rt.onSelectSessionById = sessionSwitch::selectSessionById
-        rt.onSelectAgent = sessionSwitch::selectAgent
+        rt.onSelectAgent = { agent, sid, cwd -> sessionSwitch.selectAgent(agent, sid, cwd) }
         rt.onStartNewSessionInCwd = sessionSwitch::startNewSessionInCwd
         rt.onForkSession = sessionSwitch::forkSession
         rt.onSendPrompt = promptTurns::sendPrompt
@@ -422,10 +422,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         sessionSwitch.selectHostAndSession(hostId, sessionId, prefillDraft, agentId, fallbackCwd)
     fun selectSessionById(sessionId: String, prefillDraft: String? = null, fallbackCwd: String? = null) =
         sessionSwitch.selectSessionById(sessionId, prefillDraft, fallbackCwd)
-    fun selectAgent(agent: ServerAgentInfo, targetSessionId: String? = null, targetCwd: String? = null) =
-        sessionSwitch.selectAgent(agent, targetSessionId, targetCwd)
-    fun selectAgentAndSession(agentId: String?, sessionId: String, cwd: String? = null) =
-        sessionSwitch.selectAgentAndSession(agentId, sessionId, cwd)
+    fun selectAgent(agent: ServerAgentInfo, targetSessionId: String? = null, targetCwd: String? = null, prefillDraft: String? = null) =
+        sessionSwitch.selectAgent(agent, targetSessionId, targetCwd, prefillDraft)
+    fun selectAgentAndSession(agentId: String?, sessionId: String, cwd: String? = null, prefillDraft: String? = null) =
+        sessionSwitch.selectAgentAndSession(agentId, sessionId, cwd, prefillDraft)
     fun selectSession(session: SessionInfo) = sessionSwitch.selectSession(session)
     fun startNewSession() = sessionSwitch.startNewSessionInCwd(_state.value.cwd)
     fun clearCurrentSession() = sessionSwitch.clearCurrentSession()

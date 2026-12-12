@@ -154,7 +154,7 @@ internal class ConnectionSessionBootstrap(
         if (openSnap != null) {
             val committed = rt.commitSnapshotFromReplay(tid, openSnap, mySelectGen, epoch)
                 ?: run { checkConnectStillActive(epoch, mySelectGen, tid); throw SessionSwitchSupersededException() }
-            rt.searchIndex.indexSession(tid, committed, connHostId)
+            rt.searchIndex.indexSession(tid, committed, connHostId, title = targetSession.title, cwd = openSnap.cwd ?: targetSession.cwd ?: effectiveCwd)
             return tid
         }
         return loadOrCreateConnectSession(nextClient, tid, trimmedUrl, reqToken, connHostId, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen)
@@ -181,7 +181,8 @@ internal class ConnectionSessionBootstrap(
         if (loadResult.isSuccess || !persistedHistory?.items.isNullOrEmpty()) {
             val reconciled = rt.commitReconciledFromReplay(tid, loadResult.isSuccess, persistedHistory, mySelectGen, epoch)
                 ?: run { checkConnectStillActive(epoch, mySelectGen, tid); throw SessionSwitchSupersededException() }
-            rt.searchIndex.indexSession(tid, reconciled, connHostId)
+            val sessionMeta = rt.state.value.sessions.firstOrNull { it.id == tid }
+            rt.searchIndex.indexSession(tid, reconciled, connHostId, title = sessionMeta?.title, cwd = sessionMeta?.cwd ?: effectiveCwd)
             return tid
         }
         rt.replayBuffer.discard(tid)
@@ -201,25 +202,18 @@ internal class ConnectionSessionBootstrap(
         checkConnectStillActive(epoch, mySelectGen)
         val freshId = nextClient.newSessionWithSystemPrompt(effectiveCwd, extraDirs, mcpServers, rt.currentSystemPromptAppend())
         checkConnectStillActive(epoch, mySelectGen)
-        rt.state.update {
+        var outgoingState: RedstartUiState? = null
+        rt.state.update { prev ->
             if (!rt.isSelectionCurrent(mySelectGen, epoch)) {
-                it
-            } else if (banner != null) {
-                it.withBanner(banner).copy(
-                    sessionId = freshId,
-                    items = emptyList(),
-                    isLoadingSession = false,
-                    sessionRenderRevision = it.sessionRenderRevision + 1,
-                )
+                outgoingState = null
+                prev
             } else {
-                it.clearUsage().copy(
-                    sessionId = freshId,
-                    items = emptyList(),
-                    sessionRenderRevision = it.sessionRenderRevision + 1,
-                    planSteps = emptyList(),
-                )
+                outgoingState = prev.takeIf { it.sessionId != null && it.sessionId != freshId }
+                val next = SessionHistoryReconciler.resetForFreshSession(prev, freshId, effectiveCwd, prev.sessions, banner)
+                rt.cachedConfigOptions(epoch, freshId)?.let { opts -> next.copy(configOptions = opts) } ?: next
             }
         }
+        outgoingState?.let(rt.draftStore::saveFromState)
         return freshId
     }
 
