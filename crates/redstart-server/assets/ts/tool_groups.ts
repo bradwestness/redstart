@@ -247,6 +247,9 @@ export function timelineItemKeyAndSig(
     ];
   }
   if (item.type === 'divider') return [`d:${idx}`, item.label || ''];
+  if (item.type === 'shared_media') {
+    return [`sm:${item.id || idx}`, `${item.cwd}:${item.path}:${item.label}`];
+  }
   if (item.type === 'subagent') {
     const summary = String(item.summary || '');
     return [

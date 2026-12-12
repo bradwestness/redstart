@@ -1,6 +1,7 @@
 /** Tool media resolution, bounded ObjectURL LRU cache, and inline preview rendering. */
 import { authHeaders } from '@rs/api';
 import { escapeHtml, getBasePrefix } from '@rs/dom';
+import { parseSendFileCommandArgs } from '@rs/shared_media';
 
 export interface ToolMediaBlobEntry {
   url: string;
@@ -179,6 +180,14 @@ export function mediaMimeFromExt(p: string | null | undefined): string | null {
   return TOOL_MEDIA_EXT_MIME.get(ext) ?? null;
 }
 
+const NON_SEND_FILE_KINDS: Record<string, true> = {
+  edit: true,
+  write: true,
+  delete: true,
+  search: true,
+  move: true,
+};
+
 export function resolveToolMediaTarget(
   title: string | null | undefined,
   kind: string | null | undefined,
@@ -187,27 +196,35 @@ export function resolveToolMediaTarget(
 ): ResolvedToolMediaTarget | null {
   const detailStr = String(detail || '');
   const titleStr = String(title || '').trim();
+  const kindLow = String(kind || '').toLowerCase();
   const binMatch = /showing binary file of type\s+([a-z0-9.+-]+\/[a-z0-9.+-]+)/i.exec(detailStr);
   const detailMime = binMatch?.[1] ? binMatch[1].toLowerCase() : null;
-  const titlePath = titleStr
+  const firstDetailLine = detailStr.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
+  const allowSendFile = !Object.prototype.hasOwnProperty.call(NON_SEND_FILE_KINDS, kindLow);
+  const sendFileParsed = allowSendFile
+    ? (parseSendFileCommandArgs(titleStr) ?? parseSendFileCommandArgs(firstDetailLine))
+    : null;
+  const isSendFile = Boolean(sendFileParsed) ||
+    (allowSendFile && /(?:^|\s|\.)(?:mcp__redstart_server_)?send_file_to_phone\b/i.test(titleStr));
+  const titlePath = isSendFile ? '' : titleStr
     .replace(/^(?:file|read|view|write|edit|open)\s+/i, '')
     .replace(/\s*\((?:lines?\s+\d+[^)]*)\)$|:\d+(?:-\d+)?$/i, '')
     .replace(/^["'`]+|["'`]+$/g, '')
     .trim();
   const detailLineMatch = /^\s*(?:path|file|filepath)\s*:\s*(.+?)\s*$/im.exec(detailStr);
-  const detailPath = detailLineMatch?.[1]
-    ? detailLineMatch[1].replace(/^["'`]+|["'`]+$/g, '').trim()
-    : '';
+  const detailPath = sendFileParsed?.path ||
+    (detailLineMatch?.[1] ? detailLineMatch[1].replace(/^["'`]+|["'`]+$/g, '').trim() : '');
+  const effectiveCwd = sendFileParsed?.cwd || sessionCwd;
 
   let rawPath = '';
-  if (mediaMimeFromExt(titlePath)) rawPath = titlePath;
+  if (titlePath && mediaMimeFromExt(titlePath)) rawPath = titlePath;
   else if (detailPath && mediaMimeFromExt(detailPath)) rawPath = detailPath;
   else if (detailMime && titlePath && !/\s/.test(titlePath)) rawPath = titlePath;
   else if (detailMime && detailPath) rawPath = detailPath;
   else return null;
 
   const inferred = mediaMimeFromExt(rawPath);
-  const isReadLike = String(kind || '').toLowerCase() === 'read' ||
+  const isReadLike = isSendFile || kindLow === 'read' ||
     /^(?:file|read|view|open)\s+/i.test(titleStr);
   const mimeType =
     detailMime && (/^(?:image|audio|video)\//.test(detailMime) || detailMime === 'application/pdf')
@@ -228,7 +245,7 @@ export function resolveToolMediaTarget(
     fetchPath = norm.slice(slash + 1);
     fileName = fetchPath;
   } else if (cleanRaw.split('/').includes('..')) {
-    const baseCwd = String(sessionCwd || '').trim();
+    const baseCwd = String(effectiveCwd || '').trim();
     if (!baseCwd) return null;
     const norm = normalizePosixPath(`${baseCwd}/${cleanRaw}`);
     const slash = norm.lastIndexOf('/');
@@ -247,7 +264,7 @@ export function resolveToolMediaTarget(
       }
     }
   } else {
-    const baseCwd = String(sessionCwd || '').trim().replace(/\/+$/, '');
+    const baseCwd = String(effectiveCwd || '').trim().replace(/\/+$/, '');
     if (!baseCwd) return null;
     const rel = normalizePosixPath(cleanRaw).replace(/^\/+/, '');
     if (!rel || rel === '.' || rel.startsWith('..')) return null;

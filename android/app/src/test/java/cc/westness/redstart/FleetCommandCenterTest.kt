@@ -442,7 +442,7 @@ class FleetCommandCenterTest {
     }
 
     @Test
-    fun drivingModeExitDuringInFlightInboxPollSuppressesLateAnnouncement() = runBlocking {
+    fun handsFreeModeExitDuringInFlightInboxPollSuppressesLateAnnouncement() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val idx = SessionSearchIndex(ctx)
         val scope = CoroutineScope(SupervisorJob())
@@ -454,7 +454,7 @@ class FleetCommandCenterTest {
                 RedstartUiState(
                     isConnected = true,
                     url = "wss://homelab.ts.net/acp",
-                    isDrivingMode = true,
+                    isHandsFreeMode = true,
                 ),
             )
             val coordinator = FleetCoordinator(
@@ -465,7 +465,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = { spoken.add(it) },
+                onSpeakHandsFreeAlert = { spoken.add(it) },
                 fetchInbox = {
                     pollStarted.complete(Unit)
                     allowResolve.await()
@@ -499,18 +499,18 @@ class FleetCommandCenterTest {
                 },
             )
 
-            coordinator.setDrivingModeFleetAlertsActive(true)
+            coordinator.setHandsFreeModeFleetAlertsActive(true)
             withTimeout(3_000L) { pollStarted.await() }
 
-            // Exit Driving Mode while the poll is still in flight.
-            state.value = state.value.copy(isDrivingMode = false)
-            coordinator.setDrivingModeFleetAlertsActive(false)
+            // Exit Hands-Free Mode while the poll is still in flight.
+            state.value = state.value.copy(isHandsFreeMode = false)
+            coordinator.setHandsFreeModeFleetAlertsActive(false)
             allowResolve.complete(Unit)
 
-            // Re-enter Driving Mode with a fresh poll to confirm alerts work cleanly again.
+            // Re-enter Hands-Free Mode with a fresh poll to confirm alerts work cleanly again.
             val secondSpoken = CompletableDeferred<String>()
             val secondState = MutableStateFlow(
-                RedstartUiState(isConnected = true, url = "wss://homelab.ts.net/acp", isDrivingMode = true),
+                RedstartUiState(isConnected = true, url = "wss://homelab.ts.net/acp", isHandsFreeMode = true),
             )
             val coordinator2 = FleetCoordinator(
                 scope = scope,
@@ -520,7 +520,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = { secondSpoken.complete(it) },
+                onSpeakHandsFreeAlert = { secondSpoken.complete(it) },
                 fetchInbox = {
                     FleetInboxApiResult(
                         items = listOf(
@@ -551,7 +551,7 @@ class FleetCommandCenterTest {
                     )
                 },
             )
-            coordinator2.setDrivingModeFleetAlertsActive(true)
+            coordinator2.setHandsFreeModeFleetAlertsActive(true)
             val alert = withTimeout(3_000L) { secondSpoken.await() }
             assertEquals("On GPU Rig, Claude finished a turn.", alert)
             assertTrue("Late alert after exit must be suppressed", spoken.isEmpty())
@@ -588,7 +588,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = {},
+                onSpeakHandsFreeAlert = {},
                 fetchInbox = {
                     inboxCalls.incrementAndGet()
                     FleetInboxApiResult(emptyList(), 1, 1)
@@ -693,7 +693,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = { autoSelectedProfiles.add(it) },
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = {},
+                onSpeakHandsFreeAlert = {},
                 fetchHealthData = { snap, _ ->
                     if (snap.activeHostId == "h-a") {
                         hostAHealthStarted.complete(Unit)
@@ -781,7 +781,7 @@ class FleetCommandCenterTest {
     }
 
     @Test
-    fun drivingModeFleetAlertsReArmAfterHostSwitchAndPreserveDedupeOnSameHostReconnect() = runBlocking {
+    fun handsFreeModeFleetAlertsReArmAfterHostSwitchAndPreserveDedupeOnSameHostReconnect() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val idx = SessionSearchIndex(ctx)
         val scope = CoroutineScope(SupervisorJob())
@@ -798,7 +798,7 @@ class FleetCommandCenterTest {
                     hostName = "Host A",
                     url = "wss://host-a.ts.net/acp",
                     isConnected = true,
-                    isDrivingMode = false,
+                    isHandsFreeMode = false,
                 ),
             )
             val coordinator = FleetCoordinator(
@@ -809,7 +809,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = { msg ->
+                onSpeakHandsFreeAlert = { msg ->
                     spoken.add(msg)
                     if (msg.contains("Remote A")) hostASpoke.complete(Unit)
                     if (msg.contains("Remote B")) hostBSpoke.complete(Unit)
@@ -877,22 +877,22 @@ class FleetCommandCenterTest {
                 },
             )
 
-            // 1. Guard: arming while not in Driving Mode must be a no-op.
-            coordinator.setDrivingModeFleetAlertsActive(true)
+            // 1. Guard: arming while not in Hands-Free Mode must be a no-op.
+            coordinator.setHandsFreeModeFleetAlertsActive(true)
             assertEquals(0, hostAPollCount.get())
 
-            // 2. Enter Driving Mode on Host A -> polls and speaks Remote A once.
-            state.value = state.value.copy(isDrivingMode = true)
-            coordinator.setDrivingModeFleetAlertsActive(true)
+            // 2. Enter Hands-Free Mode on Host A -> polls and speaks Remote A once.
+            state.value = state.value.copy(isHandsFreeMode = true)
+            coordinator.setHandsFreeModeFleetAlertsActive(true)
             withTimeout(3_000L) { hostASpoke.await() }
             assertEquals(1, spoken.size)
 
-            // 3. Same-host reconnect without clear() -> resumeDrivingModeFleetAlertsIfEligible is a no-op (no duplicate speech).
-            coordinator.resumeDrivingModeFleetAlertsIfEligible()
+            // 3. Same-host reconnect without clear() -> resumeHandsFreeModeFleetAlertsIfEligible is a no-op (no duplicate speech).
+            coordinator.resumeHandsFreeModeFleetAlertsIfEligible()
             assertEquals(1, hostAPollCount.get())
             assertEquals(1, spoken.size)
 
-            // 4. Switch to Host B -> clear() cancels Host A's poller while isDrivingMode remains true.
+            // 4. Switch to Host B -> clear() cancels Host A's poller while isHandsFreeMode remains true.
             coordinator.clear()
             state.value = state.value.copy(
                 activeHostId = "h-b",
@@ -902,18 +902,18 @@ class FleetCommandCenterTest {
             )
 
             // 5. Stale epoch resume must NOT start polling.
-            coordinator.resumeDrivingModeFleetAlertsIfEligible(isStillCurrent = { false })
+            coordinator.resumeHandsFreeModeFleetAlertsIfEligible(isStillCurrent = { false })
             assertEquals(0, hostBPollCount.get())
 
-            // 6. Current Host B connect commit re-arms Driving Mode fleet alerts on Host B.
-            coordinator.resumeDrivingModeFleetAlertsIfEligible(isStillCurrent = { true })
+            // 6. Current Host B connect commit re-arms Hands-Free Mode fleet alerts on Host B.
+            coordinator.resumeHandsFreeModeFleetAlertsIfEligible(isStillCurrent = { true })
             withTimeout(3_000L) { hostBSpoke.await() }
             assertEquals(2, spoken.size)
             assertTrue(spoken.last().contains("Remote B"))
 
-            // 7. Exit Driving Mode cleans up polling.
-            state.value = state.value.copy(isDrivingMode = false)
-            coordinator.setDrivingModeFleetAlertsActive(false)
+            // 7. Exit Hands-Free Mode cleans up polling.
+            state.value = state.value.copy(isHandsFreeMode = false)
+            coordinator.setHandsFreeModeFleetAlertsActive(false)
             coordinator.clear()
         } finally {
             scope.cancel()
@@ -947,7 +947,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = {},
+                onSpeakHandsFreeAlert = {},
             )
 
             // 1. Unsaved trusted peer returns false, updates both visible bannerMessage and fleet.feedback, and avoids stale "Manage Hosts" copy.
@@ -1006,7 +1006,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = {},
+                onSpeakHandsFreeAlert = {},
                 fetchRemoteSearch = { _, q ->
                     when (q) {
                         "alpha" -> {
@@ -1208,7 +1208,7 @@ class FleetCommandCenterTest {
                 onSelectHostProfile = {},
                 onSelectAgentAndSession = { _, _ -> },
                 onApplySyncedPrefs = {},
-                onSpeakDrivingAlert = {},
+                onSpeakHandsFreeAlert = {},
                 fetchHealthData = { _, _ ->
                     peerPollCalls += 1
                     val nextPeer = when (peerPollCalls) {

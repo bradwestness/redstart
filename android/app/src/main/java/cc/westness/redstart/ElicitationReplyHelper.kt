@@ -43,7 +43,7 @@ internal object ElicitationReplyHelper {
                 ?.let { ComposerQuestionReply.ElicitationAnswer(pending.requestIdJson, it) }
                 ?: ComposerQuestionReply.Blocked
             is TimelineItem.Permission -> buildComposerPermissionAnswers(pending, trimmed)?.let { ans ->
-                val opt = DrivingVoiceSafety.findAllowOnceOption(pending.options)
+                val opt = HandsFreeVoiceSafety.findAllowOnceOption(pending.options)
                     ?: pending.options.firstOrNull { it.kind?.contains("allow", ignoreCase = true) == true }
                     ?: pending.options.firstOrNull()
                 ComposerQuestionReply.PermissionAnswer(pending.requestId, opt, ans)

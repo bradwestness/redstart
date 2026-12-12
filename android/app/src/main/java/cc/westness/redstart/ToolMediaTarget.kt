@@ -25,6 +25,11 @@ private val TITLE_PREFIX_REGEX =
     Regex("""^(?:file|read|view|write|edit|open)\s+""", RegexOption.IGNORE_CASE)
 private val DETAIL_PATH_LINE_REGEX =
     Regex("""^\s*(?:path|file|filepath)\s*:\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
+private val SEND_FILE_CMD_REGEX =
+    Regex("""(?:^|[\s;&|])(?:mcp__redstart_server_)?send_file_to_phone\b""", RegexOption.IGNORE_CASE)
+private val SHELL_TOKEN_REGEX = Regex(""""([^"]*)"|'([^']*)'|([^\s;|&]+)""")
+private val NON_SEND_FILE_KINDS = setOf("edit", "write", "delete", "search", "move")
+private val SEND_FILE_VALUE_FLAGS = setOf("--label", "--taildrop-target", "--taildrop_target")
 private val TRAILING_RANGE_REGEX =
     Regex("""\s*\((?:lines?\s+\d+[^)]*)\)$|:\d+(?:-\d+)?$""", RegexOption.IGNORE_CASE)
 
@@ -116,6 +121,37 @@ private fun splitDirAndName(norm: String): Pair<String, String>? {
     return dir to norm.substring(slash + 1)
 }
 
+private fun tokenizeShellArgs(rest: String): List<String> {
+    val cut = rest.indexOfFirst { it == ';' || it == '|' || it == '&' }
+    val segment = if (cut >= 0) rest.substring(0, cut) else rest
+    return SHELL_TOKEN_REGEX.findAll(segment).map { m ->
+        m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+    }.toList()
+}
+
+private fun parseSendFileCommandArgs(text: String): Pair<String, String?>? {
+    val match = SEND_FILE_CMD_REGEX.find(text) ?: return null
+    val tokens = tokenizeShellArgs(text.substring(match.range.last + 1))
+    var pathVal = ""
+    var cwdVal: String? = null
+    var idx = 0
+    while (idx < tokens.size) {
+        val tok = tokens[idx]
+        when {
+            tok == "--path" && idx + 1 < tokens.size -> pathVal = tokens[++idx]
+            tok.startsWith("--path=") -> pathVal = tok.removePrefix("--path=")
+            tok == "--cwd" && idx + 1 < tokens.size -> cwdVal = tokens[++idx]
+            tok.startsWith("--cwd=") -> cwdVal = tok.removePrefix("--cwd=")
+            tok in SEND_FILE_VALUE_FLAGS && idx + 1 < tokens.size -> idx++
+            tok.startsWith("-") -> Unit
+            pathVal.isEmpty() -> pathVal = tok
+        }
+        idx++
+    }
+    val clean = pathVal.trim('"', '\'', '`', ' ')
+    return clean.takeIf { it.isNotEmpty() }?.let { it to cwdVal?.trim()?.ifEmpty { null } }
+}
+
 private fun extractDetailPathCandidate(detail: String?): String? =
     detail?.lineSequence()
         ?.take(12)
@@ -129,13 +165,19 @@ private fun selectRawMediaPath(
     title: String,
     detail: String?,
     hasBinaryBanner: Boolean,
+    sendFilePath: String?,
+    isSendFile: Boolean,
 ): String? {
-    val titleCandidate = TITLE_PREFIX_REGEX.replaceFirst(title.trim(), "")
-        .let { TRAILING_RANGE_REGEX.replaceFirst(it.trim(), "") }
-        .trim('"', '\'', '`', ' ')
-    val detailCandidate = extractDetailPathCandidate(detail)
+    val titleCandidate = if (isSendFile) {
+        ""
+    } else {
+        TITLE_PREFIX_REGEX.replaceFirst(title.trim(), "")
+            .let { TRAILING_RANGE_REGEX.replaceFirst(it.trim(), "") }
+            .trim('"', '\'', '`', ' ')
+    }
+    val detailCandidate = sendFilePath ?: extractDetailPathCandidate(detail)
     return when {
-        mimeFromExtension(titleCandidate) != null -> titleCandidate
+        titleCandidate.isNotEmpty() && mimeFromExtension(titleCandidate) != null -> titleCandidate
         detailCandidate != null && mimeFromExtension(detailCandidate) != null -> detailCandidate
         hasBinaryBanner && titleCandidate.isNotBlank() && !titleCandidate.contains(' ') -> titleCandidate
         hasBinaryBanner && !detailCandidate.isNullOrBlank() -> detailCandidate
@@ -189,6 +231,14 @@ private fun resolveRelativeTarget(
     return Triple(baseCwd, rel, name)
 }
 
+private fun resolveSendFileInvocation(title: String, kindLow: String, detail: String?): Triple<Boolean, String?, String?> {
+    if (kindLow in NON_SEND_FILE_KINDS) return Triple(false, null, null)
+    val firstDetailLine = detail?.lineSequence()?.firstOrNull { it.isNotBlank() }.orEmpty()
+    val parsed = parseSendFileCommandArgs(title) ?: parseSendFileCommandArgs(firstDetailLine)
+    val isSendFile = parsed != null || SEND_FILE_CMD_REGEX.containsMatchIn(title)
+    return Triple(isSendFile, parsed?.first, parsed?.second)
+}
+
 internal fun resolveToolMediaTarget(
     title: String,
     kind: String?,
@@ -196,9 +246,13 @@ internal fun resolveToolMediaTarget(
     sessionCwd: String,
 ): ToolMediaTarget? {
     val detailMime = detail?.let { BINARY_MIME_REGEX.find(it)?.groupValues?.getOrNull(1)?.lowercase() }
-    val rawPath = selectRawMediaPath(title, detail, hasBinaryBanner = detailMime != null) ?: return null
+    val kindLow = kind?.lowercase().orEmpty()
+    val (isSendFile, sendFilePath, sendFileCwd) = resolveSendFileInvocation(title, kindLow, detail)
+    val effectiveCwd = sendFileCwd ?: sessionCwd
+    val rawPath = selectRawMediaPath(title, detail, detailMime != null, sendFilePath, isSendFile)
+        ?: return null
     val inferredMime = mimeFromExtension(rawPath)
-    val isReadLike = kind.equals("read", ignoreCase = true) || TITLE_PREFIX_REGEX.containsMatchIn(title.trim())
+    val isReadLike = isSendFile || kindLow == "read" || TITLE_PREFIX_REGEX.containsMatchIn(title.trim())
     val mimeType = when {
         detailMime != null && isSupportedBannerMime(detailMime) -> detailMime
         isReadLike && inferredMime != null -> inferredMime
@@ -208,8 +262,8 @@ internal fun resolveToolMediaTarget(
     val fallbacks = mutableListOf<Pair<String, String>>()
     val resolved = when {
         cleanRaw.startsWith("/") -> splitDirAndName(normalizePosixPath(cleanRaw))?.let { (d, n) -> Triple(d, n, n) }
-        cleanRaw.split('/').any { it == ".." } -> resolveParentTraversalTarget(cleanRaw, sessionCwd, fallbacks)
-        else -> resolveRelativeTarget(cleanRaw, sessionCwd, fallbacks)
+        cleanRaw.split('/').any { it == ".." } -> resolveParentTraversalTarget(cleanRaw, effectiveCwd, fallbacks)
+        else -> resolveRelativeTarget(cleanRaw, effectiveCwd, fallbacks)
     } ?: return null
 
     return ToolMediaTarget(

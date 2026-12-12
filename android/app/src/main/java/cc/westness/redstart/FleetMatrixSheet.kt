@@ -16,10 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -334,35 +330,6 @@ private fun MatrixLegLogsAndAction(
     if (canOpenWt) {
         OutlinedButton(onClick = { onOpenWorktreeSession(leg) }) {
             Text("Open session in worktree")
-        }
-    }
-}
-@Composable
-internal fun WorkspaceInspectorHeaderActions(
-    cwd: String,
-    onOpenTeleport: (() -> Unit)?,
-    onOpenMatrix: (() -> Unit)?,
-    onOpenHandoff: (() -> Unit)? = null,
-    onRefresh: () -> Unit,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (onOpenHandoff != null && cwd.isNotBlank()) {
-            IconButton(onClick = onOpenHandoff) {
-                Icon(Icons.Default.SwapHoriz, contentDescription = "Continue with another agent")
-            }
-        }
-        if (onOpenTeleport != null && cwd.isNotBlank()) {
-            IconButton(onClick = onOpenTeleport) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Continue on another host")
-            }
-        }
-        if (onOpenMatrix != null && cwd.isNotBlank()) {
-            IconButton(onClick = onOpenMatrix) {
-                Icon(Icons.Default.Layers, contentDescription = "Cross-OS Verify Matrix")
-            }
-        }
-        IconButton(onClick = onRefresh) {
-            Icon(Icons.Default.Refresh, contentDescription = "Refresh workspace")
         }
     }
 }

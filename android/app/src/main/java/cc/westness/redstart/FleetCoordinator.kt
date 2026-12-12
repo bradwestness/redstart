@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
  * - Fleet-wide Needs Attention inbox & schedules
  * - Live Fleet Health grid, rolling self-update, and Wake-on-LAN with `/healthz` auto-connect
  * - Federated FTS5 search (on-device index + live remote peer queries)
- * - Peer-to-peer state sync and hands-free Driving Mode fleet alerts
+ * - Peer-to-peer state sync and Hands-Free Mode fleet alerts
  */
 internal class FleetCoordinator(
     private val scope: CoroutineScope,
@@ -27,7 +27,7 @@ internal class FleetCoordinator(
     private val onSelectHostProfile: (SavedHostProfile) -> Unit,
     private val onSelectAgentAndSession: (agentId: String, sessionId: String) -> Unit,
     private val onApplySyncedPrefs: (Map<String, String>) -> Unit,
-    private val onSpeakDrivingAlert: (String) -> Unit,
+    private val onSpeakHandsFreeAlert: (String) -> Unit,
     private val fetchInbox: suspend (RedstartUiState) -> FleetInboxApiResult = FleetMergeHelpers::fetchMergedInbox,
     private val fetchHealthData: suspend (RedstartUiState, Boolean) -> Pair<List<FleetHostHealthUi>, List<FleetPeerUi>> =
         FleetMergeHelpers::fetchMergedHealthData,
@@ -51,14 +51,14 @@ internal class FleetCoordinator(
     private val healthGen = AtomicLong(0L)
     private val schedulesGen = AtomicLong(0L)
     private val searchGen = AtomicLong(0L)
-    private val drivingPollGen = AtomicLong(0L)
-    private val drivingPollLock = Any()
+    private val handsFreePollGen = AtomicLong(0L)
+    private val handsFreePollLock = Any()
     private val wakeJobs = ConcurrentHashMap<String, Job>()
-    private val announcedDrivingKeys = ConcurrentHashMap.newKeySet<String>()
+    private val announcedHandsFreeKeys = ConcurrentHashMap.newKeySet<String>()
     private var searchDebounceJob: Job? = null
     private var updatePollJob: Job? = null
-    private var drivingPollJob: Job? = null
-    private var drivingPollHostGen: Long = -1L
+    private var handsFreePollJob: Job? = null
+    private var handsFreePollHostGen: Long = -1L
     private fun isHostCurrent(myHostGen: Long): Boolean = hostGen.get() == myHostGen
 
     private inline fun updateFleetIfCurrent(myHostGen: Long, crossinline transform: (FleetUiState) -> FleetUiState) {
@@ -424,7 +424,7 @@ internal class FleetCoordinator(
         }
     }
 
-    private suspend fun pollAndSpeakDrivingAlerts(myGen: Long, myHostGen: Long) {
+    private suspend fun pollAndSpeakHandsFreeAlerts(myGen: Long, myHostGen: Long) {
         val snap = state.value
         if (!snap.isConnected || snap.url.isBlank()) return
         val inbox = try {
@@ -434,48 +434,48 @@ internal class FleetCoordinator(
         } catch (_: Throwable) {
             return
         }
-        val active = { isHostCurrent(myHostGen) && drivingPollGen.get() == myGen && state.value.isDrivingMode }
+        val active = { isHostCurrent(myHostGen) && handsFreePollGen.get() == myGen && state.value.isHandsFreeMode }
         if (!active()) return
         for (entry in inbox.items) {
             if (!active()) break
-            if (!entry.isSelf && announcedDrivingKeys.add(entry.compositeKey)) {
-                onSpeakDrivingAlert(FleetMergeHelpers.formatDrivingAlert(entry))
+            if (!entry.isSelf && announcedHandsFreeKeys.add(entry.compositeKey)) {
+                onSpeakHandsFreeAlert(FleetMergeHelpers.formatHandsFreeAlert(entry))
             }
         }
     }
 
-    private fun restartDrivingPollLocked(myHostGen: Long) {
-        val myGen = drivingPollGen.incrementAndGet()
-        drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear()
-        drivingPollHostGen = myHostGen
-        drivingPollJob = scope.launch(Dispatchers.IO) {
+    private fun restartHandsFreePollLocked(myHostGen: Long) {
+        val myGen = handsFreePollGen.incrementAndGet()
+        handsFreePollJob?.cancel(); handsFreePollJob = null; announcedHandsFreeKeys.clear()
+        handsFreePollHostGen = myHostGen
+        handsFreePollJob = scope.launch(Dispatchers.IO) {
             try {
-                while (isActive && isHostCurrent(myHostGen) && drivingPollGen.get() == myGen && state.value.isDrivingMode) {
-                    pollAndSpeakDrivingAlerts(myGen, myHostGen)
+                while (isActive && isHostCurrent(myHostGen) && handsFreePollGen.get() == myGen && state.value.isHandsFreeMode) {
+                    pollAndSpeakHandsFreeAlerts(myGen, myHostGen)
                     delay(20_000L)
                 }
             } finally {
-                if (drivingPollGen.get() == myGen) announcedDrivingKeys.clear()
+                if (handsFreePollGen.get() == myGen) announcedHandsFreeKeys.clear()
             }
         }
     }
 
-    fun setDrivingModeFleetAlertsActive(active: Boolean) = synchronized(drivingPollLock) {
-        if (active && state.value.isDrivingMode) restartDrivingPollLocked(hostGen.get())
-        else { drivingPollGen.incrementAndGet(); drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear() }
+    fun setHandsFreeModeFleetAlertsActive(active: Boolean) = synchronized(handsFreePollLock) {
+        if (active && state.value.isHandsFreeMode) restartHandsFreePollLocked(hostGen.get())
+        else { handsFreePollGen.incrementAndGet(); handsFreePollJob?.cancel(); handsFreePollJob = null; announcedHandsFreeKeys.clear() }
     }
 
-    fun resumeDrivingModeFleetAlertsIfEligible(isStillCurrent: () -> Boolean = { true }): Unit = synchronized(drivingPollLock) {
-        if (!isStillCurrent() || !state.value.isDrivingMode) return
+    fun resumeHandsFreeModeFleetAlertsIfEligible(isStillCurrent: () -> Boolean = { true }): Unit = synchronized(handsFreePollLock) {
+        if (!isStillCurrent() || !state.value.isHandsFreeMode) return
         val myHostGen = hostGen.get()
-        if (drivingPollJob?.isActive == true && drivingPollHostGen == myHostGen) return
-        restartDrivingPollLocked(myHostGen)
+        if (handsFreePollJob?.isActive == true && handsFreePollHostGen == myHostGen) return
+        restartHandsFreePollLocked(myHostGen)
     }
 
     fun clear() {
-        synchronized(drivingPollLock) {
-            hostGen.incrementAndGet(); drivingPollGen.incrementAndGet()
-            drivingPollJob?.cancel(); drivingPollJob = null; announcedDrivingKeys.clear()
+        synchronized(handsFreePollLock) {
+            hostGen.incrementAndGet(); handsFreePollGen.incrementAndGet()
+            handsFreePollJob?.cancel(); handsFreePollJob = null; announcedHandsFreeKeys.clear()
         }
         inboxGen.incrementAndGet(); healthGen.incrementAndGet(); schedulesGen.incrementAndGet(); searchGen.incrementAndGet()
         wakeJobs.values.forEach { it.cancel() }; wakeJobs.clear()

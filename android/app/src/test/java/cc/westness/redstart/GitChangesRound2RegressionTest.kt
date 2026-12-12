@@ -66,7 +66,7 @@ class GitChangesRound2RegressionTest {
         composeRule.waitForIdle()
         assertEquals(1, closeCount)
 
-        // Programmatic removal from composition (e.g. Driving Mode / top-bar toggle) must also
+        // Programmatic removal from composition (e.g. Hands-Free Mode / top-bar toggle) must also
         // invoke onClosePreview without waiting for ModalBottomSheet.onDismissRequest.
         showSheet = false
         composeRule.waitForIdle()

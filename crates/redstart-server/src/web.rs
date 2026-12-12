@@ -44,8 +44,8 @@ const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="
 const ICON_PLUG: &str = r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#;
 const ICON_LAYERS: &str = r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#;
 const ICON_FILTER: &str = r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#;
-const ICON_ARROW_LEFT_RIGHT: &str =
-    r#"<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>"#;
+const ICON_BOT: &str = r#"<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>"#;
+const ICON_MONITOR_UP: &str = r#"<path d="m9 10 3-3 3 3"/><path d="M12 13V7"/><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4"/><path d="M8 21h8"/>"#;
 
 /// Returns the concise repo/directory basename for the compact top bar subtitle, falling back to
 /// the original path for root/home-only values.
@@ -280,10 +280,21 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 div class="rs-muted rs-mono" id="rs-ws-cwd" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" { (default_cwd) }
                             }
                             div style="display:flex;align-items:center;gap:0.25rem;flex-shrink:0;" {
-                                button type="button" class="rs-icon-btn" id="rs-handoff-btn" title="Continue with another agent (same workspace)" aria-label="Continue with another agent" { (lucide(ICON_ARROW_LEFT_RIGHT, 15)) }
-                                button type="button" class="rs-icon-btn" id="rs-teleport-btn" title="Continue on another host (Worktree Teleport)" aria-label="Continue on another host" { (lucide(ICON_SEND, 15)) }
-                                button type="button" class="rs-icon-btn" id="rs-matrix-btn" title="Verify across hosts (Cross-OS Matrix)" aria-label="Verify across hosts" { (lucide(ICON_LAYERS, 15)) }
                                 button type="button" class="rs-icon-btn" id="rs-ws-refresh-btn" title="Refresh workspace" aria-label="Refresh workspace" { (lucide(ICON_REFRESH, 15)) }
+                            }
+                        }
+                        div class="rs-inspector-actions" role="toolbar" aria-label="Workspace actions" {
+                            button type="button" class="rs-inspector-action-btn" id="rs-handoff-btn" title="Continue this session with another agent in this workspace" {
+                                (lucide(ICON_BOT, 13))
+                                span { "Switch agent" }
+                            }
+                            button type="button" class="rs-inspector-action-btn" id="rs-teleport-btn" title="Copy worktree and continue on another host" {
+                                (lucide(ICON_MONITOR_UP, 13))
+                                span { "Move to host" }
+                            }
+                            button type="button" class="rs-inspector-action-btn" id="rs-matrix-btn" title="Run build and test checks across hosts" {
+                                (lucide(ICON_LAYERS, 13))
+                                span { "Cross-OS verify" }
                             }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {

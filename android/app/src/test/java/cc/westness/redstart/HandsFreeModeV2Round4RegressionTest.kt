@@ -34,16 +34,16 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeV2Round4RegressionTest {
-    private class FakeEarconSink : DrivingEarconSink {
-        val played: MutableList<DrivingEarcon> = Collections.synchronizedList(mutableListOf())
-        override fun play(earcon: DrivingEarcon) {
+class HandsFreeModeV2Round4RegressionTest {
+    private class FakeEarconSink : HandsFreeEarconSink {
+        val played: MutableList<HandsFreeEarcon> = Collections.synchronizedList(mutableListOf())
+        override fun play(earcon: HandsFreeEarcon) {
             played += earcon
         }
         override fun release() = Unit
     }
 
-    private open class FakeBargeInController : DrivingBargeInController {
+    private open class FakeBargeInController : HandsFreeBargeInController {
         @Volatile override var isMonitoring: Boolean = false
         override fun start(onBargeInDetected: () -> Unit) {
             isMonitoring = true
@@ -74,8 +74,8 @@ class DrivingModeV2Round4RegressionTest {
         val noConfirm = PermissionOption("no_confirm", "No confirmation", null)
         val noPrompt = PermissionOption("no_prompt", "No prompt", null)
 
-        assertTrue(DrivingVoiceSafety.isPositiveAllowOption(unsandboxedNullKind))
-        assertTrue(DrivingVoiceSafety.isPositiveAllowOption(allowDontAsk))
+        assertTrue(HandsFreeVoiceSafety.isPositiveAllowOption(unsandboxedNullKind))
+        assertTrue(HandsFreeVoiceSafety.isPositiveAllowOption(allowDontAsk))
 
         val dangerousNonDenyOptions = listOf(
             unsandboxedNullKind,
@@ -88,16 +88,16 @@ class DrivingModeV2Round4RegressionTest {
             noPrompt,
         )
         for (opt in dangerousNonDenyOptions) {
-            assertFalse("Must not classify ${opt.optionId}/${opt.name} as explicit deny", DrivingVoiceSafety.isExplicitDenyOption(opt))
-            assertNull("findDenyOption must return null for ${opt.optionId}/${opt.name}", DrivingVoiceSafety.findDenyOption(listOf(allowOnce, opt)))
+            assertFalse("Must not classify ${opt.optionId}/${opt.name} as explicit deny", HandsFreeVoiceSafety.isExplicitDenyOption(opt))
+            assertNull("findDenyOption must return null for ${opt.optionId}/${opt.name}", HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, opt)))
 
-            val plan = DrivingVoiceElicitation.classify(
+            val plan = HandsFreeVoiceElicitation.classify(
                 TimelineItem.Permission("p-${opt.optionId}", 99uL, "Run build", listOf(allowOnce, opt)),
-            ) as DrivingInteractivePlan.PermissionApproval
+            ) as HandsFreeInteractivePlan.PermissionApproval
             assertNull("plan.denyOption must be null for ${opt.optionId}", plan.denyOption)
-            val denyAns = DrivingVoiceElicitation.parseVoiceAnswer(plan, "deny") as DrivingVoiceAnswer.ResolvePermission
+            val denyAns = HandsFreeVoiceElicitation.parseVoiceAnswer(plan, "deny") as HandsFreeVoiceAnswer.ResolvePermission
             assertNull("Spoken 'deny' must safely cancel (option=null), never send ${opt.optionId}", denyAns.option)
-            val noAns = DrivingVoiceElicitation.parseVoiceAnswer(plan, "no") as DrivingVoiceAnswer.ResolvePermission
+            val noAns = HandsFreeVoiceElicitation.parseVoiceAnswer(plan, "no") as HandsFreeVoiceAnswer.ResolvePermission
             assertNull("Spoken 'no' must safely cancel (option=null), never send ${opt.optionId}", noAns.option)
         }
 
@@ -111,8 +111,8 @@ class DrivingModeV2Round4RegressionTest {
                 UserQuestionInfo("Target?", null, listOf(UserQuestionOptionInfo("Dev", null)), multiSelect = false),
             ),
         )
-        val qPlan = DrivingVoiceElicitation.classify(questionPerm) as DrivingInteractivePlan.SingleChoiceQuestion
-        val cancelAns = DrivingVoiceElicitation.parseVoiceAnswer(qPlan, "cancel") as DrivingVoiceAnswer.ResolvePermission
+        val qPlan = HandsFreeVoiceElicitation.classify(questionPerm) as HandsFreeInteractivePlan.SingleChoiceQuestion
+        val cancelAns = HandsFreeVoiceElicitation.parseVoiceAnswer(qPlan, "cancel") as HandsFreeVoiceAnswer.ResolvePermission
         assertNull("Question cancel must use option=null instead of unsandboxed/dont-ask option", cancelAns.option)
 
         // Explicit deny options with omitted kind must still be recognized cleanly.
@@ -126,8 +126,8 @@ class DrivingModeV2Round4RegressionTest {
             PermissionOption("reject_always", "Reject always", "reject_always"),
         )
         for (denyOpt in explicitDenies) {
-            assertTrue("Expected explicit deny for ${denyOpt.optionId}/${denyOpt.name}", DrivingVoiceSafety.isExplicitDenyOption(denyOpt))
-            assertEquals(denyOpt, DrivingVoiceSafety.findDenyOption(listOf(allowOnce, denyOpt)))
+            assertTrue("Expected explicit deny for ${denyOpt.optionId}/${denyOpt.name}", HandsFreeVoiceSafety.isExplicitDenyOption(denyOpt))
+            assertEquals(denyOpt, HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, denyOpt)))
         }
     }
 
@@ -142,12 +142,12 @@ class DrivingModeV2Round4RegressionTest {
                 isConnected = true,
                 sessionId = "sess-r4-conc",
                 isGenerating = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm1),
             ),
         )
 
-        val tracker = DrivingInteractiveStateTracker()
+        val tracker = HandsFreeInteractiveStateTracker()
         val announce1 = tracker.computeInteractiveChange(state.value, state.value.items, "sess-r4-conc", isAppInForeground = true) as InteractiveChangeAction.Announce
         tracker.setSpeakingPrompt(announce1.planGen, state.value, isAppInForeground = true, speaking = false)
         tracker.onPrepareForListening(state.value, isAppInForeground = true)
@@ -173,11 +173,11 @@ class DrivingModeV2Round4RegressionTest {
         val resolvedIds = mutableListOf<ULong>()
         val spoken = mutableListOf<String>()
         val earcons = FakeEarconSink()
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = earcons,
             bargeIn = FakeBargeInController(),
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { true },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { true },
@@ -195,8 +195,8 @@ class DrivingModeV2Round4RegressionTest {
         engine.onInteractiveItemsChanged(state.value.items, "sess-r4-conc")
         engine.onSpeechDrained()
         engine.prepareForListening()
-        val trackerField = DrivingModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
-        val engineTracker = trackerField.get(engine) as DrivingInteractiveStateTracker
+        val trackerField = HandsFreeModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
+        val engineTracker = trackerField.get(engine) as HandsFreeInteractiveStateTracker
         val staleReady = engineTracker.lookupPlanForSpokenAnswer(state.value, state.value.items) as SpokenAnswerLookup.Ready
 
         // perm2 arrives and is announced.
@@ -206,23 +206,23 @@ class DrivingModeV2Round4RegressionTest {
         earcons.played.clear()
 
         // Invoke private applyParsedVoiceAnswer with the stale perm1 plan/planGen.
-        val applyMethod = DrivingModeV2Engine::class.java.getDeclaredMethod(
+        val applyMethod = HandsFreeModeV2Engine::class.java.getDeclaredMethod(
             "applyParsedVoiceAnswer",
-            DrivingInteractivePlan::class.java,
+            HandsFreeInteractivePlan::class.java,
             Long::class.javaPrimitiveType,
-            DrivingVoiceAnswer::class.java,
+            HandsFreeVoiceAnswer::class.java,
         ).apply { isAccessible = true }
         applyMethod.invoke(
             engine,
             staleReady.plan,
             staleReady.planGen,
-            DrivingVoiceAnswer.ResolvePermission(42uL, allowOnce, emptyMap(), "Allowed."),
+            HandsFreeVoiceAnswer.ResolvePermission(42uL, allowOnce, emptyMap(), "Allowed."),
         )
-        applyMethod.invoke(engine, staleReady.plan, staleReady.planGen, DrivingVoiceAnswer.RepeatPrompt)
-        applyMethod.invoke(engine, staleReady.plan, staleReady.planGen, DrivingVoiceAnswer.Unrecognized)
+        applyMethod.invoke(engine, staleReady.plan, staleReady.planGen, HandsFreeVoiceAnswer.RepeatPrompt)
+        applyMethod.invoke(engine, staleReady.plan, staleReady.planGen, HandsFreeVoiceAnswer.Unrecognized)
 
         assertTrue("Stale ResolvePermission must never dispatch RPC", resolvedIds.isEmpty())
-        assertFalse("Stale answer must never play CONFIRMED", earcons.played.contains(DrivingEarcon.CONFIRMED))
+        assertFalse("Stale answer must never play CONFIRMED", earcons.played.contains(HandsFreeEarcon.CONFIRMED))
         assertEquals("Stale RepeatPrompt/Unrecognized must never speak perm1 over perm2", spokenCountAfterPerm2, spoken.size)
         assertTrue("perm2 must stay announced and active", engineTracker.hasAnnouncedActivePlanForLatest(state.value.items, "sess-r4-conc"))
     }
@@ -237,17 +237,17 @@ class DrivingModeV2Round4RegressionTest {
                 isConnected = true,
                 sessionId = "sess-r4-pause",
                 isGenerating = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm),
             ),
         )
 
         // Unit check: recoverDroppedSpeechIfNeeded must NOT clear speakingElicitationPrompt when paused/listening/handoff.
-        val tracker = DrivingInteractiveStateTracker()
+        val tracker = HandsFreeInteractiveStateTracker()
         tracker.computeInteractiveChange(state.value, state.value.items, "sess-r4-pause", isAppInForeground = true)
         assertFalse(
             tracker.recoverDroppedSpeechIfNeeded(
-                cur = state.value.copy(drivingModePaused = true),
+                cur = state.value.copy(handsFreeModePaused = true),
                 hasActiveSpeech = false,
                 handoffInProgress = false,
             ),
@@ -274,20 +274,20 @@ class DrivingModeV2Round4RegressionTest {
         )
 
         // When unpaused and mic/handoff clear, dropped speech recovery must still fire.
-        val tracker2 = DrivingInteractiveStateTracker()
+        val tracker2 = HandsFreeInteractiveStateTracker()
         tracker2.computeInteractiveChange(state.value, state.value.items, "sess-r4-pause", isAppInForeground = true)
         assertFalse(tracker2.recoverDroppedSpeechIfNeeded(state.value.copy(isListening = true), hasActiveSpeech = false, handoffInProgress = false))
         assertTrue(tracker2.recoverDroppedSpeechIfNeeded(state.value, hasActiveSpeech = false, handoffInProgress = false))
 
-        // Engine-level race: drivingModePaused flips true AFTER computeInteractiveChange installed the plan
-        // (simulating toggleDrivingModePause() setting drivingModePaused before calling onPauseChanged(true)).
+        // Engine-level race: handsFreeModePaused flips true AFTER computeInteractiveChange installed the plan
+        // (simulating toggleHandsFreeModePause() setting handsFreeModePaused before calling onPauseChanged(true)).
         val spoken = mutableListOf<String>()
         val relistenCalls = AtomicInteger(0)
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = FakeEarconSink(),
             bargeIn = FakeBargeInController(),
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { true },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { spoken.isNotEmpty() },
@@ -301,15 +301,15 @@ class DrivingModeV2Round4RegressionTest {
                 onScheduleRelistenForElicitation = { relistenCalls.incrementAndGet() },
             ),
         )
-        val engineTrackerField = DrivingModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
-        val engineTracker = engineTrackerField.get(engine) as DrivingInteractiveStateTracker
+        val engineTrackerField = HandsFreeModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
+        val engineTracker = engineTrackerField.get(engine) as HandsFreeInteractiveStateTracker
         val installed = engineTracker.computeInteractiveChange(state.value, state.value.items, "sess-r4-pause", isAppInForeground = true) as InteractiveChangeAction.Announce
 
         // Pause flips in state before announceInteractivePlan runs.
-        state.update { it.copy(drivingModePaused = true) }
-        val announceMethod = DrivingModeV2Engine::class.java.getDeclaredMethod(
+        state.update { it.copy(handsFreeModePaused = true) }
+        val announceMethod = HandsFreeModeV2Engine::class.java.getDeclaredMethod(
             "announceInteractivePlan",
-            DrivingInteractivePlan::class.java,
+            HandsFreeInteractivePlan::class.java,
             Long::class.javaPrimitiveType,
         ).apply { isAccessible = true }
         announceMethod.invoke(engine, installed.plan, installed.planGen)
@@ -317,7 +317,7 @@ class DrivingModeV2Round4RegressionTest {
 
         // Complete pause, then resume: must re-announce aloud instead of opening mic silently.
         engine.onPauseChanged(paused = true)
-        state.update { it.copy(drivingModePaused = false) }
+        state.update { it.copy(handsFreeModePaused = false) }
         engine.onPauseChanged(paused = false)
 
         assertEquals("Resume must announce the previously unheard permission aloud", 1, spoken.size)
@@ -342,7 +342,7 @@ class DrivingModeV2Round4RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm),
             ),
         )
@@ -375,7 +375,7 @@ class DrivingModeV2Round4RegressionTest {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // 1. Announce permission, drain TTS, and open mic (note: no async voice.state collector mirroring isListening).
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
             voice.stopSpeaking()
             coordinator.onSpeechDrained()
             scope.advanceTimeBy(500L)
@@ -419,7 +419,7 @@ class DrivingModeV2Round4RegressionTest {
             // 4. Now test normal auto-send prompt when no interactive item is pending:
             // onTurnStarted() inside onSendPrompt must see isListening == false and NOT trigger cancelPushToTalk().
             state.update { it.copy(items = emptyList(), isGenerating = false) }
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
             ShadowLooper.idleMainLooper()
             coordinator.startPushToTalk(allowRawAudio = false, continuousUntilStopped = false, keepListeningOnSilence = true)
             ShadowLooper.idleMainLooper()

@@ -92,7 +92,7 @@ fun SessionAudioBottomSheet(
     onOpenAuth: () -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
-    onEnterDrivingMode: () -> Unit = {},
+    onEnterHandsFreeMode: () -> Unit = {},
     featureTipsEnabled: Boolean = true,
     onFeatureTipsEnabledChange: (Boolean) -> Unit = {},
     onResetFeatureTips: () -> Unit = {},
@@ -185,9 +185,9 @@ fun SessionAudioBottomSheet(
                             onDismiss()
                             onOpenVoiceSettings()
                         },
-                        onEnterDrivingMode = {
+                        onEnterHandsFreeMode = {
                             onDismiss()
-                            onEnterDrivingMode()
+                            onEnterHandsFreeMode()
                         },
                     )
                     PreferencesTab.AUTH -> PreferencesAuthTab(
@@ -304,7 +304,7 @@ private fun PreferencesVoiceTab(
     onMediaButtonChange: (Boolean) -> Unit,
     onPttAutoSendChange: (Boolean) -> Unit,
     onOpenVoiceSettings: () -> Unit,
-    onEnterDrivingMode: () -> Unit,
+    onEnterHandsFreeMode: () -> Unit,
 ) {
     PrefToggleRow(
         icon = Icons.AutoMirrored.Filled.VolumeUp,
@@ -331,9 +331,9 @@ private fun PreferencesVoiceTab(
     )
     PrefNavRow(
         icon = Icons.Default.DirectionsCar,
-        title = "Driving Mode",
+        title = "Hands-Free Mode",
         subtitle = "Full-screen eyes-free oscilloscope — or swipe up on mic",
-        onClick = onEnterDrivingMode,
+        onClick = onEnterHandsFreeMode,
     )
     HorizontalDivider()
     PrefToggleRow(

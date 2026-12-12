@@ -161,7 +161,7 @@ object UnifiedPushManager {
      *
      * When wake-up push is enabled on the active host, normal background turns skip the foreground
      * service (avoiding the persistent status-bar notification and Android 15+ `dataSync` quotas),
-     * while Driving Mode, active notification quick-replies, notification-action exemptions, and
+     * while Hands-Free Mode, active notification quick-replies, notification-action exemptions, and
      * the explicit user opt-in toggle continue to keep [RedstartTurnService] active.
      */
     fun shouldStartTurnService(
@@ -169,7 +169,7 @@ object UnifiedPushManager {
         state: RedstartUiState,
         allowFromNotificationAction: Boolean = false,
     ): Boolean {
-        if (state.isDrivingMode) return true
+        if (state.isHandsFreeMode) return true
         if (allowFromNotificationAction) return true
         if (NotificationQuickReply.hasActiveBackgroundReplies()) return true
         if (isKeepLiveTurnStatusEnabled(context)) return true

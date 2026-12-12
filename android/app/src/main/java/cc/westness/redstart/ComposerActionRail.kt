@@ -79,14 +79,14 @@ internal fun ComposerActionRail(
     modifier: Modifier = Modifier,
     isPttLatched: Boolean = false,
     onPttLatch: () -> Unit = {},
-    onEnterDrivingMode: () -> Unit = {},
+    onEnterHandsFreeMode: () -> Unit = {},
 ) {
     val latestPttPress by rememberUpdatedState(onPttPress)
     val latestPttRelease by rememberUpdatedState(onPttRelease)
     val latestPttLatch by rememberUpdatedState(onPttLatch)
-    val latestEnterDrivingMode by rememberUpdatedState(onEnterDrivingMode)
+    val latestEnterHandsFreeMode by rememberUpdatedState(onEnterHandsFreeMode)
     val latestIsListening by rememberUpdatedState(isListening)
-    var drivingSwipeProgress by remember { mutableFloatStateOf(0f) }
+    var handsFreeSwipeProgress by remember { mutableFloatStateOf(0f) }
     val primaryHeight by animateDpAsState(
         targetValue = if (isGenerating) 48.dp else 86.dp,
         animationSpec = tween(durationMillis = ACTION_ENTER_MS),
@@ -188,8 +188,8 @@ internal fun ComposerActionRail(
                     role = Role.Button
                     if (canSend) {
                         customActions = listOf(
-                            CustomAccessibilityAction("Enter driving mode") {
-                                latestEnterDrivingMode()
+                            CustomAccessibilityAction("Enter hands-free mode") {
+                                latestEnterHandsFreeMode()
                                 true
                             },
                         )
@@ -203,8 +203,8 @@ internal fun ComposerActionRail(
                         onPress = { latestPttPress() },
                         onRelease = { latestPttRelease(it) },
                         onLatch = { latestPttLatch() },
-                        onDrivingSwipeProgress = { drivingSwipeProgress = it },
-                        onEnterDrivingMode = { latestEnterDrivingMode() },
+                        onHandsFreeSwipeProgress = { handsFreeSwipeProgress = it },
+                        onEnterHandsFreeMode = { latestEnterHandsFreeMode() },
                     ),
                 )
         }
@@ -220,7 +220,7 @@ internal fun ComposerActionRail(
                 color = primaryBg,
                 border = if (!isSendMode && isListening) BorderStroke(3.dp, activeBorderColor) else null,
                 modifier = primaryModifier
-                    .nudgeAnchor(NudgeId.DRIVING_MODE)
+                    .nudgeAnchor(NudgeId.HANDS_FREE_MODE)
                     .nudgeAnchor(NudgeId.PROMPT_QUEUE),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -235,15 +235,15 @@ internal fun ComposerActionRail(
                     )
                 }
             }
-            if (!isSendMode && drivingSwipeProgress > 0.01f) {
-                DrivingSwipeHintPill(progress = drivingSwipeProgress)
+            if (!isSendMode && handsFreeSwipeProgress > 0.01f) {
+                HandsFreeSwipeHintPill(progress = handsFreeSwipeProgress)
             }
         }
     }
 }
 
 @Composable
-private fun DrivingSwipeHintPill(progress: Float) {
+private fun HandsFreeSwipeHintPill(progress: Float) {
     val clamped = progress.coerceIn(0f, 1f)
     Surface(
         shape = CircleShape,
@@ -262,7 +262,7 @@ private fun DrivingSwipeHintPill(progress: Float) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = Icons.Rounded.DirectionsCar,
-                contentDescription = "Swipe up for driving mode",
+                contentDescription = "Swipe up for hands-free mode",
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(22.dp),
             )

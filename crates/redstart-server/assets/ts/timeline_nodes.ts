@@ -19,7 +19,12 @@ import type {
   ToolTimelineItem,
 } from '@rs/types';
 import { renderUserAttachmentsHtml, resolveUserDisplay } from '@rs/user_attachments';
-import { teardownMediaElements } from '@rs/workspace_media';
+import { resolveWorkspaceMediaFile } from '@rs/shared_media';
+import {
+  hydrateWorkspaceMedia,
+  renderWorkspaceMediaCardHtml,
+  teardownMediaElements,
+} from '@rs/workspace_media';
 
 export type { RedstartDetailsElement };
 
@@ -425,6 +430,7 @@ export function buildSingleTimelineNode(
     return buildToolNode(item, idx, lastUserIdx, isTopLevel);
   }
   if (item.type === 'divider') return buildDividerNode(item);
+  if (item.type === 'shared_media') return buildSharedMediaNode(item);
   if (item.type === 'subagent') return appHooks.buildSubagentCardNode(item, idx);
   if (item.type === 'auth_required') return appHooks.buildAuthRequiredCardNode(item);
   if (item.type === 'elicitation') return appHooks.buildElicitationCardNode(item);
@@ -442,6 +448,19 @@ export function buildSingleTimelineNode(
     renderedBody,
     telemetry,
   );
+  return div;
+}
+
+function buildSharedMediaNode(
+  item: Extract<TimelineItem, { type: 'shared_media' }>,
+): HTMLElement {
+  const div = document.createElement('div');
+  div.className = 'rs-shared-media';
+  const target = resolveWorkspaceMediaFile(item.path, item.cwd);
+  if (target) {
+    div.innerHTML = renderWorkspaceMediaCardHtml(item.label || item.filename, target, false);
+    hydrateWorkspaceMedia(div);
+  }
   return div;
 }
 

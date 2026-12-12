@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         if (IntentSecurityHelper.shouldConsumeLaunchIntent(savedInstanceState, intent)) {
             IntentSecurityHelper.dispatchIncomingIntent(this, intent, vm)
         }
+        DebugDemoVoiceHook.attach(this, vm)
         enableEdgeToEdge()
         setContent {
             val state by vm.state.collectAsState()
@@ -257,8 +258,8 @@ fun RedstartApp(
         Box(modifier = Modifier.fillMaxSize()) {
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !state.isDrivingMode,
-                modifier = Modifier.fillMaxSize().suppressBehindDrivingMode(state.isDrivingMode),
+                gesturesEnabled = !state.isHandsFreeMode,
+                modifier = Modifier.fillMaxSize().suppressBehindHandsFreeMode(state.isHandsFreeMode),
                 drawerContent = {
                     MainDrawerContent(
                         state = state,
@@ -270,7 +271,7 @@ fun RedstartApp(
                     )
                 },
             ) {
-                if (!state.isDrivingMode) {
+                if (!state.isHandsFreeMode) {
                     RedstartAlertDialogs(
                         state = state,
                         vm = vm,
@@ -361,7 +362,7 @@ fun RedstartApp(
                                 nudgeController = nudgeController,
                                 haptics = haptics,
                                 onRequestMicPermission = captureActions.requestMicPermission,
-                                onEnterDrivingMode = captureActions.requestEnterDrivingMode,
+                                onEnterHandsFreeMode = captureActions.requestEnterHandsFreeMode,
                                 onComposerFocusChanged = { keyboardDismissState.isComposerFocused = it },
                             )
                         }
@@ -379,12 +380,12 @@ fun RedstartApp(
                 },
                 onTipsDisabledNotice = { vm.showTransientBanner("Feature tips turned off") },
             )
-            DrivingModeHost(
+            HandsFreeModeHost(
                 state = state,
-                onCanvasTap = { vm.onDrivingModeTap(allowCancelTurn = false) },
-                onPrimaryTap = { vm.onDrivingModeTap(allowCancelTurn = true) },
-                onTogglePause = vm::toggleDrivingModePause,
-                onExit = vm::exitDrivingMode,
+                onCanvasTap = { vm.onHandsFreeModeTap(allowCancelTurn = false) },
+                onPrimaryTap = { vm.onHandsFreeModeTap(allowCancelTurn = true) },
+                onTogglePause = vm::toggleHandsFreeModePause,
+                onExit = vm::exitHandsFreeMode,
             )
         }
     }
@@ -434,9 +435,9 @@ private fun RedstartAppEffects(
             }
         }
     }
-    LaunchedEffect(state.isDrivingMode) {
-        if (state.isDrivingMode) {
-            modals.dismissAllForDrivingMode()
+    LaunchedEffect(state.isHandsFreeMode) {
+        if (state.isHandsFreeMode) {
+            modals.dismissAllForHandsFreeMode()
             vm.fleet.dismiss()
             if (drawerState.isOpen) drawerState.close()
         }

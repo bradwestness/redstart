@@ -66,8 +66,8 @@ class PushNotificationsAndDeepLinkTest {
     }
 
     @Test
-    fun shouldStartTurnService_skipsFgsWhenPushActiveExceptDrivingModeOrOptIn() {
-        val baseState = RedstartUiState(activeHostId = "host-local-1", isDrivingMode = false)
+    fun shouldStartTurnService_skipsFgsWhenPushActiveExceptHandsFreeModeOrOptIn() {
+        val baseState = RedstartUiState(activeHostId = "host-local-1", isHandsFreeMode = false)
 
         // Default: no push configured -> start FGS as fallback.
         assertTrue(UnifiedPushManager.shouldStartTurnService(app, baseState))
@@ -76,8 +76,8 @@ class PushNotificationsAndDeepLinkTest {
         UnifiedPushManager.setHasEnabledPushForHost(app, "host-local-1", true)
         assertFalse(UnifiedPushManager.shouldStartTurnService(app, baseState))
 
-        // Driving Mode ALWAYS keeps FGS active even when push is configured.
-        assertTrue(UnifiedPushManager.shouldStartTurnService(app, baseState.copy(isDrivingMode = true)))
+        // Hands-Free Mode ALWAYS keeps FGS active even when push is configured.
+        assertTrue(UnifiedPushManager.shouldStartTurnService(app, baseState.copy(isHandsFreeMode = true)))
 
         // Notification action exemption ALWAYS keeps FGS active.
         assertTrue(UnifiedPushManager.shouldStartTurnService(app, baseState, allowFromNotificationAction = true))
@@ -208,7 +208,7 @@ class PushNotificationsAndDeepLinkTest {
             val token = UnifiedPushManager.registerWithDistributor(app, "local-h1", "io.heckel.ntfy")
             UnifiedPushManager.recordEndpointForToken(app, token, "https://up.example/ep1")
             UnifiedPushManager.setHasEnabledPushForHost(app, "local-h1", true)
-            val baseState = RedstartUiState(activeHostId = "local-h1", isDrivingMode = false)
+            val baseState = RedstartUiState(activeHostId = "local-h1", isHandsFreeMode = false)
             assertFalse(UnifiedPushManager.shouldStartTurnService(app, baseState))
 
             UnifiedPushManager.unregisterForHost(app, "local-h1")
@@ -337,7 +337,7 @@ class PushNotificationsAndDeepLinkTest {
             assertTrue(
                 UnifiedPushManager.shouldStartTurnService(
                     app,
-                    RedstartUiState(activeHostId = "local-h1", isDrivingMode = false),
+                    RedstartUiState(activeHostId = "local-h1", isHandsFreeMode = false),
                 ),
             )
         } finally {

@@ -42,7 +42,7 @@ private const val COLOR_TRANSITION_MS = 450
 private const val TWO_PI = (2.0 * PI).toFloat()
 private const val STILL_AMPLITUDE_EPSILON = 0.0015f
 
-internal object DrivingOscilloscopeMath {
+internal object HandsFreeOscilloscopeMath {
     fun normalizeRmsDb(rmsDb: Float): Float {
         if (!rmsDb.isFinite() || rmsDb <= 0f) return 0f
         val linear = (rmsDb / MAX_RMS_DB).coerceIn(0f, 1f)
@@ -63,29 +63,29 @@ internal object DrivingOscilloscopeMath {
     /**
      * Returns the wave deflection amplitude in `0..1`.
      * Stillness-first: stays dead-flat (`0f`) whenever nothing is actively speaking or being heard,
-     * so quiet periods emit zero peripheral motion distraction while driving.
+     * so quiet periods emit zero peripheral motion distraction while hands-free.
      */
-    fun targetEnvelope(phase: DrivingPhase, normalizedRms: Float, timeSec: Float): Float {
+    fun targetEnvelope(phase: HandsFreePhase, normalizedRms: Float, timeSec: Float): Float {
         val t = if (timeSec.isFinite()) timeSec else 0f
         val rms = if (normalizedRms.isFinite()) normalizedRms.coerceIn(0f, 1f) else 0f
         val raw = when (phase) {
-            DrivingPhase.LISTENING -> {
+            HandsFreePhase.LISTENING -> {
                 if (rms <= SILENCE_RMS_GATE) {
                     0f
                 } else {
                     ((rms - SILENCE_RMS_GATE) / (1f - SILENCE_RMS_GATE)).coerceIn(0f, 1f) * 0.85f
                 }
             }
-            DrivingPhase.SPEAKING -> {
+            HandsFreePhase.SPEAKING -> {
                 val cadence = abs(sin(t * 2.4f)) * 0.18f + abs(sin(t * 5.1f + 0.6f)) * 0.09f
                 val swell = 0.04f * sin(t * 1.1f)
                 0.16f + cadence + swell
             }
-            DrivingPhase.THINKING,
-            DrivingPhase.NEEDS_INPUT,
-            DrivingPhase.READY,
-            DrivingPhase.PAUSED,
-            DrivingPhase.DISCONNECTED,
+            HandsFreePhase.THINKING,
+            HandsFreePhase.NEEDS_INPUT,
+            HandsFreePhase.READY,
+            HandsFreePhase.PAUSED,
+            HandsFreePhase.DISCONNECTED,
             -> 0f
         }
         return if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
@@ -93,7 +93,7 @@ internal object DrivingOscilloscopeMath {
 
     fun sampleWaveY(
         xNorm: Float,
-        phase: DrivingPhase,
+        phase: HandsFreePhase,
         amplitude: Float,
         timeSec: Float,
         harmonicIndex: Int = 0,
@@ -105,8 +105,8 @@ internal object DrivingOscilloscopeMath {
         val window = sin(PI.toFloat() * x).coerceAtLeast(0f).pow(1.75f)
         val shift = harmonicIndex * 1.35f
         val speedScale = when (phase) {
-            DrivingPhase.LISTENING -> 0.72f
-            DrivingPhase.SPEAKING -> 0.78f
+            HandsFreePhase.LISTENING -> 0.72f
+            HandsFreePhase.SPEAKING -> 0.78f
             else -> 0.35f
         }
         val t = timeSec * speedScale
@@ -119,62 +119,62 @@ internal object DrivingOscilloscopeMath {
     }
 }
 
-internal data class DrivingPhasePalette(
+internal data class HandsFreePhasePalette(
     val primary: Color,
     val secondary: Color,
     val ambient: Color,
 )
 
-internal data class DrivingSurfaceColors(
+internal data class HandsFreeSurfaceColors(
     val background: Color,
     val surface: Color,
 )
 
-internal fun drivingSurfaceColorsFor(agentId: String?): DrivingSurfaceColors {
+internal fun handsFreeSurfaceColorsFor(agentId: String?): HandsFreeSurfaceColors {
     val brand = agentBrandColorsFor(agentId)
-    return DrivingSurfaceColors(
+    return HandsFreeSurfaceColors(
         background = lerp(Color(0xFF040508), brand.container, 0.08f),
         surface = lerp(Color(0xFF0C0F16), brand.container, 0.14f),
     )
 }
 
-internal fun paletteForDrivingPhase(
-    phase: DrivingPhase,
+internal fun paletteForHandsFreePhase(
+    phase: HandsFreePhase,
     agentId: String? = null,
-): DrivingPhasePalette {
+): HandsFreePhasePalette {
     val brand = agentBrandColorsFor(agentId)
     return when (phase) {
-        DrivingPhase.LISTENING -> DrivingPhasePalette(
+        HandsFreePhase.LISTENING -> HandsFreePhasePalette(
             primary = brand.primary,
             secondary = brand.secondary,
             ambient = brand.container,
         )
-        DrivingPhase.SPEAKING -> DrivingPhasePalette(
+        HandsFreePhase.SPEAKING -> HandsFreePhasePalette(
             primary = brand.secondary,
             secondary = brand.primary,
             ambient = lerp(brand.container, brand.primary, 0.16f),
         )
-        DrivingPhase.THINKING -> DrivingPhasePalette(
+        HandsFreePhase.THINKING -> HandsFreePhasePalette(
             primary = lerp(brand.primary, Color(0xFFFFD166), 0.28f),
             secondary = brand.secondary,
             ambient = lerp(brand.container, Color(0xFF2B1C09), 0.24f),
         )
-        DrivingPhase.NEEDS_INPUT -> DrivingPhasePalette(
+        HandsFreePhase.NEEDS_INPUT -> HandsFreePhasePalette(
             primary = Color(0xFFFFA952),
             secondary = brand.primary,
             ambient = Color(0xFF2E180A),
         )
-        DrivingPhase.READY -> DrivingPhasePalette(
+        HandsFreePhase.READY -> HandsFreePhasePalette(
             primary = lerp(brand.primary, Color(0xFF64748B), 0.56f),
             secondary = lerp(brand.secondary, Color(0xFF475569), 0.62f),
             ambient = lerp(brand.container, Color(0xFF090C14), 0.65f),
         )
-        DrivingPhase.PAUSED -> DrivingPhasePalette(
+        HandsFreePhase.PAUSED -> HandsFreePhasePalette(
             primary = lerp(brand.primary, Color(0xFF7A8CA3), 0.70f),
             secondary = Color(0xFF53657D),
             ambient = lerp(brand.container, Color(0xFF080B12), 0.78f),
         )
-        DrivingPhase.DISCONNECTED -> DrivingPhasePalette(
+        HandsFreePhase.DISCONNECTED -> HandsFreePhasePalette(
             primary = Color(0xFFE05263),
             secondary = Color(0xFF9C3444),
             ambient = Color(0xFF260E14),
@@ -182,22 +182,22 @@ internal fun paletteForDrivingPhase(
     }
 }
 
-private fun phaseNeedsContinuousAnimation(phase: DrivingPhase, normalizedRms: Float): Boolean =
+private fun phaseNeedsContinuousAnimation(phase: HandsFreePhase, normalizedRms: Float): Boolean =
     when (phase) {
-        DrivingPhase.SPEAKING,
-        DrivingPhase.THINKING,
-        DrivingPhase.NEEDS_INPUT,
+        HandsFreePhase.SPEAKING,
+        HandsFreePhase.THINKING,
+        HandsFreePhase.NEEDS_INPUT,
         -> true
-        DrivingPhase.LISTENING -> normalizedRms > SILENCE_RMS_GATE
-        DrivingPhase.READY,
-        DrivingPhase.PAUSED,
-        DrivingPhase.DISCONNECTED,
+        HandsFreePhase.LISTENING -> normalizedRms > SILENCE_RMS_GATE
+        HandsFreePhase.READY,
+        HandsFreePhase.PAUSED,
+        HandsFreePhase.DISCONNECTED,
         -> false
     }
 
 @Composable
-internal fun DrivingModeOscilloscope(
-    phase: DrivingPhase,
+internal fun HandsFreeModeOscilloscope(
+    phase: HandsFreePhase,
     voiceRmsDb: Float,
     modifier: Modifier = Modifier,
     agentId: String? = null,
@@ -210,24 +210,24 @@ internal fun DrivingModeOscilloscope(
     var displayAmplitude by remember { mutableFloatStateOf(0f) }
     val hasResidualAmplitude by remember { derivedStateOf { displayAmplitude > 0f } }
 
-    val targetPalette = paletteForDrivingPhase(phase, agentId)
+    val targetPalette = paletteForHandsFreePhase(phase, agentId)
     val primaryColor by animateColorAsState(
         targetValue = targetPalette.primary,
         animationSpec = tween(durationMillis = COLOR_TRANSITION_MS),
-        label = "driving_scope_primary",
+        label = "hands_free_scope_primary",
     )
     val secondaryColor by animateColorAsState(
         targetValue = targetPalette.secondary,
         animationSpec = tween(durationMillis = COLOR_TRANSITION_MS),
-        label = "driving_scope_secondary",
+        label = "hands_free_scope_secondary",
     )
     val ambientColor by animateColorAsState(
         targetValue = targetPalette.ambient,
         animationSpec = tween(durationMillis = COLOR_TRANSITION_MS),
-        label = "driving_scope_ambient",
+        label = "hands_free_scope_ambient",
     )
 
-    val normRmsNow = DrivingOscilloscopeMath.normalizeRmsDb(voiceRmsDb)
+    val normRmsNow = HandsFreeOscilloscopeMath.normalizeRmsDb(voiceRmsDb)
     val shouldAnimate = phaseNeedsContinuousAnimation(phase, normRmsNow) || hasResidualAmplitude
 
     LaunchedEffect(shouldAnimate) {
@@ -242,9 +242,9 @@ internal fun DrivingModeOscilloscope(
                 }
                 lastNanos = frameNanos
                 timeSec = (timeSec + dt) % 3600f
-                val normRms = DrivingOscilloscopeMath.normalizeRmsDb(latestRms)
-                val targetAmp = DrivingOscilloscopeMath.targetEnvelope(latestPhase, normRms, timeSec)
-                displayAmplitude = DrivingOscilloscopeMath.smoothAmplitude(displayAmplitude, targetAmp, dt)
+                val normRms = HandsFreeOscilloscopeMath.normalizeRmsDb(latestRms)
+                val targetAmp = HandsFreeOscilloscopeMath.targetEnvelope(latestPhase, normRms, timeSec)
+                displayAmplitude = HandsFreeOscilloscopeMath.smoothAmplitude(displayAmplitude, targetAmp, dt)
                 latestOnFrameSample?.invoke(displayAmplitude, timeSec)
             }
         }
@@ -340,41 +340,41 @@ private fun DrawScope.drawCalmHorizonLine(
     )
 }
 
-internal fun stillHorizonMinimumCoreAlpha(phase: DrivingPhase): Float = when (phase) {
-    DrivingPhase.DISCONNECTED -> 0.74f
-    DrivingPhase.PAUSED -> 0.72f
-    DrivingPhase.READY -> 0.80f
-    DrivingPhase.LISTENING -> 0.78f
-    DrivingPhase.THINKING -> 0.90f
-    DrivingPhase.NEEDS_INPUT -> 0.52f
-    DrivingPhase.SPEAKING -> 0.70f
+internal fun stillHorizonMinimumCoreAlpha(phase: HandsFreePhase): Float = when (phase) {
+    HandsFreePhase.DISCONNECTED -> 0.74f
+    HandsFreePhase.PAUSED -> 0.72f
+    HandsFreePhase.READY -> 0.80f
+    HandsFreePhase.LISTENING -> 0.78f
+    HandsFreePhase.THINKING -> 0.90f
+    HandsFreePhase.NEEDS_INPUT -> 0.52f
+    HandsFreePhase.SPEAKING -> 0.70f
 }
 
 private fun DrawScope.drawStillHorizonState(
     w: Float,
     centerY: Float,
-    phase: DrivingPhase,
+    phase: HandsFreePhase,
     primaryColor: Color,
     timeSec: Float,
 ) {
     val coreAlpha = stillHorizonMinimumCoreAlpha(phase)
     when (phase) {
-        DrivingPhase.DISCONNECTED -> {
+        HandsFreePhase.DISCONNECTED -> {
             val dash = PathEffect.dashPathEffect(floatArrayOf(10.dp.toPx(), 10.dp.toPx()), 0f)
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha, strokeWidthDp = 1.8f, pathEffect = dash)
         }
-        DrivingPhase.PAUSED -> {
+        HandsFreePhase.PAUSED -> {
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha, strokeWidthDp = 1.6f)
         }
-        DrivingPhase.READY -> {
+        HandsFreePhase.READY -> {
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha, strokeWidthDp = 1.8f)
         }
-        DrivingPhase.LISTENING -> {
+        HandsFreePhase.LISTENING -> {
             // Completely still, crisp quiet horizon ready to rise the instant you speak.
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = 0.14f, strokeWidthDp = 6f)
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha, strokeWidthDp = 2.0f)
         }
-        DrivingPhase.THINKING -> {
+        HandsFreePhase.THINKING -> {
             // Flat quiet line with a single slow, serene luminous shimmer gliding left to right (~3.8s cycle).
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = 0.24f, strokeWidthDp = 1.5f)
             val centerNorm = 0.5f + 0.32f * sin(timeSec * 1.65f)
@@ -399,13 +399,13 @@ private fun DrawScope.drawStillHorizonState(
                 cap = StrokeCap.Round,
             )
         }
-        DrivingPhase.NEEDS_INPUT -> {
+        HandsFreePhase.NEEDS_INPUT -> {
             // Flat calm horizon with a slow, warm center luminance breath (~3.4s cycle).
             val breath = 0.5f + 0.5f * sin(timeSec * 1.85f)
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = 0.16f + 0.14f * breath, strokeWidthDp = 6f)
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha + 0.38f * breath, strokeWidthDp = 2.0f)
         }
-        DrivingPhase.SPEAKING -> {
+        HandsFreePhase.SPEAKING -> {
             drawCalmHorizonLine(w, centerY, primaryColor, alpha = coreAlpha, strokeWidthDp = 2.0f)
         }
     }
@@ -415,7 +415,7 @@ private data class OscilloscopeFrame(
     val width: Float,
     val centerY: Float,
     val maxDeflection: Float,
-    val phase: DrivingPhase,
+    val phase: HandsFreePhase,
     val amplitude: Float,
     val timeSec: Float,
 )
@@ -429,7 +429,7 @@ private fun buildOscilloscopePath(
     for (i in 0..WAVE_SEGMENTS) {
         val xNorm = i.toFloat() / WAVE_SEGMENTS.toFloat()
         val x = xNorm * frame.width
-        val sample = DrivingOscilloscopeMath.sampleWaveY(
+        val sample = HandsFreeOscilloscopeMath.sampleWaveY(
             xNorm = xNorm,
             phase = frame.phase,
             amplitude = frame.amplitude,

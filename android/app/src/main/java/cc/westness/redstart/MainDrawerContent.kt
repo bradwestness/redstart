@@ -1,14 +1,37 @@
 package cc.westness.redstart
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.SessionInfo
@@ -39,7 +62,9 @@ internal fun MainDrawerContent(
     }
 
     val drawerInteractive = drawerState.targetValue == DrawerValue.Open
-    ModalDrawerSheet(modifier = Modifier.suppressBehindDrivingMode(!drawerInteractive)) {
+    val drawerKeyboardDismiss = rememberComposerKeyboardDismissState(hasAnyOverlay = !drawerInteractive)
+    ModalDrawerSheet(modifier = Modifier.suppressBehindHandsFreeMode(!drawerInteractive)) {
+        Column(modifier = Modifier.fillMaxSize().dismissKeyboardOnOutsidePointer(drawerKeyboardDismiss)) {
         UnifiedDrawerHeader(
             onClose = { scope.launch { drawerState.close() } },
             onNewSession = {
@@ -53,6 +78,7 @@ internal fun MainDrawerContent(
         UnifiedSearchAndFilterBar(
             searchQuery = state.sessionSearchQuery,
             drawerOpen = drawerInteractive,
+            keyboardDismissState = drawerKeyboardDismiss,
             onSearchChange = { q ->
                 vm.updateSessionSearch(q)
                 vm.fleet.updateSearchQuery(if (q.trim().length >= 2) q else "")
@@ -133,6 +159,74 @@ internal fun MainDrawerContent(
                 modals.showSessionAudioSheet = true
             },
         )
+        }
+    }
+}
+
+@Composable
+internal fun UnifiedDrawerHeader(
+    onClose: () -> Unit,
+    onNewSession: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Close menu")
+        }
+        Text(
+            text = "Redstart",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        if (BuildConfig.DEBUG) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+            ) {
+                Text(
+                    text = "DEV",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(onClick = onNewSession),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "New session",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "New",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        }
     }
 }
 

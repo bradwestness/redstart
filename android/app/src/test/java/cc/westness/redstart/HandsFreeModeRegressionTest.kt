@@ -54,7 +54,7 @@ import java.time.Duration
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeRegressionTest {
+class HandsFreeModeRegressionTest {
     @get:Rule
     @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
@@ -72,10 +72,10 @@ class DrivingModeRegressionTest {
         )
         var voiceRepliesDuringCancel: Boolean? = null
         var voiceRepliesDuringStopSpeak: Boolean? = null
-        var drivingModeDuringStopSpeak: Boolean? = null
-        val coordinator = DrivingModeCoordinator(
+        var handsFreeModeDuringStopSpeak: Boolean? = null
+        val coordinator = HandsFreeModeCoordinator(
             state = state,
-            callbacks = DrivingModeCallbacks(
+            callbacks = HandsFreeModeCallbacks(
                 onStartListening = { state.update { it.copy(isListening = true) } },
                 onStopListening = {},
                 onCancelListening = {
@@ -84,7 +84,7 @@ class DrivingModeRegressionTest {
                 },
                 onStopSpeaking = {
                     voiceRepliesDuringStopSpeak = state.value.voiceRepliesEnabled
-                    drivingModeDuringStopSpeak = state.value.isDrivingMode
+                    handsFreeModeDuringStopSpeak = state.value.isHandsFreeMode
                     state.update { it.copy(isSpeaking = false) }
                 },
                 onCancelTurn = {},
@@ -93,18 +93,18 @@ class DrivingModeRegressionTest {
 
         assertTrue(coordinator.enter())
         assertTrue(state.value.voiceRepliesEnabled)
-        assertTrue(state.value.isDrivingMode)
+        assertTrue(state.value.isHandsFreeMode)
 
         coordinator.exit()
         assertEquals(false, voiceRepliesDuringCancel)
         assertEquals(false, voiceRepliesDuringStopSpeak)
-        assertEquals(false, drivingModeDuringStopSpeak)
-        assertFalse(state.value.isDrivingMode)
+        assertEquals(false, handsFreeModeDuringStopSpeak)
+        assertFalse(state.value.isHandsFreeMode)
         assertFalse(state.value.voiceRepliesEnabled)
     }
 
     @Test
-    fun enterCancelsPreExistingCaptureBeforeStartingDrivingListening() {
+    fun enterCancelsPreExistingCaptureBeforeStartingHandsFreeListening() {
         val state = MutableStateFlow(
             RedstartUiState(
                 isConnected = true,
@@ -113,9 +113,9 @@ class DrivingModeRegressionTest {
             ),
         )
         val events = mutableListOf<String>()
-        val coordinator = DrivingModeCoordinator(
+        val coordinator = HandsFreeModeCoordinator(
             state = state,
-            callbacks = DrivingModeCallbacks(
+            callbacks = HandsFreeModeCallbacks(
                 onStartListening = {
                     events += "start"
                     state.update { it.copy(isListening = true) }
@@ -140,7 +140,7 @@ class DrivingModeRegressionTest {
             isConnected = true,
             sessionId = "s1",
             handsFreeEnabled = true,
-            isDrivingMode = true,
+            isHandsFreeMode = true,
         )
         assertTrue(canAutoRelistenAfterSpeech(base, isAppInForeground = true))
         assertFalse(canAutoRelistenAfterSpeech(base.copy(isRecordingAudioClip = true), isAppInForeground = true))
@@ -170,7 +170,7 @@ class DrivingModeRegressionTest {
                 sessionId = "sess-1",
                 handsFreeEnabled = true,
                 voiceRepliesEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isListening = true,
                 isPttLatched = true,
                 partialTranscript = "hello",
@@ -239,13 +239,13 @@ class DrivingModeRegressionTest {
             coordinator.cancelPushToTalk()
             state.update { it.copy(bannerMessage = null) }
             coordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = true)
-            coordinator.toggleDrivingModePause()
+            coordinator.toggleHandsFreeModePause()
             scope.advanceTimeBy(400L)
             scope.runCurrent()
             assertFalse(listeningAttempted())
 
             // 5. Disconnecting during the 350ms relisten delay prevents auto-relisten.
-            coordinator.toggleDrivingModePause() // unpause
+            coordinator.toggleHandsFreeModePause() // unpause
             coordinator.cancelPushToTalk()
             state.update { it.copy(bannerMessage = null) }
             coordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = true)
@@ -262,8 +262,8 @@ class DrivingModeRegressionTest {
     }
 
     @Test
-    fun drivingModeOverlayClearsTextFieldFocusSuppressesBackdropSemanticsAndBlocksTouchBleedThrough() {
-        var isDriving by mutableStateOf(false)
+    fun handsFreeModeOverlayClearsTextFieldFocusSuppressesBackdropSemanticsAndBlocksTouchBleedThrough() {
+        var isHandsFree by mutableStateOf(false)
         var textFieldFocused by mutableStateOf(false)
         var underlyingClicks = 0
         var exits = 0
@@ -275,7 +275,7 @@ class DrivingModeRegressionTest {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .suppressBehindDrivingMode(isDriving),
+                            .suppressBehindHandsFreeMode(isHandsFree),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Button(onClick = { underlyingClicks++ }) {
@@ -287,9 +287,9 @@ class DrivingModeRegressionTest {
                             modifier = Modifier.onFocusChanged { textFieldFocused = it.isFocused },
                         )
                     }
-                    if (isDriving) {
-                        DrivingModeOverlay(
-                            phase = DrivingPhase.READY,
+                    if (isHandsFree) {
+                        HandsFreeModeOverlay(
+                            phase = HandsFreePhase.READY,
                             voiceRmsDb = 0f,
                             isPaused = false,
                             onCanvasTap = {},
@@ -303,14 +303,14 @@ class DrivingModeRegressionTest {
         }
         composeRule.mainClock.advanceTimeBy(64L)
 
-        // Focus the underlying TextField before entering Driving Mode.
+        // Focus the underlying TextField before entering Hands-Free Mode.
         composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).performClick()
         composeRule.mainClock.advanceTimeBy(64L)
         assertTrue(textFieldFocused)
 
-        // Enter Driving Mode: focus must clear immediately, underlying text must vanish from semantics,
+        // Enter Hands-Free Mode: focus must clear immediately, underlying text must vanish from semantics,
         // and no unlabeled clickable root node may exist.
-        composeRule.runOnIdle { isDriving = true }
+        composeRule.runOnIdle { isHandsFree = true }
         composeRule.mainClock.advanceTimeBy(64L)
         assertFalse(textFieldFocused)
 
@@ -326,11 +326,11 @@ class DrivingModeRegressionTest {
         assertTrue(clickableNodes.isNotEmpty())
         for (node in clickableNodes) {
             val desc = node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
-            assertTrue("Clickable node inside Driving Mode must have a contentDescription", desc.any { it.isNotBlank() })
+            assertTrue("Clickable node inside Hands-Free Mode must have a contentDescription", desc.any { it.isNotBlank() })
         }
 
         // Tapping top margin over the hidden underlying button must NOT bleed through.
-        composeRule.onNodeWithContentDescription("Driving mode ready").performTouchInput {
+        composeRule.onNodeWithContentDescription("Hands-free mode ready").performTouchInput {
             click(Offset(center.x, 4f))
         }
         composeRule.mainClock.advanceTimeBy(64L)
@@ -344,16 +344,16 @@ class DrivingModeRegressionTest {
         assertEquals(1, exits)
         assertEquals(0, underlyingClicks)
 
-        // Exiting Driving Mode restores underlying text semantics.
-        composeRule.runOnIdle { isDriving = false }
+        // Exiting Hands-Free Mode restores underlying text semantics.
+        composeRule.runOnIdle { isHandsFree = false }
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Underlying Top Action").assertIsDisplayed()
     }
 
     @Test
-    fun composerMicExposesMergedDrivingModeAccessibilityAction() {
-        var drivingEntries = 0
+    fun composerMicExposesMergedHandsFreeModeAccessibilityAction() {
+        var handsFreeEntries = 0
         composeRule.setContent {
             RedstartTheme {
                 ComposerActionRail(
@@ -368,17 +368,17 @@ class DrivingModeRegressionTest {
                     onStopTurn = {},
                     onPttPress = { true },
                     onPttRelease = {},
-                    onEnterDrivingMode = { drivingEntries++ },
+                    onEnterHandsFreeMode = { handsFreeEntries++ },
                 )
             }
         }
 
         val micNode = composeRule.onNodeWithContentDescription("Hold to talk").fetchSemanticsNode()
         val actions = micNode.config.getOrElse(SemanticsActions.CustomActions) { emptyList() }
-        val enterAction = actions.firstOrNull { it.label == "Enter driving mode" }
-        assertNotNull("Hold to talk node must directly expose 'Enter driving mode' custom action", enterAction)
+        val enterAction = actions.firstOrNull { it.label == "Enter hands-free mode" }
+        assertNotNull("Hold to talk node must directly expose 'Enter hands-free mode' custom action", enterAction)
         composeRule.runOnIdle { enterAction!!.action() }
-        assertEquals(1, drivingEntries)
+        assertEquals(1, handsFreeEntries)
     }
 
     @Test
@@ -478,7 +478,7 @@ class DrivingModeRegressionTest {
                 isGenerating = true,
                 handsFreeEnabled = true,
                 voiceRepliesEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -537,7 +537,7 @@ class DrivingModeRegressionTest {
                 isSpeaking = true,
                 handsFreeEnabled = true,
                 voiceRepliesEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -560,7 +560,7 @@ class DrivingModeRegressionTest {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // Driver barges in while agent is streaming + speaking (INTERRUPT_SPEAKING_AND_LISTEN).
-            coordinator.onDrivingModeTap(allowCancelTurn = true)
+            coordinator.onHandsFreeModeTap(allowCancelTurn = true)
             assertFalse(state.value.isSpeaking)
             assertFalse(voice.hasActiveSpeech())
 
@@ -607,7 +607,7 @@ class DrivingModeRegressionTest {
     @Test
     fun modalNavigationDrawerDoesNotStealHoldToTalkDiagonalSwipeUpOrLatchedStopTap() {
         var presses = 0
-        var drivingEntries = 0
+        var handsFreeEntries = 0
         val releases = mutableListOf<Boolean>()
         var isListening by mutableStateOf(false)
         var isPttLatched by mutableStateOf(false)
@@ -648,7 +648,7 @@ class DrivingModeRegressionTest {
                                 isPttLatched = false
                             },
                             onPttLatch = { isPttLatched = true },
-                            onEnterDrivingMode = { drivingEntries++ },
+                            onEnterHandsFreeMode = { handsFreeEntries++ },
                         )
                     }
                 }
@@ -677,7 +677,7 @@ class DrivingModeRegressionTest {
         assertEquals(listOf(true), releases)
         assertTrue("Drawer must remain closed during Hold-to-Talk drift", drawerState.isClosed)
 
-        // 2. Diagonal swipe-up inside the vertical cone must enter Driving Mode instead of opening the drawer.
+        // 2. Diagonal swipe-up inside the vertical cone must enter Hands-Free Mode instead of opening the drawer.
         composeRule.onNodeWithContentDescription("Hold to talk").performTouchInput {
             down(center)
             advanceEventTime(20L)
@@ -689,9 +689,9 @@ class DrivingModeRegressionTest {
             up()
         }
         composeRule.waitForIdle()
-        assertEquals(1, drivingEntries)
+        assertEquals(1, handsFreeEntries)
         assertEquals(1, presses)
-        assertTrue("Drawer must remain closed during diagonal Driving Mode swipe-up", drawerState.isClosed)
+        assertTrue("Drawer must remain closed during diagonal Hands-Free Mode swipe-up", drawerState.isClosed)
 
         // 3. Tapping latched Stop button with slight rightward drift must stop and send, not open drawer.
         composeRule.runOnIdle {

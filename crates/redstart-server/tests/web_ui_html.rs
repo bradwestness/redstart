@@ -809,9 +809,38 @@ fn fleet_dialog_and_search_sync_htmx_requests_on_body_replace() {
 fn rendered_web_ui_emits_session_handoff_dialog_and_trigger() {
     let html = redstart_server::web::render_web_ui("host", "/", "").into_string();
     let doc = Html::parse_document(&html);
+    let handoff_btn = doc
+        .select(&sel(".rs-inspector-actions #rs-handoff-btn"))
+        .next()
+        .expect("inspector actions must render #rs-handoff-btn");
     assert!(
-        doc.select(&sel("#rs-handoff-btn")).next().is_some(),
-        "inspector header must render #rs-handoff-btn"
+        handoff_btn
+            .text()
+            .collect::<String>()
+            .contains("Switch agent"),
+        "handoff button must carry clear Switch agent label"
+    );
+    let teleport_btn = doc
+        .select(&sel(".rs-inspector-actions #rs-teleport-btn"))
+        .next()
+        .expect("inspector actions must render #rs-teleport-btn");
+    assert!(
+        teleport_btn
+            .text()
+            .collect::<String>()
+            .contains("Move to host"),
+        "teleport button must carry clear Move to host label"
+    );
+    let matrix_btn = doc
+        .select(&sel(".rs-inspector-actions #rs-matrix-btn"))
+        .next()
+        .expect("inspector actions must render #rs-matrix-btn");
+    assert!(
+        matrix_btn
+            .text()
+            .collect::<String>()
+            .contains("Cross-OS verify"),
+        "matrix button must carry clear Cross-OS verify label"
     );
     assert!(
         doc.select(&sel("#rs-handoff-dialog #rs-handoff-form"))

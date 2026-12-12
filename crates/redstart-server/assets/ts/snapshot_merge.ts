@@ -1,6 +1,7 @@
 /** Snapshot-to-timeline conversion, KMP streaming overlap merging, and silent snapshot gating. */
 import { isRecord } from '@rs/dom';
 import { hasDroppedUnresolvedInteractive } from '@rs/interactive_state';
+import { hasSharedOrEmbeddedMedia } from '@rs/shared_media';
 import { extractPlanStepsFromObj, isChecklistToolTitle } from '@rs/plan';
 import type {
   AgentTimelineItem,
@@ -342,6 +343,8 @@ export function appendLiveDeltaItems(
       if (!out.some((i) => i.type === 'auth_required' && i.id === d.id)) {
         out.push({ ...d });
       }
+    } else if (d.type === 'shared_media') {
+      if (!hasSharedOrEmbeddedMedia(out, d.cwd, d.path, d.cwd)) out.push({ ...d });
     } else {
       out.push(stripReplayChunkMeta(d));
     }
@@ -362,56 +365,46 @@ export function isTerminalToolStatus(status: string | null | undefined): boolean
 
 function timelineItemSignaturePart(it: TimelineItem): string {
   switch (it.type) {
-    case 'user': {
-      const blen = typeof it.body === 'string' ? it.body.length : 0;
-      const attSig = userAttachmentsSignature(it.attachments);
-      return `user:::${blen}:0:0:0:0:0:${attSig}`;
-    }
-    case 'agent': {
-      const blen = typeof it.body === 'string' ? it.body.length : 0;
-      const tlen = typeof it.thought === 'string' ? it.thought.length : 0;
-      return `agent:::${blen}:${tlen}:0:0:0:0:`;
-    }
-    case 'tool': {
-      const dlen = typeof it.detail === 'string' ? it.detail.length : 0;
-      return `tool:${it.toolCallId || ''}:${it.status || ''}:0:0:${dlen}:0:0:0:`;
-    }
-    case 'subagent': {
-      const slen = typeof it.summary === 'string' ? it.summary.length : 0;
-      return `subagent:${it.subagentId || ''}:${it.status || ''}:0:0:0:${slen}:0:0:`;
-    }
-    case 'permission': {
-      const dlen = typeof it.detail === 'string' ? it.detail.length : 0;
-      return `permission:${it.requestId || ''}::0:0:${dlen}:0:0:${it.resolved ? 1 : 0}:`;
-    }
-    case 'elicitation': {
-      const key = it.requestId || it.elicitationId || '';
-      const mlen = typeof it.message === 'string' ? it.message.length : 0;
-      return `elicitation:${key}::0:0:0:0:${mlen}:${it.resolved ? 1 : 0}:`;
-    }
-    case 'auth_required': {
-      const mlen = typeof it.message === 'string' ? it.message.length : 0;
-      return `auth_required:::0:0:0:0:${mlen}:${it.resolved ? 1 : 0}:`;
-    }
+    case 'user':
+      return `user:::${it.body?.length || 0}:0:0:0:0:0:${userAttachmentsSignature(it.attachments)}`;
+    case 'agent':
+      return `agent:::${it.body?.length || 0}:${it.thought?.length || 0}:0:0:0:0:`;
+    case 'tool':
+      return `tool:${it.toolCallId || ''}:${it.status || ''}:0:0:${it.detail?.length || 0}:0:0:0:`;
+    case 'subagent':
+      return `subagent:${it.subagentId || ''}:${it.status || ''}:0:0:0:${
+        it.summary?.length || 0
+      }:0:0:`;
+    case 'permission':
+      return `permission:${it.requestId || ''}::0:0:${it.detail?.length || 0}:0:0:${
+        it.resolved ? 1 : 0
+      }:`;
+    case 'elicitation':
+      return `elicitation:${it.requestId || it.elicitationId || ''}::0:0:0:0:${
+        it.message?.length || 0
+      }:${it.resolved ? 1 : 0}:`;
+    case 'auth_required':
+      return `auth_required:::0:0:0:0:${it.message?.length || 0}:${it.resolved ? 1 : 0}:`;
     case 'divider':
       return `divider:::0:0:0:0:0:0:${it.label || ''}`;
+    case 'shared_media':
+      return `shared_media:${it.id}::0:0:0:0:0:0:${it.path}`;
   }
 }
-
 export function silentSnapshotSignature(
   items: readonly (TimelineItem | null | undefined)[],
 ): string {
   return items.map((it) => (it ? timelineItemSignaturePart(it) : '')).join('|');
 }
-
 export function isInteractiveItem(it: TimelineItem | null | undefined): boolean {
   return Boolean(
     it && (it.type === 'permission' || it.type === 'elicitation' || it.type === 'auth_required'),
   );
 }
-
 export function isNonCanonicalTimelineItem(it: TimelineItem | null | undefined): boolean {
-  return Boolean(isInteractiveItem(it) || (it && it.type === 'divider'));
+  return Boolean(
+    isInteractiveItem(it) || (it && (it.type === 'divider' || it.type === 'shared_media')),
+  );
 }
 
 export function extractAnchoredEphemerals(
@@ -424,7 +417,10 @@ export function extractAnchoredEphemerals(
     if (!it) continue;
     if (it.type === 'divider') {
       dividers.push({ item: { ...it }, beforeCount: canonicalCount });
-    } else if (it.type === 'subagent' || (it.type === 'auth_required' && !it.resolved)) {
+    } else if (
+      it.type === 'subagent' || it.type === 'shared_media' ||
+      (it.type === 'auth_required' && !it.resolved)
+    ) {
       others.push({ ...it });
       if (!isNonCanonicalTimelineItem(it)) canonicalCount += 1;
     } else if (!isNonCanonicalTimelineItem(it)) {
@@ -453,13 +449,9 @@ export function reinsertAnchoredDividers(
     }
     const prev = insertAt > 0 ? out[insertAt - 1] : null;
     const next = insertAt < out.length ? out[insertAt] : null;
-    if (
-      (prev && prev.type === 'divider' && prev.label === entry.item.label) ||
-      (next && next.type === 'divider' && next.label === entry.item.label)
-    ) {
-      continue;
-    }
-    out.splice(insertAt, 0, { ...entry.item });
+    const dupPrev = prev?.type === 'divider' && prev.label === entry.item.label;
+    const dupNext = next?.type === 'divider' && next.label === entry.item.label;
+    if (!dupPrev && !dupNext) out.splice(insertAt, 0, { ...entry.item });
   }
   return out;
 }
@@ -469,21 +461,20 @@ export function shouldApplySilentSnapshotItems(
   next: readonly TimelineItem[] | null | undefined,
 ): boolean {
   const curList = Array.isArray(current)
-    ? current.filter((it) => !isNonCanonicalTimelineItem(it))
+    ? current.filter((i) => !isNonCanonicalTimelineItem(i))
     : [];
-  const nxtList = Array.isArray(next) ? next.filter((it) => !isNonCanonicalTimelineItem(it)) : [];
+  const nxtList = Array.isArray(next) ? next.filter((i) => !isNonCanonicalTimelineItem(i)) : [];
   if (!nxtList.length) return false;
-  if (!curList.length) return true;
-  if (nxtList.length > curList.length) return true;
+  if (!curList.length || nxtList.length > curList.length) return true;
   if (nxtList.length < curList.length) return false;
   for (let i = 0; i < curList.length; i += 1) {
-    const cur = curList[i];
-    const nxt = nxtList[i];
+    const cur = curList[i], nxt = nxtList[i];
     if (!cur || !nxt) continue;
     if (cur.type === 'user' && nxt.type === 'user') {
-      const curBodyLen = stripAttachmentTrailers(cur.body || '').length;
-      const nxtBodyLen = stripAttachmentTrailers(nxt.body || '').length;
-      if (nxtBodyLen < curBodyLen) return false;
+      if (
+        stripAttachmentTrailers(nxt.body || '').length <
+          stripAttachmentTrailers(cur.body || '').length
+      ) return false;
       if ((nxt.attachments?.length || 0) < (cur.attachments?.length || 0)) return false;
     } else if (cur.type === 'agent' && nxt.type === 'agent') {
       if ((nxt.body || '').length < (cur.body || '').length) return false;
@@ -493,6 +484,11 @@ export function shouldApplySilentSnapshotItems(
       if (isTerminalToolStatus(cur.status) && !isTerminalToolStatus(nxt.status)) return false;
     }
   }
-  if (silentSnapshotSignature(nxtList) !== silentSnapshotSignature(curList)) return true;
-  return hasDroppedUnresolvedInteractive(current, next);
+  const curMedia = Array.isArray(current)
+    ? current.filter((i) => i.type === 'shared_media').length
+    : 0;
+  const nxtMedia = Array.isArray(next) ? next.filter((i) => i.type === 'shared_media').length : 0;
+  return silentSnapshotSignature(nxtList) !== silentSnapshotSignature(curList) ||
+    curMedia !== nxtMedia ||
+    hasDroppedUnresolvedInteractive(current, next);
 }

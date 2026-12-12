@@ -38,16 +38,16 @@ import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeV2Round3RegressionTest {
-    private class FakeEarconSink : DrivingEarconSink {
-        val played: MutableList<DrivingEarcon> = Collections.synchronizedList(mutableListOf())
-        override fun play(earcon: DrivingEarcon) {
+class HandsFreeModeV2Round3RegressionTest {
+    private class FakeEarconSink : HandsFreeEarconSink {
+        val played: MutableList<HandsFreeEarcon> = Collections.synchronizedList(mutableListOf())
+        override fun play(earcon: HandsFreeEarcon) {
             played += earcon
         }
         override fun release() = Unit
     }
 
-    private open class FakeBargeInController : DrivingBargeInController {
+    private open class FakeBargeInController : HandsFreeBargeInController {
         @Volatile override var isMonitoring: Boolean = false
         override fun start(onBargeInDetected: () -> Unit) {
             isMonitoring = true
@@ -73,15 +73,15 @@ class DrivingModeV2Round3RegressionTest {
         val allowAlwaysDontAsk = PermissionOption("allow_always", "Yes, and don't ask again", "allow_always")
         assertNull(
             "findDenyOption must NEVER select allow_always with 'don't ask again'",
-            DrivingVoiceSafety.findDenyOption(listOf(allowOnce, allowAlwaysDontAsk)),
+            HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, allowAlwaysDontAsk)),
         )
-        val planA = DrivingVoiceElicitation.classify(
+        val planA = HandsFreeVoiceElicitation.classify(
             TimelineItem.Permission("p-a", 11uL, "Run rm -rf /workspace", listOf(allowOnce, allowAlwaysDontAsk)),
-        ) as DrivingInteractivePlan.PermissionApproval
+        ) as HandsFreeInteractivePlan.PermissionApproval
         assertNull(planA.denyOption)
-        val denyAns = DrivingVoiceElicitation.parseVoiceAnswer(planA, "deny") as DrivingVoiceAnswer.ResolvePermission
+        val denyAns = HandsFreeVoiceElicitation.parseVoiceAnswer(planA, "deny") as HandsFreeVoiceAnswer.ResolvePermission
         assertNull("Spoken 'deny' must cancel (option=null), never send allow_always", denyAns.option)
-        val noAns = DrivingVoiceElicitation.parseVoiceAnswer(planA, "no") as DrivingVoiceAnswer.ResolvePermission
+        val noAns = HandsFreeVoiceElicitation.parseVoiceAnswer(planA, "no") as HandsFreeVoiceAnswer.ResolvePermission
         assertNull("Spoken 'no' must cancel (option=null), never send allow_always", noAns.option)
 
         // Case B: persistent allow ("Yes, don't ask again") ordered BEFORE kind="cancel" (or kind=null Cancel).
@@ -89,25 +89,25 @@ class DrivingModeV2Round3RegressionTest {
         val cancelKind = PermissionOption("cancel", "Cancel", "cancel")
         assertEquals(
             cancelKind,
-            DrivingVoiceSafety.findDenyOption(listOf(allowOnce, dontAskAllow, cancelKind)),
+            HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, dontAskAllow, cancelKind)),
         )
         val cancelNullKind = PermissionOption("cancel_opt", "Cancel", null)
         assertEquals(
             cancelNullKind,
-            DrivingVoiceSafety.findDenyOption(listOf(allowOnce, dontAskAllow, cancelNullKind)),
+            HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, dontAskAllow, cancelNullKind)),
         )
 
         // Case C: "Allow (no sandbox)" and bare "Don't ask again" must NEVER be treated as denyOption.
         val allowNoSandbox = PermissionOption("allow_once", "Allow (no sandbox)", "allow_once")
         val allowNoSandboxNullKind = PermissionOption("opt_2", "Allow (no sandbox)", null)
         val bareDontAsk = PermissionOption("dont_ask", "Don't ask again", null)
-        assertNull(DrivingVoiceSafety.findDenyOption(listOf(allowNoSandbox)))
-        assertNull(DrivingVoiceSafety.findDenyOption(listOf(allowNoSandboxNullKind)))
-        assertNull(DrivingVoiceSafety.findDenyOption(listOf(bareDontAsk)))
+        assertNull(HandsFreeVoiceSafety.findDenyOption(listOf(allowNoSandbox)))
+        assertNull(HandsFreeVoiceSafety.findDenyOption(listOf(allowNoSandboxNullKind)))
+        assertNull(HandsFreeVoiceSafety.findDenyOption(listOf(bareDontAsk)))
 
         // Case D: explicit reject_always kind with "don't ask again" wording is still recognized as deny.
         val rejectAlways = PermissionOption("reject_always", "No, don't ask again", "reject_always")
-        assertEquals(rejectAlways, DrivingVoiceSafety.findDenyOption(listOf(allowOnce, rejectAlways)))
+        assertEquals(rejectAlways, HandsFreeVoiceSafety.findDenyOption(listOf(allowOnce, rejectAlways)))
 
         // Case E: PermissionQuestion with dontAskAllow and no explicit cancel option cancels with option=null.
         val qItem = TimelineItem.Permission(
@@ -119,14 +119,14 @@ class DrivingModeV2Round3RegressionTest {
                 UserQuestionInfo("Target?", null, listOf(UserQuestionOptionInfo("Dev", null)), multiSelect = false),
             ),
         )
-        val qPlan = DrivingVoiceElicitation.classify(qItem) as DrivingInteractivePlan.SingleChoiceQuestion
-        val cancelChoice = DrivingVoiceElicitation.parseVoiceAnswer(qPlan, "cancel") as DrivingVoiceAnswer.ResolvePermission
+        val qPlan = HandsFreeVoiceElicitation.classify(qItem) as HandsFreeInteractivePlan.SingleChoiceQuestion
+        val cancelChoice = HandsFreeVoiceElicitation.parseVoiceAnswer(qPlan, "cancel") as HandsFreeVoiceAnswer.ResolvePermission
         assertNull("PermissionQuestion cancel must send option=null, never dont_ask", cancelChoice.option)
     }
 
     @Test
     fun booleanElicitationCancelsOnMultiWordCancelAndRejectsHesitantNegatives() {
-        val boolPlan = DrivingVoiceElicitation.classify(
+        val boolPlan = HandsFreeVoiceElicitation.classify(
             TimelineItem.Elicitation(
                 id = "el-bool",
                 requestIdJson = "701",
@@ -136,7 +136,7 @@ class DrivingModeV2Round3RegressionTest {
                     ElicitationFieldInfo("dry_run", "Dry run", null, "boolean", true, emptyList(), null),
                 ),
             ),
-        ) as DrivingInteractivePlan.SingleChoiceQuestion
+        ) as HandsFreeInteractivePlan.SingleChoiceQuestion
 
         val cancelPhrases = listOf(
             "cancel that",
@@ -150,7 +150,7 @@ class DrivingModeV2Round3RegressionTest {
             "never mind that",
         )
         for (phrase in cancelPhrases) {
-            val ans = DrivingVoiceElicitation.parseVoiceAnswer(boolPlan, phrase) as DrivingVoiceAnswer.ResolveElicitation
+            val ans = HandsFreeVoiceElicitation.parseVoiceAnswer(boolPlan, phrase) as HandsFreeVoiceAnswer.ResolveElicitation
             assertEquals("Expected cancel action for '$phrase'", "cancel", ans.action)
             assertNull("Cancel must not submit contentJson for '$phrase'", ans.contentJson)
         }
@@ -159,25 +159,25 @@ class DrivingModeV2Round3RegressionTest {
         for (phrase in hesitantPhrases) {
             assertEquals(
                 "Hesitant phrase '$phrase' must return Unrecognized, never accept=false",
-                DrivingVoiceAnswer.Unrecognized,
-                DrivingVoiceElicitation.parseVoiceAnswer(boolPlan, phrase),
+                HandsFreeVoiceAnswer.Unrecognized,
+                HandsFreeVoiceElicitation.parseVoiceAnswer(boolPlan, phrase),
             )
         }
 
         for (falsePhrase in listOf("no", "false", "nope", "nah", "negative", "no thanks", "do not")) {
-            val ans = DrivingVoiceElicitation.parseVoiceAnswer(boolPlan, falsePhrase) as DrivingVoiceAnswer.ResolveElicitation
+            val ans = HandsFreeVoiceElicitation.parseVoiceAnswer(boolPlan, falsePhrase) as HandsFreeVoiceAnswer.ResolveElicitation
             assertEquals("accept", ans.action)
             assertEquals("{\"dry_run\":false}", ans.contentJson)
         }
 
         for (truePhrase in listOf("yes", "true", "yes please")) {
-            val ans = DrivingVoiceElicitation.parseVoiceAnswer(boolPlan, truePhrase) as DrivingVoiceAnswer.ResolveElicitation
+            val ans = HandsFreeVoiceElicitation.parseVoiceAnswer(boolPlan, truePhrase) as HandsFreeVoiceAnswer.ResolveElicitation
             assertEquals("accept", ans.action)
             assertEquals("{\"dry_run\":true}", ans.contentJson)
         }
 
         // Enum option whose label starts with "Skip" must still select the option when spoken verbatim.
-        val enumPlan = DrivingVoiceElicitation.classify(
+        val enumPlan = HandsFreeVoiceElicitation.classify(
             TimelineItem.Elicitation(
                 id = "el-enum",
                 requestIdJson = "702",
@@ -198,16 +198,16 @@ class DrivingModeV2Round3RegressionTest {
                     ),
                 ),
             ),
-        ) as DrivingInteractivePlan.SingleChoiceQuestion
-        val picked = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "skip tests") as DrivingVoiceAnswer.ResolveElicitation
+        ) as HandsFreeInteractivePlan.SingleChoiceQuestion
+        val picked = HandsFreeVoiceElicitation.parseVoiceAnswer(enumPlan, "skip tests") as HandsFreeVoiceAnswer.ResolveElicitation
         assertEquals("accept", picked.action)
         assertEquals("{\"mode\":\"skip_tests\"}", picked.contentJson)
-        val cancelled = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "skip it") as DrivingVoiceAnswer.ResolveElicitation
+        val cancelled = HandsFreeVoiceElicitation.parseVoiceAnswer(enumPlan, "skip it") as HandsFreeVoiceAnswer.ResolveElicitation
         assertEquals("cancel", cancelled.action)
     }
 
     @Test
-    fun drivingModeMicEntryPointsAndScreenOnlyRespectAppPausedForegroundGuard() {
+    fun handsFreeModeMicEntryPointsAndScreenOnlyRespectAppPausedForegroundGuard() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         registerFakeRecognitionService(app)
@@ -221,7 +221,7 @@ class DrivingModeV2Round3RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -248,7 +248,7 @@ class DrivingModeV2Round3RegressionTest {
 
             // Quick-voice / direct startPushToTalk and canvas tap must NOT open mic or play earcons while paused.
             coordinator.startPushToTalk(allowRawAudio = false)
-            coordinator.onDrivingModeTap(allowCancelTurn = true)
+            coordinator.onHandsFreeModeTap(allowCancelTurn = true)
             ShadowLooper.idleMainLooper()
             assertFalse("startPushToTalk must not open mic while app is paused", state.value.isListening)
             assertTrue("No earcons may play while app is paused", earcons.played.isEmpty())
@@ -263,7 +263,7 @@ class DrivingModeV2Round3RegressionTest {
             )
             state.update { it.copy(items = listOf(secretItem)) }
             coordinator.startPushToTalk(allowRawAudio = false)
-            coordinator.onDrivingModeTap(allowCancelTurn = true)
+            coordinator.onHandsFreeModeTap(allowCancelTurn = true)
             assertFalse(state.value.isListening)
             assertTrue("ScreenOnly earcon must be suppressed while paused", earcons.played.isEmpty())
             assertFalse("ScreenOnly TTS must be suppressed while paused", voice.hasActiveSpeech())
@@ -271,11 +271,11 @@ class DrivingModeV2Round3RegressionTest {
             // Direct engine.blockIfScreenOnly still blocks (returns true) while suppressing audio when backgrounded.
             val engineSpoken = mutableListOf<String>()
             val engineEarcons = FakeEarconSink()
-            val engine = DrivingModeV2Engine(
+            val engine = HandsFreeModeV2Engine(
                 state = state,
                 earcons = engineEarcons,
                 bargeIn = FakeBargeInController(),
-                callbacks = DrivingModeV2Callbacks(
+                callbacks = HandsFreeModeV2Callbacks(
                     isAppInForeground = { false },
                     hasRecordAudioPermission = { true },
                     hasActiveSpeech = { false },
@@ -311,7 +311,7 @@ class DrivingModeV2Round3RegressionTest {
                 isConnected = true,
                 sessionId = "sess-conc",
                 isGenerating = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm1),
             ),
         )
@@ -331,11 +331,11 @@ class DrivingModeV2Round3RegressionTest {
         val stopSpeechCount = AtomicInteger(0)
         val earcons = FakeEarconSink()
         val foreground = AtomicBoolean(true)
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = earcons,
             bargeIn = bargeIn,
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { foreground.get() },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { spoken.isNotEmpty() },
@@ -363,8 +363,8 @@ class DrivingModeV2Round3RegressionTest {
 
         // Release Thread 1 once Thread 2 has installed perm2 (poll until tracker's activePlanGen advances).
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-        val trackerField = DrivingModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
-        val tracker = trackerField.get(engine) as DrivingInteractiveStateTracker
+        val trackerField = HandsFreeModeV2Engine::class.java.getDeclaredField("tracker").apply { isAccessible = true }
+        val tracker = trackerField.get(engine) as HandsFreeInteractiveStateTracker
         while (!tracker.hasAnnouncedActivePlanForLatest(state.value.items, state.value.sessionId) &&
             System.nanoTime() < deadline
         ) {
@@ -384,17 +384,17 @@ class DrivingModeV2Round3RegressionTest {
                 isConnected = true,
                 sessionId = "sess-conc-2",
                 isGenerating = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm1),
             ),
         )
         val stopSpeechCount2 = AtomicInteger(0)
-        lateinit var engine2: DrivingModeV2Engine
-        engine2 = DrivingModeV2Engine(
+        lateinit var engine2: HandsFreeModeV2Engine
+        engine2 = HandsFreeModeV2Engine(
             state = state2,
             earcons = FakeEarconSink(),
             bargeIn = FakeBargeInController(),
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { true },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { true },
@@ -404,7 +404,7 @@ class DrivingModeV2Round3RegressionTest {
                 onStopElicitationSpeech = { stopSpeechCount2.incrementAndGet() },
                 onSpeakElicitation = {
                     // Simulate concurrent pause while TTS call is in flight.
-                    state2.update { it.copy(drivingModePaused = true) }
+                    state2.update { it.copy(handsFreeModePaused = true) }
                     engine2.onPauseChanged(paused = true)
                 },
                 onCancelTurn = {},
@@ -433,7 +433,7 @@ class DrivingModeV2Round3RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -520,7 +520,7 @@ class DrivingModeV2Round3RegressionTest {
             stateFlow.value = RedstartUiState(
                 isConnected = true,
                 sessionId = "sess-A",
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(permSessA),
             )
 
@@ -556,7 +556,7 @@ class DrivingModeV2Round3RegressionTest {
             stateFlow.value = RedstartUiState(
                 isConnected = true,
                 sessionId = "sess-B",
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(permSessBResolved, permSessBActive),
             )
 

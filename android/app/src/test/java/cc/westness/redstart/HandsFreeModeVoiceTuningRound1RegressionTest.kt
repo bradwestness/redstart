@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeVoiceTuningRound1RegressionTest {
+class HandsFreeModeVoiceTuningRound1RegressionTest {
     private fun registerFakeRecognitionService(app: Application) {
         val component = ComponentName("com.example.speech", "com.example.speech.FakeRecognitionService")
         val pm = shadowOf(app.packageManager)
@@ -39,7 +39,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
         pm.addIntentFilterForService(component, IntentFilter(RecognitionService.SERVICE_INTERFACE))
     }
 
-    private class RecordingBargeInController : DrivingBargeInController {
+    private class RecordingBargeInController : HandsFreeBargeInController {
         override var isMonitoring: Boolean = false
         val startInitialGraces = mutableListOf<Long?>()
         val rearmGraces = mutableListOf<Long?>()
@@ -62,12 +62,12 @@ class DrivingModeVoiceTuningRound1RegressionTest {
         override fun release() = stop()
     }
 
-    private class RecordingEarconSink : DrivingEarconSink {
-        val played = mutableListOf<DrivingEarcon>()
+    private class RecordingEarconSink : HandsFreeEarconSink {
+        val played = mutableListOf<HandsFreeEarcon>()
         @Volatile var pulseActive: Boolean = false
-        @Volatile var onBeforePlayListener: ((DrivingEarcon) -> Unit)? = null
+        @Volatile var onBeforePlayListener: ((HandsFreeEarcon) -> Unit)? = null
 
-        override fun play(earcon: DrivingEarcon) {
+        override fun play(earcon: HandsFreeEarcon) {
             synchronized(played) { played += earcon }
         }
 
@@ -75,7 +75,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             pulseActive = active
         }
 
-        override fun setOnBeforePlay(listener: ((DrivingEarcon) -> Unit)?) {
+        override fun setOnBeforePlay(listener: ((HandsFreeEarcon) -> Unit)?) {
             onBeforePlayListener = listener
         }
 
@@ -94,15 +94,15 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             RedstartUiState(
                 isConnected = true,
                 sessionId = "sess-race",
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isGenerating = true,
             ),
         )
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = earcons,
             bargeIn = bargeIn,
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { foreground.get() },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { false },
@@ -117,7 +117,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             ),
         )
 
-        // Concurrent syncBargeInState() + onAppLifecycleChanged(paused = true) / onExitDrivingMode() must never leave pulse active.
+        // Concurrent syncBargeInState() + onAppLifecycleChanged(paused = true) / onExitHandsFreeMode() must never leave pulse active.
         val stopWorker = AtomicBoolean(false)
         val worker = Thread {
             while (!stopWorker.get()) {
@@ -128,14 +128,14 @@ class DrivingModeVoiceTuningRound1RegressionTest {
         try {
             repeat(60) {
                 foreground.set(true)
-                state.update { it.copy(isDrivingMode = true, isGenerating = true) }
+                state.update { it.copy(isHandsFreeMode = true, isGenerating = true) }
                 engine.syncBargeInState()
                 foreground.set(false)
                 engine.onAppLifecycleChanged(paused = true)
                 assertFalse("Pulse must stay off after lifecycle pause", earcons.pulseActive)
             }
-            state.update { it.copy(isDrivingMode = false, isGenerating = false) }
-            engine.onExitDrivingMode()
+            state.update { it.copy(isHandsFreeMode = false, isGenerating = false) }
+            engine.onExitHandsFreeMode()
         } finally {
             stopWorker.set(true)
             worker.join(3_000L)
@@ -144,7 +144,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
 
         // After release(), further syncBargeInState() calls cannot re-arm barge-in or thinking pulse.
         foreground.set(true)
-        state.update { it.copy(isDrivingMode = true, isGenerating = true) }
+        state.update { it.copy(isHandsFreeMode = true, isGenerating = true) }
         engine.release()
         engine.syncBargeInState()
         assertFalse(bargeIn.isMonitoring)
@@ -154,7 +154,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
     @Test
     fun cancelledThinkingPulseTickDoesNotPlayAfterDeactivationOrNewEarcon() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val player = DrivingEarconPlayer(app, thinkingPulseIntervalMs = 15L)
+        val player = HandsFreeEarconPlayer(app, thinkingPulseIntervalMs = 15L)
         try {
             // Case A: Deactivate + play(LISTENING) while pulse tick is paused inside onBeforePulse.
             val tickEnteredA = CountDownLatch(1)
@@ -168,22 +168,22 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             }
             assertTrue("Expected thinking pulse tick to start", tickEnteredA.await(3, TimeUnit.SECONDS))
             player.setThinkingPulseActive(false)
-            player.play(DrivingEarcon.LISTENING)
+            player.play(HandsFreeEarcon.LISTENING)
             allowFinishA.countDown()
 
             // Wait deterministically for queued executor tasks to drain via another short-lived task cycle.
             val drainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (player.pendingEarconForTest() != DrivingEarcon.LISTENING && System.nanoTime() < drainDeadline) {
+            while (player.pendingEarconForTest() != HandsFreeEarcon.LISTENING && System.nanoTime() < drainDeadline) {
                 Thread.yield()
             }
             assertFalse(player.isThinkingPulseActiveForTest())
             assertFalse(
                 "Cancelled pulse tick must never overwrite pendingOnLoad with THINKING_PULSE",
-                player.pendingEarconForTest() == DrivingEarcon.THINKING_PULSE,
+                player.pendingEarconForTest() == HandsFreeEarcon.THINKING_PULSE,
             )
 
             // Case B: Deactivate WITHOUT playing another earcon (playGen unchanged) while pulse tick is in onBeforePulse.
-            val playerB = DrivingEarconPlayer(app, thinkingPulseIntervalMs = 15L)
+            val playerB = HandsFreeEarconPlayer(app, thinkingPulseIntervalMs = 15L)
             try {
                 val tickEnteredB = CountDownLatch(1)
                 val allowFinishB = CountDownLatch(1)
@@ -201,7 +201,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
                 // Verify the deactivated tick did not queue THINKING_PULSE even though playGen did not advance.
                 // On the single-threaded executor, the next pulse's onBeforePulse runs strictly after tick 1's playNow.
                 val settleTick = CountDownLatch(1)
-                var pendingAfterCancelledTick: DrivingEarcon? = DrivingEarcon.THINKING_PULSE
+                var pendingAfterCancelledTick: HandsFreeEarcon? = HandsFreeEarcon.THINKING_PULSE
                 playerB.setThinkingPulseActive(true) {
                     if (settleTick.count > 0L) {
                         pendingAfterCancelledTick = playerB.pendingEarconForTest()
@@ -231,7 +231,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
     @Test
     fun perEarconBargeInGraceAppliesAcrossStartFromIdleAndNeverShrinks() {
         // 1. Detector: initialGraceMs honored on reset(), and shorter rearm NEVER shrinks active grace deadline.
-        val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
+        val detector = HandsFreeBargeInDetector(BargeInConfig.HARDWARE_AEC)
         detector.reset(nowMs = 1_000L, initialGraceMs = 1_350L) // deadline = 2_350ms
         detector.rearmOnsetGrace(nowMs = 1_100L, graceMs = 700L) // 1_800ms < 2_350ms -> must keep 2_350ms!
         for (t in 1_120L..2_340L step 20L) {
@@ -244,11 +244,11 @@ class DrivingModeVoiceTuningRound1RegressionTest {
         }
 
         // 2. Pure tracker: SENT -> THINKING chaining adds SENT_TO_THINKING_GAP_MS.
-        val graceTracker = DrivingEarconGraceTracker()
-        assertEquals(550L, graceTracker.recordScheduled(DrivingEarcon.SENT, nowMs = 1_000L))
+        val graceTracker = HandsFreeEarconGraceTracker()
+        assertEquals(550L, graceTracker.recordScheduled(HandsFreeEarcon.SENT, nowMs = 1_000L))
         assertEquals(
-            DrivingEarconCatalog.bargeInGraceMsFor(DrivingEarcon.THINKING) + SENT_TO_THINKING_GAP_MS,
-            graceTracker.recordScheduled(DrivingEarcon.THINKING, nowMs = 1_020L),
+            HandsFreeEarconCatalog.bargeInGraceMsFor(HandsFreeEarcon.THINKING) + SENT_TO_THINKING_GAP_MS,
+            graceTracker.recordScheduled(HandsFreeEarcon.THINKING, nowMs = 1_020L),
         )
         assertEquals(1_260L, graceTracker.remainingGraceMs(nowMs = 1_030L))
 
@@ -262,16 +262,16 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             RedstartUiState(
                 isConnected = true,
                 sessionId = "sess-grace",
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isGenerating = false,
             ),
         )
         var activeSpeech = false
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = earcons,
             bargeIn = bargeIn,
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { true },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { activeSpeech },
@@ -306,9 +306,9 @@ class DrivingModeVoiceTuningRound1RegressionTest {
 
         // Real-time onBeforePlay callback while monitoring rearms with earcon's full grace.
         val rearmsBefore = bargeIn.rearmGraces.size
-        earcons.onBeforePlayListener?.invoke(DrivingEarcon.THINKING)
+        earcons.onBeforePlayListener?.invoke(HandsFreeEarcon.THINKING)
         assertEquals(rearmsBefore + 1, bargeIn.rearmGraces.size)
-        assertEquals(DrivingEarconCatalog.bargeInGraceMsFor(DrivingEarcon.THINKING), bargeIn.rearmGraces.last())
+        assertEquals(HandsFreeEarconCatalog.bargeInGraceMsFor(HandsFreeEarcon.THINKING), bargeIn.rearmGraces.last())
 
         // NEEDS_INPUT announcement -> bargeIn starts with >= 1050ms grace.
         bargeIn.stop()
@@ -345,7 +345,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
             assertEquals(64, voice.pendingUtteranceCountForTest())
             assertTrue(voice.hasActiveSpeech())
 
-            // Simulate TextToSpeech.ERROR init failure -> clears queue, shuts down failed engine, unblocks Driving Mode.
+            // Simulate TextToSpeech.ERROR init failure -> clears queue, shuts down failed engine, unblocks Hands-Free Mode.
             val ttsInstance = ShadowTextToSpeech.getLastTextToSpeechInstance()
             assertNotNull("Expected TextToSpeech instance", ttsInstance)
             val shadowTts = shadowOf(ttsInstance)
@@ -390,7 +390,7 @@ class DrivingModeVoiceTuningRound1RegressionTest {
                 onError = {},
                 continuousUntilStopped = false,
                 keepListeningOnSilence = true,
-                utterancePauseGraceMs = DRIVING_UTTERANCE_PAUSE_GRACE_MS,
+                utterancePauseGraceMs = HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS,
             )
             ShadowLooper.idleMainLooper()
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())

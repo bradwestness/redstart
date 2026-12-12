@@ -92,6 +92,10 @@ internal fun formatTranscriptMarkdown(
                 appendLine("> **Subagent (`${item.status}`):** ${item.role}")
                 appendLine()
             }
+            is TimelineItem.SharedMedia -> {
+                appendLine("![${item.label}](${item.path})")
+                appendLine()
+            }
         }
     }
 }.trimEnd() + "\n"

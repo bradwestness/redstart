@@ -195,7 +195,7 @@ internal class PromptTurnCoordinator(
             )
         }
         rt.startTurnService(label, allowFromNotificationAction = !clearComposerDraft)
-        rt.voiceCoordinator.syncDrivingModeState()
+        rt.voiceCoordinator.syncHandsFreeModeState()
     }
 
     @Suppress("LongParameterList")
@@ -353,7 +353,7 @@ internal class PromptTurnCoordinator(
             RedstartNotifications.dismissPermissionNotification(rt.application, permId, turnHostId.ifBlank { null }, capture.agentId)
         }
         if (capture.hadOpenInteractive) {
-            rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+            rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         }
         if (capture.wasStillActive) {
             rt.searchIndex.indexSession(sessionId, capture.items, turnHostId, title = capture.title, cwd = rt.state.value.cwd)

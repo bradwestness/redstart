@@ -340,7 +340,7 @@ internal class ConnectionCoordinator(
             rt.reconnectCoordinator.cancel(resetAttempts = true)
             val queued = rt.pendingPromptAfterConnect?.takeIf { it.targetUrl == trimmedUrl }
                 ?.also { rt.pendingPromptAfterConnect = null }
-            rt.voiceCoordinator.exitDrivingMode()
+            rt.voiceCoordinator.exitHandsFreeMode()
             rt.voiceCoordinator.stopActiveVoice()
             rt.stopTurnService()
             rt.state.update {

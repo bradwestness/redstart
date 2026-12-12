@@ -142,7 +142,7 @@ internal class RawNotificationDispatcher(
             elicitationId = elicitationId,
         ) { epoch == rt.connectionEpoch.get() }
         if (recorded && epoch == rt.connectionEpoch.get()) {
-            rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+            rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
             rt.syncTurnServiceInteractiveStatus()
         }
     }
@@ -192,6 +192,23 @@ internal class RawNotificationDispatcher(
 
     internal fun applyPhoneBridgeEvent(epoch: Long, params: JSONObject) {
         val ev = parsePhoneBridgeEvent(params) ?: return
+        if (ev is PhoneBridgeEvent.ReceiveFile) {
+            val cur = rt.state.value
+            val inlineItem = resolveInlineSharedMediaForState(cur, ev.file)
+            if (inlineItem != null) {
+                rt.mutateTimeline(
+                    epoch = epoch,
+                    eventSessionId = cur.sessionId.orEmpty(),
+                    mutator = { list ->
+                        if (!hasSharedOrEmbeddedMedia(list, inlineItem.cwd, inlineItem.path, cur.cwd)) {
+                            list.add(inlineItem)
+                        }
+                    },
+                    uiUpdater = { st, items -> st.copy(items = items, hapticEventSeq = st.hapticEventSeq + 1) },
+                )
+                return
+            }
+        }
         if (!rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }) return
         if (ev is PhoneBridgeEvent.Speak && epoch == rt.connectionEpoch.get()) {
             rt.voiceCoordinator.speakPhoneAnnouncement(ev.text)
@@ -244,7 +261,7 @@ internal class RawNotificationDispatcher(
             RedstartNotifications.dismissPermissionNotification(rt.application, permId, connHostId.ifBlank { null }, agentId)
         }
         if (hadOpenInteractive && epoch == rt.connectionEpoch.get()) {
-            rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+            rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         }
         if (triggerSilentSnapshot) {
             rt.sessionRefresher.refreshCurrentSessionSnapshotSilently(expectedEpoch = epoch)
@@ -338,7 +355,7 @@ internal class RawNotificationDispatcher(
             },
         )
         if (appliedLive && epoch == rt.connectionEpoch.get()) rt.syncTurnServiceInteractiveStatus()
-        if (epoch == rt.connectionEpoch.get()) rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
+        if (epoch == rt.connectionEpoch.get()) rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true)
     }
 
     private fun notifyBackgroundPermission(
@@ -394,14 +411,14 @@ internal class RawNotificationDispatcher(
             uiUpdater = { cur, list -> cur.copy(isGenerating = true, activityLabel = "Waiting for input…", hapticEventSeq = cur.hapticEventSeq + 1, items = list) },
         )
         if (appliedLive && epoch == rt.connectionEpoch.get()) rt.syncTurnServiceInteractiveStatus()
-        if (epoch == rt.connectionEpoch.get()) rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true)
+        if (epoch == rt.connectionEpoch.get()) rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true)
     }
 
     fun handleElicitationCompleted(epoch: Long, event: RedstartEvent.ElicitationCompleted) {
         if (rt.bgIndexer.isIndexing(event.sessionId, epoch) || !rt.matchesActiveSessionForEpoch(epoch, event.sessionId)) return
         if (rt.replayBuffer.recordElicitationCompleted(rt.state, event.sessionId, event.elicitationId) { epoch == rt.connectionEpoch.get() }) {
             if (epoch == rt.connectionEpoch.get()) {
-                rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+                rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
                 rt.syncTurnServiceInteractiveStatus()
             }
         }

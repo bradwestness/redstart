@@ -69,7 +69,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             onCancelActiveTurn = { cancelActiveTurn() },
             onResolvePermission = { reqId, opt, ans -> respondToPermission(reqId, opt, ans) },
             onResolveElicitation = { reqId, act, content -> respondToElicitation(reqId, act, content) },
-            onDrivingModeExited = { fleet.setDrivingModeFleetAlertsActive(false) },
+            onHandsFreeModeExited = { fleet.setHandsFreeModeFleetAlertsActive(false) },
         ),
     )
     private val bgIndexer = BackgroundSessionIndexer(viewModelScope, searchIndex)
@@ -89,7 +89,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                 hostManager.updateActiveHost { it.copy(busySendMode = mode.wireValue) }
             }
         },
-        onSpeakDrivingAlert = { msg -> if (_state.value.isDrivingMode) voiceCoordinator.speakPhoneAnnouncement(msg) },
+        onSpeakHandsFreeAlert = { msg -> if (_state.value.isHandsFreeMode) voiceCoordinator.speakPhoneAnnouncement(msg) },
         onSelectHostAndAgentSession = ::selectHostAndSession,
         onReconnectAfterSelfUpdate = { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) },
     )
@@ -219,7 +219,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
                         availableVoices = v.availableVoices,
                     )
                 }
-                voiceCoordinator.syncDrivingModeState()
+                voiceCoordinator.syncHandsFreeModeState()
             }
         }
         viewModelScope.launch {
@@ -306,10 +306,12 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun latchPushToTalk() = voiceCoordinator.latchPushToTalk()
     fun stopPushToTalk() = voiceCoordinator.stopPushToTalk()
     fun cancelPushToTalk() = voiceCoordinator.cancelPushToTalk()
-    fun enterDrivingMode(): Boolean = voiceCoordinator.enterDrivingMode().also { if (it) fleet.setDrivingModeFleetAlertsActive(true) }
-    fun exitDrivingMode() = voiceCoordinator.exitDrivingMode()
-    fun toggleDrivingModePause() = voiceCoordinator.toggleDrivingModePause()
-    fun onDrivingModeTap(allowCancelTurn: Boolean) = voiceCoordinator.onDrivingModeTap(allowCancelTurn)
+    fun enterHandsFreeMode(): Boolean = voiceCoordinator.enterHandsFreeMode().also { if (it) fleet.setHandsFreeModeFleetAlertsActive(true) }
+    fun exitHandsFreeMode() = voiceCoordinator.exitHandsFreeMode()
+    fun toggleHandsFreeModePause() = voiceCoordinator.toggleHandsFreeModePause()
+    fun onHandsFreeModeTap(allowCancelTurn: Boolean) = voiceCoordinator.onHandsFreeModeTap(allowCancelTurn)
+    internal fun setDebugVoiceVisual(listening: Boolean, speaking: Boolean, rmsDb: Float) = voiceCoordinator.debugVoice.setVisual(listening, speaking, rmsDb)
+    internal fun injectDebugHandsFreeTranscript(spoken: String) = voiceCoordinator.debugVoice.injectTranscript(spoken)
 
     // --- Auth, Attachments, Triggers, Pairing & UI State ---
     fun dismissAuthPrompt() { _state.update { it.copy(pendingAuthPrompt = null) } }
@@ -392,7 +394,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             syncActiveTurns()
             if (!s.sessionId.isNullOrBlank()) attentionCoordinator.markRead(s.sessionId) else attentionCoordinator.refresh()
             sessionRefresher.refreshCurrentSessionSnapshotSilently()
-            voiceCoordinator.resumeDrivingModeListeningIfEligible(); fleet.resumeDrivingModeFleetAlertsIfEligible()
+            voiceCoordinator.resumeHandsFreeModeListeningIfEligible(); fleet.resumeHandsFreeModeFleetAlertsIfEligible()
         }
     }
 

@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class NudgeId(val prefKey: String) {
-    DRIVING_MODE("tip_driving_mode"),
+    HANDS_FREE_MODE("tip_hands_free_mode"),
     HOST_SWITCHER("tip_host_switcher"),
     FILE_MENTIONS("tip_file_mentions"),
     SLASH_COMMANDS("tip_slash_commands"),
@@ -85,7 +85,7 @@ data class NudgePrefsSnapshot(
 data class NudgeEvaluationContext(
     val isConnected: Boolean,
     val isGenerating: Boolean,
-    val isDrivingMode: Boolean,
+    val isHandsFreeMode: Boolean,
     val isListening: Boolean,
     val hasActiveOverlay: Boolean,
     val hasPendingInteraction: Boolean,
@@ -122,9 +122,9 @@ internal val ANDROID_FEATURE_NUDGES: List<FeatureNudgeSpec> = listOf(
         priority = 10,
     ),
     FeatureNudgeSpec(
-        id = NudgeId.DRIVING_MODE,
-        title = "Swipe up for Driving Mode",
-        body = "Swipe up on the mic button for large hands-free voice controls while driving or walking.",
+        id = NudgeId.HANDS_FREE_MODE,
+        title = "Swipe up for Hands-Free Mode",
+        body = "Swipe up on the mic button for large eyes-free voice controls while on the move.",
         priority = 20,
     ),
     FeatureNudgeSpec(
@@ -274,7 +274,7 @@ internal object FeatureNudgeStore {
 
     fun isContextualMatch(id: NudgeId, ctx: NudgeEvaluationContext): Boolean = when (id) {
         NudgeId.DIAGRAM_EXPORT -> ctx.hasDiagramItem
-        NudgeId.DRIVING_MODE -> ctx.isConnected && !ctx.isDrivingMode
+        NudgeId.HANDS_FREE_MODE -> ctx.isConnected && !ctx.isHandsFreeMode
         NudgeId.GIT_ACTIONS -> ctx.isConnected && ctx.dirtyGitFileCount > 0
         NudgeId.HOST_SWITCHER -> ctx.isConnected && ctx.hasMultipleHosts
         NudgeId.FILE_MENTIONS -> ctx.isConnected && ctx.hasWorkspaceFiles
@@ -288,7 +288,7 @@ internal object FeatureNudgeStore {
         lastDismissedAtMs: Long,
     ): Boolean {
         if (!prefs.enabled || !prefs.syncedFromHost) return false
-        if (!ctx.isConnected || ctx.isGenerating || ctx.isDrivingMode || ctx.isListening || ctx.isUpdatingServer) return false
+        if (!ctx.isConnected || ctx.isGenerating || ctx.isHandsFreeMode || ctx.isListening || ctx.isUpdatingServer) return false
         if (ctx.hasActiveOverlay || ctx.hasPendingInteraction || ctx.hasDraftText) return false
         if (lastDismissedAtMs > 0L && ctx.nowMs - lastDismissedAtMs < NUDGE_DISMISS_COOLDOWN_MS) return false
         return true

@@ -34,12 +34,12 @@ class ServerUpdateNudgeTest {
         availableUpdate: ServerUpdateNudgeInfo? = ServerUpdateNudgeInfo("0.3.1", "0.3.0"),
         isUpdatingServer: Boolean = false,
         isGenerating: Boolean = false,
-        isDrivingMode: Boolean = false,
-        anchors: Set<NudgeId> = setOf(NudgeId.HOST_SWITCHER, NudgeId.DRIVING_MODE),
+        isHandsFreeMode: Boolean = false,
+        anchors: Set<NudgeId> = setOf(NudgeId.HOST_SWITCHER, NudgeId.HANDS_FREE_MODE),
     ) = NudgeEvaluationContext(
         isConnected = true,
         isGenerating = isGenerating,
-        isDrivingMode = isDrivingMode,
+        isHandsFreeMode = isHandsFreeMode,
         isListening = false,
         hasActiveOverlay = false,
         hasPendingInteraction = false,
@@ -63,9 +63,9 @@ class ServerUpdateNudgeTest {
         assertTrue(picked is ActiveCoachMark.ServerUpdate)
         assertEquals("0.3.1", (picked as ActiveCoachMark.ServerUpdate).info.latestVersion)
 
-        // Suppressed during active turns, Driving Mode, or ongoing update.
+        // Suppressed during active turns, Hands-Free Mode, or ongoing update.
         assertNull(FeatureNudgeStore.selectNextActiveCoachMark(basePrefs, evalCtx(isGenerating = true), 0L))
-        assertNull(FeatureNudgeStore.selectNextActiveCoachMark(basePrefs, evalCtx(isDrivingMode = true), 0L))
+        assertNull(FeatureNudgeStore.selectNextActiveCoachMark(basePrefs, evalCtx(isHandsFreeMode = true), 0L))
         assertNull(
             FeatureNudgeStore.selectNextActiveCoachMark(
                 basePrefs,

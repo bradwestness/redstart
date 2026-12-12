@@ -32,7 +32,7 @@ internal fun RedstartModalSheetsHost(
         showMcpHub = modals.showMcpHubSheet,
         onShowMcpHubChange = { modals.showMcpHubSheet = it },
     )
-    if (state.isDrivingMode) return
+    if (state.isHandsFreeMode) return
 
     ConnectionEditorSheetHost(state = state, vm = vm, onScanQr = onScanQr)
     WorkspaceAndUsageSheetsHost(
@@ -289,7 +289,7 @@ private fun PreferencesAndAuxSheetsHost(
             onOpenAuth = { modals.showAuthSheet = true },
             onStopSpeaking = vm::stopSpeaking,
             onOpenVoiceSettings = { modals.showVoiceSettingsSheet = true },
-            onEnterDrivingMode = captureActions.requestEnterDrivingMode,
+            onEnterHandsFreeMode = captureActions.requestEnterHandsFreeMode,
             featureTipsEnabled = nudgePrefs.enabled,
             onFeatureTipsEnabledChange = nudgeController::setTipsEnabled,
             onResetFeatureTips = {

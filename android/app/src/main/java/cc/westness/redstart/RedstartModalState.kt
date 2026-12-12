@@ -60,7 +60,7 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
         showWorkspaceSheet = true
     }
 
-    fun dismissAllForDrivingMode() {
+    fun dismissAllForHandsFreeMode() {
         showAttachSheet = false
         showNewSessionRepoSheet = false
         worktreeCleanupTarget = null
@@ -117,7 +117,7 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
 
 internal class DeviceCaptureActions(
     val requestMicPermission: () -> Unit,
-    val requestEnterDrivingMode: () -> Unit,
+    val requestEnterHandsFreeMode: () -> Unit,
     val launchCamera: (forOcr: Boolean) -> Unit,
     val launchDocumentScanner: () -> Unit,
     val launchPhotoPicker: () -> Unit,
@@ -132,15 +132,15 @@ internal fun rememberDeviceCaptureActions(
     scope: CoroutineScope,
 ): DeviceCaptureActions {
     val context = LocalContext.current
-    var pendingEnterDrivingMode by rememberSaveable { mutableStateOf(false) }
+    var pendingEnterHandsFreeMode by rememberSaveable { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val enterDriving = pendingEnterDrivingMode
-        pendingEnterDrivingMode = false
-        if (granted && enterDriving) {
+        val enterHandsFree = pendingEnterHandsFreeMode
+        pendingEnterHandsFreeMode = false
+        if (granted && enterHandsFree) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            vm.enterDrivingMode()
+            vm.enterHandsFreeMode()
         } else if (!granted) {
             vm.dismissBanner()
         }
@@ -192,10 +192,10 @@ internal fun rememberDeviceCaptureActions(
 
     return DeviceCaptureActions(
         requestMicPermission = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-        requestEnterDrivingMode = {
+        requestEnterHandsFreeMode = {
             if (!hardIncompatible) {
-                tryEnterDrivingMode(context, vm, haptics) {
-                    pendingEnterDrivingMode = true
+                tryEnterHandsFreeMode(context, vm, haptics) {
+                    pendingEnterHandsFreeMode = true
                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
@@ -226,7 +226,7 @@ internal fun rememberDeviceCaptureActions(
     )
 }
 
-private fun tryEnterDrivingMode(
+private fun tryEnterHandsFreeMode(
     context: android.content.Context,
     vm: RedstartViewModel,
     haptics: HapticFeedback,
@@ -236,7 +236,7 @@ private fun tryEnterDrivingMode(
         PackageManager.PERMISSION_GRANTED
     if (hasMic) {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        vm.enterDrivingMode()
+        vm.enterHandsFreeMode()
     } else {
         onRequestMic()
     }

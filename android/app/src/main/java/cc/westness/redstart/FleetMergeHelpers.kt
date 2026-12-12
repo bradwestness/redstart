@@ -315,7 +315,7 @@ internal object FleetMergeHelpers {
         return mergeSavedHostsIntoHealth(snap, hosts, checkUpdates) to peers
     }
 
-    fun formatDrivingAlert(entry: FleetAttentionItemUi): String {
+    fun formatHandsFreeAlert(entry: FleetAttentionItemUi): String {
         val hint = when (entry.item.kind) {
             AttentionKind.PERMISSION -> "needs approval"
             AttentionKind.ELICITATION -> "needs your input"

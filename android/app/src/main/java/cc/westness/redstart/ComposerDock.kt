@@ -69,7 +69,7 @@ internal fun ComposerDock(
     nudgeController: FeatureNudgeController,
     haptics: HapticFeedback,
     onRequestMicPermission: () -> Unit,
-    onEnterDrivingMode: () -> Unit,
+    onEnterHandsFreeMode: () -> Unit,
     onComposerFocusChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -140,7 +140,7 @@ internal fun ComposerDock(
         pttScale = pttScale,
         onSend = sendCurrentDraft,
         onRequestMicPermission = onRequestMicPermission,
-        onEnterDrivingMode = onEnterDrivingMode,
+        onEnterHandsFreeMode = onEnterHandsFreeMode,
         onComposerFocusChanged = onComposerFocusChanged,
     )
 }
@@ -212,7 +212,7 @@ private fun ComposerSurfaceCard(
     pttScale: Float,
     onSend: () -> Unit,
     onRequestMicPermission: () -> Unit,
-    onEnterDrivingMode: () -> Unit,
+    onEnterHandsFreeMode: () -> Unit,
     onComposerFocusChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -337,7 +337,7 @@ private fun ComposerSurfaceCard(
                             },
                             isPttLatched = state.isPttLatched,
                             onPttLatch = vm::latchPushToTalk,
-                            onEnterDrivingMode = onEnterDrivingMode,
+                            onEnterHandsFreeMode = onEnterHandsFreeMode,
                         )
                     }
                 }

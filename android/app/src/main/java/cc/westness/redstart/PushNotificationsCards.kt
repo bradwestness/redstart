@@ -71,7 +71,7 @@ internal fun PushFgsStatusCard(
             }
             Text(
                 text = if (hasActivePush) {
-                    "Redstart skips the silent background foreground service outside Driving Mode and wakes your phone over your self-hosted push target."
+                    "Redstart skips the silent background foreground service outside Hands-Free Mode and wakes your phone over your self-hosted push target."
                 } else {
                     "Configure a self-hosted ntfy, UnifiedPush, or webhook target to wake your phone even when the app is swiped away and avoid background foreground service notifications."
                 },

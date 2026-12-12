@@ -12,3 +12,4 @@ android/app/src/main/java/uniffi/
 *.keystore
 *.jks
 .DS_Store
+deno.lock

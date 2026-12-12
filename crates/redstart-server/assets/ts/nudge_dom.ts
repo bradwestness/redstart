@@ -3,7 +3,7 @@ import { $, lucideSvg } from '@rs/dom';
 import { appHooks, state } from '@rs/state';
 
 export type NudgeId =
-  | 'driving_mode'
+  | 'hands_free_mode'
   | 'host_switcher'
   | 'file_mentions'
   | 'slash_commands'
@@ -16,7 +16,7 @@ export type ActiveNudgeId = NudgeId | 'server_update';
 export type NudgeTipState = 'active' | 'dismissed' | 'used';
 
 export const ALL_NUDGE_IDS: readonly NudgeId[] = [
-  'driving_mode',
+  'hands_free_mode',
   'host_switcher',
   'file_mentions',
   'slash_commands',

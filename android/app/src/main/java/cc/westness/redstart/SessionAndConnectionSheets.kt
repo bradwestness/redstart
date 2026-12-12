@@ -11,11 +11,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -282,19 +282,19 @@ internal fun SessionActionsContent(
         }
         if (onHandoff != null) {
             SessionActionRow(
-                icon = Icons.Default.SwapHoriz,
+                icon = Icons.Default.SmartToy,
                 iconTint = MaterialTheme.colorScheme.primary,
-                title = "Continue with another agent",
-                subtitle = "Hand off this session on the same workspace to a local or remote agent",
+                title = "Switch agent",
+                subtitle = "Continue this session with another agent in this workspace",
                 onClick = onHandoff,
             )
         }
         if (onTeleport != null) {
             SessionActionRow(
-                icon = Icons.AutoMirrored.Filled.Send,
+                icon = Icons.Default.Devices,
                 iconTint = MaterialTheme.colorScheme.primary,
-                title = "Continue on another host",
-                subtitle = "Teleport branch & uncommitted WIP to a sibling host",
+                title = "Move to host",
+                subtitle = "Copy worktree & uncommitted WIP to another host",
                 onClick = onTeleport,
             )
         }

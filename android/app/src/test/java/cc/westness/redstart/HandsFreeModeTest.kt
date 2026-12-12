@@ -39,7 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeTest {
+class HandsFreeModeTest {
     @get:Rule
     @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
@@ -58,9 +58,9 @@ class DrivingModeTest {
         var starts = 0
         var cancels = 0
         var stopSpeaks = 0
-        val coordinator = DrivingModeCoordinator(
+        val coordinator = HandsFreeModeCoordinator(
             state = state,
-            callbacks = DrivingModeCallbacks(
+            callbacks = HandsFreeModeCallbacks(
                 onStartListening = {
                     starts++
                     state.update { it.copy(isListening = true) }
@@ -80,20 +80,20 @@ class DrivingModeTest {
 
         assertTrue(coordinator.enter())
         assertEquals(1, starts)
-        assertTrue(state.value.isDrivingMode)
+        assertTrue(state.value.isHandsFreeMode)
         assertTrue(state.value.voiceRepliesEnabled)
         assertTrue(state.value.handsFreeEnabled)
         assertTrue(state.value.pttAutoSendEnabled)
 
-        // Idempotent second enter must not overwrite saved pre-driving preferences.
+        // Idempotent second enter must not overwrite saved pre-hands-free preferences.
         assertTrue(coordinator.enter())
         assertEquals(1, starts)
 
         coordinator.exit()
         assertEquals(1, cancels)
         assertEquals(1, stopSpeaks)
-        assertFalse(state.value.isDrivingMode)
-        assertFalse(state.value.drivingModePaused)
+        assertFalse(state.value.isHandsFreeMode)
+        assertFalse(state.value.handsFreeModePaused)
         assertFalse(state.value.voiceRepliesEnabled)
         assertFalse(state.value.handsFreeEnabled)
         assertFalse(state.value.pttAutoSendEnabled)
@@ -107,9 +107,9 @@ class DrivingModeTest {
         var cancels = 0
         var stopSpeaks = 0
         var cancelTurns = 0
-        val coordinator = DrivingModeCoordinator(
+        val coordinator = HandsFreeModeCoordinator(
             state = state,
-            callbacks = DrivingModeCallbacks(
+            callbacks = HandsFreeModeCallbacks(
                 onStartListening = { starts++; state.update { it.copy(isListening = true) } },
                 onStopListening = { stops++; state.update { it.copy(isListening = false) } },
                 onCancelListening = { cancels++; state.update { it.copy(isListening = false) } },
@@ -119,7 +119,7 @@ class DrivingModeTest {
         )
 
         assertFalse(coordinator.enter())
-        assertFalse(state.value.isDrivingMode)
+        assertFalse(state.value.isHandsFreeMode)
         assertTrue(state.value.bannerMessage?.contains("Connect") == true)
 
         // Connect and enter while generating: should not start listening yet.
@@ -134,11 +134,11 @@ class DrivingModeTest {
         assertEquals(1, cancelTurns)
 
         // Speaking barge-in: tap stops TTS, unpauses, and immediately listens.
-        state.update { it.copy(isGenerating = false, isSpeaking = true, drivingModePaused = true) }
+        state.update { it.copy(isGenerating = false, isSpeaking = true, handsFreeModePaused = true) }
         coordinator.handleTap(allowCancelTurn = false)
         assertEquals(1, stopSpeaks)
         assertEquals(1, starts)
-        assertFalse(state.value.drivingModePaused)
+        assertFalse(state.value.handsFreeModePaused)
 
         // Listening tap sends immediately.
         coordinator.handleTap(allowCancelTurn = false)
@@ -147,84 +147,84 @@ class DrivingModeTest {
         // Pause while listening cancels mic; unpause while idle restarts mic.
         state.update { it.copy(isListening = true) }
         coordinator.togglePause()
-        assertTrue(state.value.drivingModePaused)
+        assertTrue(state.value.handsFreeModePaused)
         assertEquals(1, cancels)
 
         coordinator.togglePause()
-        assertFalse(state.value.drivingModePaused)
+        assertFalse(state.value.handsFreeModePaused)
         assertEquals(2, starts)
     }
 
     @Test
     fun autoRelistenRespectsPauseAndForegroundState() {
-        val activeDriving = RedstartUiState(
+        val activeHandsFree = RedstartUiState(
             isConnected = true,
             sessionId = "s1",
             handsFreeEnabled = true,
-            isDrivingMode = true,
-            drivingModePaused = false,
+            isHandsFreeMode = true,
+            handsFreeModePaused = false,
         )
-        assertTrue(canAutoRelistenAfterSpeech(activeDriving, isAppInForeground = true))
-        assertFalse(canAutoRelistenAfterSpeech(activeDriving, isAppInForeground = false))
-        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(drivingModePaused = true), isAppInForeground = true))
-        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(isGenerating = true), isAppInForeground = true))
-        assertFalse(canAutoRelistenAfterSpeech(activeDriving.copy(isSpeaking = true), isAppInForeground = true))
+        assertTrue(canAutoRelistenAfterSpeech(activeHandsFree, isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeHandsFree, isAppInForeground = false))
+        assertFalse(canAutoRelistenAfterSpeech(activeHandsFree.copy(handsFreeModePaused = true), isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeHandsFree.copy(isGenerating = true), isAppInForeground = true))
+        assertFalse(canAutoRelistenAfterSpeech(activeHandsFree.copy(isSpeaking = true), isAppInForeground = true))
     }
 
     @Test
     fun oscilloscopeMathHandlesExtremeInputsAndEdgeTaper() {
-        assertEquals(0f, DrivingOscilloscopeMath.normalizeRmsDb(Float.NaN), 0.0001f)
-        assertEquals(0f, DrivingOscilloscopeMath.normalizeRmsDb(-5f), 0.0001f)
-        assertEquals(1f, DrivingOscilloscopeMath.normalizeRmsDb(20f), 0.0001f)
+        assertEquals(0f, HandsFreeOscilloscopeMath.normalizeRmsDb(Float.NaN), 0.0001f)
+        assertEquals(0f, HandsFreeOscilloscopeMath.normalizeRmsDb(-5f), 0.0001f)
+        assertEquals(1f, HandsFreeOscilloscopeMath.normalizeRmsDb(20f), 0.0001f)
 
-        val fastAttack = DrivingOscilloscopeMath.smoothAmplitude(0.1f, 0.9f, 0.016f)
-        val slowRelease = DrivingOscilloscopeMath.smoothAmplitude(0.9f, 0.1f, 0.016f)
+        val fastAttack = HandsFreeOscilloscopeMath.smoothAmplitude(0.1f, 0.9f, 0.016f)
+        val slowRelease = HandsFreeOscilloscopeMath.smoothAmplitude(0.9f, 0.1f, 0.016f)
         assertTrue(fastAttack - 0.1f > 0.9f - slowRelease)
-        assertEquals(0f, DrivingOscilloscopeMath.smoothAmplitude(Float.NaN, Float.POSITIVE_INFINITY, 0.016f), 0.0001f)
+        assertEquals(0f, HandsFreeOscilloscopeMath.smoothAmplitude(Float.NaN, Float.POSITIVE_INFINITY, 0.016f), 0.0001f)
 
-        for (phase in DrivingPhase.entries) {
-            val env = DrivingOscilloscopeMath.targetEnvelope(phase, 0.7f, 1.25f)
+        for (phase in HandsFreePhase.entries) {
+            val env = HandsFreeOscilloscopeMath.targetEnvelope(phase, 0.7f, 1.25f)
             assertTrue("Envelope must be finite and in [0,1] for $phase", env.isFinite() && env in 0f..1f)
-            assertEquals(0f, DrivingOscilloscopeMath.sampleWaveY(0f, phase, env, 1.25f, 0), 0.0001f)
-            assertEquals(0f, DrivingOscilloscopeMath.sampleWaveY(1f, phase, env, 1.25f, 0), 0.0001f)
-            val mid = DrivingOscilloscopeMath.sampleWaveY(0.5f, phase, env, 1.25f, 0)
+            assertEquals(0f, HandsFreeOscilloscopeMath.sampleWaveY(0f, phase, env, 1.25f, 0), 0.0001f)
+            assertEquals(0f, HandsFreeOscilloscopeMath.sampleWaveY(1f, phase, env, 1.25f, 0), 0.0001f)
+            val mid = HandsFreeOscilloscopeMath.sampleWaveY(0.5f, phase, env, 1.25f, 0)
             assertTrue("Wave sample must be finite and in [-1,1] for $phase", mid.isFinite() && mid in -1f..1f)
         }
 
         // Stillness-first invariant: quiet/idle phases and silent listening produce zero wave deflection.
         for (quietPhase in listOf(
-            DrivingPhase.READY,
-            DrivingPhase.PAUSED,
-            DrivingPhase.DISCONNECTED,
-            DrivingPhase.THINKING,
-            DrivingPhase.NEEDS_INPUT,
-            DrivingPhase.LISTENING,
+            HandsFreePhase.READY,
+            HandsFreePhase.PAUSED,
+            HandsFreePhase.DISCONNECTED,
+            HandsFreePhase.THINKING,
+            HandsFreePhase.NEEDS_INPUT,
+            HandsFreePhase.LISTENING,
         )) {
             assertEquals(
                 "Expected flat zero envelope during silence for $quietPhase",
                 0f,
-                DrivingOscilloscopeMath.targetEnvelope(quietPhase, 0f, 1.25f),
+                HandsFreeOscilloscopeMath.targetEnvelope(quietPhase, 0f, 1.25f),
                 0.0001f,
             )
         }
-        assertTrue(DrivingOscilloscopeMath.targetEnvelope(DrivingPhase.LISTENING, 0.7f, 1.25f) > 0.4f)
-        assertTrue(DrivingOscilloscopeMath.targetEnvelope(DrivingPhase.SPEAKING, 0f, 1.25f) > 0.1f)
+        assertTrue(HandsFreeOscilloscopeMath.targetEnvelope(HandsFreePhase.LISTENING, 0.7f, 1.25f) > 0.4f)
+        assertTrue(HandsFreeOscilloscopeMath.targetEnvelope(HandsFreePhase.SPEAKING, 0f, 1.25f) > 0.1f)
     }
 
     @Test
     fun swipeUpGestureHelpersClassifyVerticalVsHorizontalDrags() {
-        assertTrue(isDrivingModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 15f, thresholdPx = 100f))
-        assertFalse(isDrivingModeSwipeUp(upwardPx = 80f, horizontalDeltaPx = 0f, thresholdPx = 100f))
-        assertFalse(isDrivingModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 120f, thresholdPx = 100f))
-        assertFalse(isDrivingModeSwipeUp(upwardPx = -120f, horizontalDeltaPx = 0f, thresholdPx = 100f))
+        assertTrue(isHandsFreeModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 15f, thresholdPx = 100f))
+        assertFalse(isHandsFreeModeSwipeUp(upwardPx = 80f, horizontalDeltaPx = 0f, thresholdPx = 100f))
+        assertFalse(isHandsFreeModeSwipeUp(upwardPx = 120f, horizontalDeltaPx = 120f, thresholdPx = 100f))
+        assertFalse(isHandsFreeModeSwipeUp(upwardPx = -120f, horizontalDeltaPx = 0f, thresholdPx = 100f))
 
-        assertEquals(0f, drivingModeSwipeProgress(10f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
-        assertEquals(0.5f, drivingModeSwipeProgress(60f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
-        assertEquals(1f, drivingModeSwipeProgress(140f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+        assertEquals(0f, handsFreeModeSwipeProgress(10f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+        assertEquals(0.5f, handsFreeModeSwipeProgress(60f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
+        assertEquals(1f, handsFreeModeSwipeProgress(140f, 0f, slopPx = 20f, thresholdPx = 100f), 0.0001f)
     }
 
     @Test
-    fun drivingModeOverlayRendersZeroVisibleTextAndDispatchesControls() {
+    fun handsFreeModeOverlayRendersZeroVisibleTextAndDispatchesControls() {
         var canvasTaps = 0
         var primaryTaps = 0
         var pauseTaps = 0
@@ -233,8 +233,8 @@ class DrivingModeTest {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             RedstartTheme {
-                DrivingModeOverlay(
-                    phase = DrivingPhase.LISTENING,
+                HandsFreeModeOverlay(
+                    phase = HandsFreePhase.LISTENING,
                     voiceRmsDb = 7.5f,
                     isPaused = false,
                     onCanvasTap = { canvasTaps++ },
@@ -253,11 +253,11 @@ class DrivingModeTest {
             .map { it.text }
         assertEquals(listOf("Listening"), visibleTexts)
 
-        composeRule.onNodeWithContentDescription("Driving mode listening").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Hands-free mode listening").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Audio oscilloscope, tap to send").assertIsDisplayed().performClick()
         composeRule.onNodeWithContentDescription("Send voice message").assertIsDisplayed().performClick()
         composeRule.onNodeWithContentDescription("Pause hands-free listening").assertIsDisplayed().performClick()
-        composeRule.onNodeWithContentDescription("Exit driving mode").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Exit hands-free mode").assertIsDisplayed().performClick()
         composeRule.mainClock.advanceTimeBy(64L)
 
         assertEquals(1, canvasTaps)
@@ -267,10 +267,10 @@ class DrivingModeTest {
     }
 
     @Test
-    fun composerMicSwipeUpEntersDrivingModeWithoutTriggeringPtt() {
+    fun composerMicSwipeUpEntersHandsFreeModeWithoutTriggeringPtt() {
         var pttPresses = 0
         var pttReleases = 0
-        var drivingEntries = 0
+        var handsFreeEntries = 0
 
         composeRule.setContent {
             RedstartTheme {
@@ -286,7 +286,7 @@ class DrivingModeTest {
                     onStopTurn = {},
                     onPttPress = { pttPresses++; true },
                     onPttRelease = { pttReleases++ },
-                    onEnterDrivingMode = { drivingEntries++ },
+                    onEnterHandsFreeMode = { handsFreeEntries++ },
                 )
             }
         }
@@ -300,13 +300,13 @@ class DrivingModeTest {
         }
         composeRule.waitForIdle()
 
-        assertEquals(1, drivingEntries)
+        assertEquals(1, handsFreeEntries)
         assertEquals(0, pttPresses)
         assertEquals(0, pttReleases)
     }
 
     @Test
-    fun resolveDrivingPhasePrioritizesConnectionListeningSpeakingAndPendingInput() {
+    fun resolveHandsFreePhasePrioritizesConnectionListeningSpeakingAndPendingInput() {
         val pendingItems = listOf(
             TimelineItem.Permission(
                 id = "p1",
@@ -318,32 +318,32 @@ class DrivingModeTest {
         )
         assertTrue(hasUnresolvedInteractiveItem(pendingItems))
         assertEquals(
-            DrivingPhase.DISCONNECTED,
-            resolveDrivingPhase(false, true, true, true, true, true, false),
+            HandsFreePhase.DISCONNECTED,
+            resolveHandsFreePhase(false, true, true, true, true, true, false),
         )
         assertEquals(
-            DrivingPhase.LISTENING,
-            resolveDrivingPhase(true, true, true, true, true, true, false),
+            HandsFreePhase.LISTENING,
+            resolveHandsFreePhase(true, true, true, true, true, true, false),
         )
         assertEquals(
-            DrivingPhase.SPEAKING,
-            resolveDrivingPhase(true, true, false, true, true, true, false),
+            HandsFreePhase.SPEAKING,
+            resolveHandsFreePhase(true, true, false, true, true, true, false),
         )
         assertEquals(
-            DrivingPhase.NEEDS_INPUT,
-            resolveDrivingPhase(true, true, false, false, true, true, false),
+            HandsFreePhase.NEEDS_INPUT,
+            resolveHandsFreePhase(true, true, false, false, true, true, false),
         )
         assertEquals(
-            DrivingPhase.THINKING,
-            resolveDrivingPhase(true, true, false, false, true, false, false),
+            HandsFreePhase.THINKING,
+            resolveHandsFreePhase(true, true, false, false, true, false, false),
         )
         assertEquals(
-            DrivingPhase.PAUSED,
-            resolveDrivingPhase(true, true, false, false, false, false, true),
+            HandsFreePhase.PAUSED,
+            resolveHandsFreePhase(true, true, false, false, false, false, true),
         )
         assertEquals(
-            DrivingPhase.READY,
-            resolveDrivingPhase(true, true, false, false, false, false, false),
+            HandsFreePhase.READY,
+            resolveHandsFreePhase(true, true, false, false, false, false, false),
         )
     }
 
@@ -352,7 +352,7 @@ class DrivingModeTest {
         val acc = ContinuousSpeechAccumulator()
         acc.reset(continuous = false, keepListeningOnSilence = true)
 
-        // Survives arbitrary silence timeouts without dropping out of Driving Mode listening.
+        // Survives arbitrary silence timeouts without dropping out of Hands-Free Mode listening.
         repeat(MAX_CONSECUTIVE_EMPTY_RESTARTS + 10) {
             assertTrue(acc.recordSilenceAndShouldRestart())
         }
@@ -371,21 +371,21 @@ class DrivingModeTest {
     }
 
     @Test
-    fun drivingModePaletteMatchesCurrentAgentBrandColorScheme() {
-        assertEquals(Color(0xFF8B5CF6), paletteForDrivingPhase(DrivingPhase.LISTENING, "qwen").primary)
-        assertEquals(Color(0xFFD97757), paletteForDrivingPhase(DrivingPhase.LISTENING, "claude").primary)
-        assertEquals(Color(0xFF10A37F), paletteForDrivingPhase(DrivingPhase.LISTENING, "codex").primary)
-        assertEquals(Color(0xFF4285F4), paletteForDrivingPhase(DrivingPhase.LISTENING, "gemini").primary)
-        assertEquals(Color(0xFF06B6D4), paletteForDrivingPhase(DrivingPhase.LISTENING, "opencode").primary)
-        assertEquals(Color(0xFFEAB308), paletteForDrivingPhase(DrivingPhase.LISTENING, "goose").primary)
-        assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp").primary)
-        assertEquals(Color(0xFFEC4899), paletteForDrivingPhase(DrivingPhase.LISTENING, "omp-work").primary)
-        assertEquals(Color(0xFFDD633A), paletteForDrivingPhase(DrivingPhase.LISTENING, "composer").primary)
-        assertEquals(Color(0xFFDD633A), paletteForDrivingPhase(DrivingPhase.LISTENING, "agy").primary)
+    fun handsFreeModePaletteMatchesCurrentAgentBrandColorScheme() {
+        assertEquals(Color(0xFF8B5CF6), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "qwen").primary)
+        assertEquals(Color(0xFFD97757), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "claude").primary)
+        assertEquals(Color(0xFF10A37F), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "codex").primary)
+        assertEquals(Color(0xFF4285F4), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "gemini").primary)
+        assertEquals(Color(0xFF06B6D4), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "opencode").primary)
+        assertEquals(Color(0xFFEAB308), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "goose").primary)
+        assertEquals(Color(0xFFEC4899), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "omp").primary)
+        assertEquals(Color(0xFFEC4899), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "omp-work").primary)
+        assertEquals(Color(0xFFDD633A), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "composer").primary)
+        assertEquals(Color(0xFFDD633A), paletteForHandsFreePhase(HandsFreePhase.LISTENING, "agy").primary)
 
         // Different agents get distinct tinted dark cockpit backgrounds while staying OLED-dark.
-        val qwenBg = drivingSurfaceColorsFor("qwen").background
-        val codexBg = drivingSurfaceColorsFor("codex").background
+        val qwenBg = handsFreeSurfaceColorsFor("qwen").background
+        val codexBg = handsFreeSurfaceColorsFor("codex").background
         assertFalse(qwenBg == codexBg)
         assertTrue(qwenBg.red < 0.2f && qwenBg.green < 0.2f && qwenBg.blue < 0.25f)
     }
@@ -409,7 +409,7 @@ class DrivingModeTest {
         }
         assertFalse(acc.recordSilenceAndShouldRestart(rapidFailure = true))
 
-        // A healthy silence resets backoff back to 350ms so genuine Driving Mode silence survives.
+        // A healthy silence resets backoff back to 350ms so genuine Hands-Free Mode silence survives.
         acc.reset(continuous = false, keepListeningOnSilence = true)
         assertTrue(acc.recordSilenceAndShouldRestart(rapidFailure = true))
         assertEquals(700L, acc.silenceRestartDelayMs())
@@ -449,11 +449,11 @@ class DrivingModeTest {
     }
 
     @Test
-    fun drivingModePausedAndAllPhasesMeetWcagIconContrastForEveryAgent() {
+    fun handsFreeModePausedAndAllPhasesMeetWcagIconContrastForEveryAgent() {
         val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp")
         for (agent in agents) {
-            val surfaces = drivingSurfaceColorsFor(agent)
-            val paused = paletteForDrivingPhase(DrivingPhase.PAUSED, agent)
+            val surfaces = handsFreeSurfaceColorsFor(agent)
+            val paused = paletteForHandsFreePhase(HandsFreePhase.PAUSED, agent)
             val pausedOnSurface = wcagContrastRatio(paused.primary, surfaces.surface)
             val pausedOnBg = wcagContrastRatio(paused.primary, surfaces.background)
             assertTrue(
@@ -464,8 +464,8 @@ class DrivingModeTest {
                 "Expected PAUSED contrast >= 5.0 on background for $agent, got $pausedOnBg",
                 pausedOnBg >= 5.0f,
             )
-            for (phase in DrivingPhase.entries) {
-                val palette = paletteForDrivingPhase(phase, agent)
+            for (phase in HandsFreePhase.entries) {
+                val palette = paletteForHandsFreePhase(phase, agent)
                 val ratio = wcagContrastRatio(palette.primary, surfaces.surface)
                 assertTrue(
                     "Expected $phase contrast >= 3.0 on surface for $agent, got $ratio",
@@ -476,12 +476,12 @@ class DrivingModeTest {
     }
 
     @Test
-    fun drivingModeStillHorizonLinesMeetWcagNonTextContrastForAllAgentsAndPhases() {
+    fun handsFreeModeStillHorizonLinesMeetWcagNonTextContrastForAllAgentsAndPhases() {
         val agents = listOf("agy", "qwen", "claude", "codex", "gemini", "opencode", "goose", "omp")
         for (agent in agents) {
-            val surfaces = drivingSurfaceColorsFor(agent)
-            for (phase in DrivingPhase.entries) {
-                val palette = paletteForDrivingPhase(phase, agent)
+            val surfaces = handsFreeSurfaceColorsFor(agent)
+            for (phase in HandsFreePhase.entries) {
+                val palette = paletteForHandsFreePhase(phase, agent)
                 val coreAlpha = stillHorizonMinimumCoreAlpha(phase)
                 val bgWithAmbientGlow = palette.ambient.copy(alpha = 0.10f).compositeOver(surfaces.background)
                 val lineOverGlow = palette.primary.copy(alpha = coreAlpha).compositeOver(bgWithAmbientGlow)
@@ -503,7 +503,7 @@ class DrivingModeTest {
 
     @Test
     fun oscilloscopeDoesNotFreezeOnSameFrameWakeUpAndSettlesToZeroFpsIdle() {
-        var phase by mutableStateOf(DrivingPhase.LISTENING)
+        var phase by mutableStateOf(HandsFreePhase.LISTENING)
         var voiceRmsDb by mutableFloatStateOf(8f)
         var frameCount = 0
         var lastAmplitude = 0f
@@ -513,7 +513,7 @@ class DrivingModeTest {
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
-            DrivingModeOscilloscope(
+            HandsFreeModeOscilloscope(
                 phase = phase,
                 voiceRmsDb = voiceRmsDb,
                 modifier = Modifier.size(320.dp, 180.dp),
@@ -526,7 +526,7 @@ class DrivingModeTest {
                         if (wakeMode == 1) {
                             voiceRmsDb = 8f
                         } else if (wakeMode == 2) {
-                            phase = DrivingPhase.SPEAKING
+                            phase = HandsFreePhase.SPEAKING
                         }
                     }
                 },
@@ -573,7 +573,7 @@ class DrivingModeTest {
 
         // 4. Transition to READY and let residual amplitude decay cleanly to 0 FPS idle rest.
         wakeMode = 0
-        phase = DrivingPhase.READY
+        phase = HandsFreePhase.READY
         voiceRmsDb = 0f
         guard = 0
         while (lastAmplitude > 0f && guard < 300) {
@@ -589,7 +589,7 @@ class DrivingModeTest {
 
         // 5. Waking from 0 FPS idle rest when voice rises in LISTENING must resume immediately.
         composeRule.runOnUiThread {
-            phase = DrivingPhase.LISTENING
+            phase = HandsFreePhase.LISTENING
             voiceRmsDb = 8f
         }
         Snapshot.sendApplyNotifications()
@@ -599,8 +599,8 @@ class DrivingModeTest {
     }
 
     @Test
-    fun drivingModeOverlayForcesDarkSystemBarsInLightThemeAndRestoresOnExit() {
-        var isDriving by mutableStateOf(false)
+    fun handsFreeModeOverlayForcesDarkSystemBarsInLightThemeAndRestoresOnExit() {
+        var isHandsFree by mutableStateOf(false)
         var themePref by mutableStateOf(ThemePreference.LIGHT)
         var agentId by mutableStateOf("agy")
         var hostView: View? = null
@@ -608,16 +608,16 @@ class DrivingModeTest {
         composeRule.setContent {
             RedstartTheme(preference = themePref, agentId = agentId) {
                 hostView = LocalView.current
-                if (isDriving) {
-                    DrivingModeOverlay(
-                        phase = DrivingPhase.READY,
+                if (isHandsFree) {
+                    HandsFreeModeOverlay(
+                        phase = HandsFreePhase.READY,
                         voiceRmsDb = 0f,
                         isPaused = false,
                         agentId = agentId,
                         onCanvasTap = {},
                         onPrimaryTap = {},
                         onTogglePause = {},
-                        onExit = { isDriving = false },
+                        onExit = { isHandsFree = false },
                     )
                 }
             }
@@ -632,20 +632,20 @@ class DrivingModeTest {
         assertTrue(controller.isAppearanceLightStatusBars)
         assertTrue(controller.isAppearanceLightNavigationBars)
 
-        // Entering Driving Mode forces light icons (isAppearanceLight* = false) over OLED dark backdrop.
-        composeRule.runOnIdle { isDriving = true }
+        // Entering Hands-Free Mode forces light icons (isAppearanceLight* = false) over OLED dark backdrop.
+        composeRule.runOnIdle { isHandsFree = true }
         composeRule.waitForIdle()
         assertFalse(controller.isAppearanceLightStatusBars)
         assertFalse(controller.isAppearanceLightNavigationBars)
 
-        // Parent theme recomposition (e.g. agent switch) while Driving Mode is open must NOT revert bars.
+        // Parent theme recomposition (e.g. agent switch) while Hands-Free Mode is open must NOT revert bars.
         composeRule.runOnIdle { agentId = "qwen" }
         composeRule.waitForIdle()
         assertFalse(controller.isAppearanceLightStatusBars)
         assertFalse(controller.isAppearanceLightNavigationBars)
 
-        // Exiting Driving Mode restores Light theme dark icons.
-        composeRule.runOnIdle { isDriving = false }
+        // Exiting Hands-Free Mode restores Light theme dark icons.
+        composeRule.runOnIdle { isHandsFree = false }
         composeRule.waitForIdle()
         assertTrue(controller.isAppearanceLightStatusBars)
         assertTrue(controller.isAppearanceLightNavigationBars)
@@ -656,14 +656,14 @@ class DrivingModeTest {
         assertFalse(controller.isAppearanceLightStatusBars)
         assertFalse(controller.isAppearanceLightNavigationBars)
 
-        composeRule.runOnIdle { isDriving = true }
+        composeRule.runOnIdle { isHandsFree = true }
         composeRule.waitForIdle()
         composeRule.runOnIdle { themePref = ThemePreference.LIGHT }
         composeRule.waitForIdle()
         assertFalse(controller.isAppearanceLightStatusBars)
         assertFalse(controller.isAppearanceLightNavigationBars)
 
-        composeRule.runOnIdle { isDriving = false }
+        composeRule.runOnIdle { isHandsFree = false }
         composeRule.waitForIdle()
         assertTrue(controller.isAppearanceLightStatusBars)
         assertTrue(controller.isAppearanceLightNavigationBars)

@@ -31,7 +31,7 @@ Swipe up from the mic button for a zero-tap, full-screen OLED voice cockpit with
 
 | Speaking · Barge-In Armed (Antigravity) | Listening · Agent-Branded Cockpit (Qwen Code) |
 | :---: | :---: |
-| ![Android Hands-Free Mode Speaking](assets/screenshots/android-driving.png) | ![Android Hands-Free Mode Listening](assets/screenshots/android-driving-listening.png) |
+| ![Android Hands-Free Mode Speaking](assets/screenshots/android-hands-free.png) | ![Android Hands-Free Mode Listening](assets/screenshots/android-hands-free-listening.png) |
 
 > **Join the Android Closed Beta (Google Play):**
 > 1. Join the open tester group: **[redstart-testers@googlegroups.com](https://groups.google.com/g/redstart-testers)**

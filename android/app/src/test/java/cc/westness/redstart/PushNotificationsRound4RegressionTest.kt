@@ -106,7 +106,7 @@ class PushNotificationsRound4RegressionTest {
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val wsUrl = "ws://127.0.0.1:${server.port}/acp"
-            val state = RedstartUiState(activeHostId = hostId, isDrivingMode = false)
+            val state = RedstartUiState(activeHostId = hostId, isHandsFreeMode = false)
             UnifiedPushManager.setHasEnabledPushForHost(app, hostId, true)
             assertFalse(UnifiedPushManager.shouldStartTurnService(app, state))
 
@@ -161,7 +161,7 @@ class PushNotificationsRound4RegressionTest {
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val wsUrl = "ws://127.0.0.1:${server.port}/acp"
-            val state = RedstartUiState(activeHostId = hostId, isDrivingMode = false)
+            val state = RedstartUiState(activeHostId = hostId, isHandsFreeMode = false)
             UnifiedPushManager.setHasEnabledPushForHost(app, hostId, true)
             assertFalse(UnifiedPushManager.shouldStartTurnService(app, state))
 
@@ -216,7 +216,7 @@ class PushNotificationsRound4RegressionTest {
         val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val wsUrl = "ws://127.0.0.1:${server.port}/acp"
-            val state = RedstartUiState(activeHostId = hostId, isDrivingMode = false)
+            val state = RedstartUiState(activeHostId = hostId, isHandsFreeMode = false)
             UnifiedPushManager.setHasEnabledPushForHost(app, hostId, false)
             assertTrue(UnifiedPushManager.shouldStartTurnService(app, state))
 

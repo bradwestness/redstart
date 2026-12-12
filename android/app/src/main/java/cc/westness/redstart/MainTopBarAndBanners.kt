@@ -210,14 +210,14 @@ internal fun RedstartStatusBanners(
             onRetry = retryConnect,
         )
     }
-    if (!state.isDrivingMode) {
+    if (!state.isHandsFreeMode) {
         ServerCompatibilityNotice(
             handshake = state.serverHandshake,
             dismissedKey = state.dismissedCompatibilityKey,
             onDismissSoftBanner = vm::dismissCompatibilityBanner,
             onRetryConnect = retryConnect,
             onOpenHostSettings = vm::openHostManager,
-            suppressDialogs = state.isDrivingMode,
+            suppressDialogs = state.isHandsFreeMode,
             isUpdatingServer = state.isUpdatingServer,
             serverUpdateNotice = state.serverUpdateNotice,
             onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
@@ -250,7 +250,7 @@ internal fun RedstartStatusBanners(
             }
         }
     }
-    if (!state.isDrivingMode && state.attentionInbox.items.isNotEmpty()) {
+    if (!state.isHandsFreeMode && state.attentionInbox.items.isNotEmpty()) {
         AttentionStripBanner(
             inbox = state.attentionInbox,
             activeSessionId = state.sessionId,

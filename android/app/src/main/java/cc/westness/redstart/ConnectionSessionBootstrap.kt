@@ -332,8 +332,8 @@ internal class ConnectionSessionBootstrap(
             }
         }
         if (committed) {
-            rt.voiceCoordinator.resumeDrivingModeListeningIfEligible()
-            rt.fleet.resumeDrivingModeFleetAlertsIfEligible { epoch == rt.connectionEpoch.get() }
+            rt.voiceCoordinator.resumeHandsFreeModeListeningIfEligible()
+            rt.fleet.resumeHandsFreeModeFleetAlertsIfEligible { epoch == rt.connectionEpoch.get() }
             return true
         }
         if (epoch != rt.connectionEpoch.get() || rt.clientHolder.isCleared) {
