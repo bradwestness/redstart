@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-12
 ### Added
 - **Android Bluetooth / Background Media Audio Focus (`android/`):** Added [VoiceAudioFocusManager.kt](android/app/src/main/java/cc/westness/redstart/VoiceAudioFocusManager.kt) using native API 28+ `AudioFocusRequest` (`USAGE_ASSISTANT` + `CONTENT_TYPE_SPEECH`) so entering Hands-Free Mode cleanly pauses Bluetooth/background music and podcasts (`AUDIOFOCUS_GAIN_TRANSIENT`) and resumes them on pause, exit, or backgrounding, while regular Voice Replies and Push-to-Talk smoothly duck media (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), phone-call focus loss pauses Hands-Free Mode and stops TTS, and self-induced `SpeechRecognizer` transient focus handoffs are ignored; configured assistant speech `AudioAttributes` in [VoiceController.kt](android/app/src/main/java/cc/westness/redstart/VoiceController.kt) with unit and coordinator regression tests ([VoiceAudioFocusManagerTest.kt](android/app/src/test/java/cc/westness/redstart/VoiceAudioFocusManagerTest.kt)).
 - **Project Site Demos Page & Reusable Promo Video Skill (`site/`, `.agents/skills/promo-video/`):** Added [demos.html](site/demos.html) embedding the YouTube feature walkthrough playlist via privacy-enhanced `youtube-nocookie.com` (linked from [index.html](site/index.html) and [sitemap.xml](site/sitemap.xml)), and packaged the privacy-safe Web + Android promo video & thumbnail generator skill under [.agents/skills/promo-video/](.agents/skills/promo-video/SKILL.md) (backed by `FLAG_DEBUGGABLE`-only [DebugDemoVoiceHook.kt](android/app/src/main/java/cc/westness/redstart/DebugDemoVoiceHook.kt)).
@@ -755,7 +756,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/bradwestness/redstart/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/bradwestness/redstart/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/bradwestness/redstart/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/bradwestness/redstart/compare/v0.6.1...v0.6.2
