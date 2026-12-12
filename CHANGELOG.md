@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Remote-workspace `ws_*` permission prompts auto-cancelled silently (`redstart-server`):** Host B's permission guard only recognized the hyphenated `mcp__redstart-remote-ws__<tool>` label, so agents that sanitize the server name (`mcp__redstart_remote_ws__ws_exec`, `omp`'s `mcp__redstart_remote_ws_ws_exec`) had their legitimate `ws_*` calls cancelled before reaching the UI. The guard now lives in [remote_ws_permission.rs](crates/redstart-server/src/remote_ws_permission.rs), normalizes `-`/`_` and case, and also exempts a `bash` command that is exactly one `ws_*` shim call with no shell metacharacters outside quotes. Local `bash`/`edit`/`write` calls and chained/expanded commands are still denied; covered by unit tests.
+
 ## [0.6.2] - 2026-12-11
 
 ### Fixed

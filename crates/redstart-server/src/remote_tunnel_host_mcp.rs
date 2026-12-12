@@ -26,6 +26,7 @@ use crate::remote_tunnel_proto::{
     REMOTE_WS_MCP_NAME, REMOTE_WS_SYSTEM_PROMPT, is_idempotent_ws_tool, is_known_ws_tool,
     remote_ws_tool_definitions,
 };
+use crate::remote_ws_permission::should_auto_deny_local_host_permission;
 use crate::server::{RouterState, has_proxy_headers, is_strict_loopback_host};
 
 const WS_RPC_TIMEOUT: Duration = Duration::from_secs(130);
@@ -285,39 +286,6 @@ pub(crate) fn spawn_agent_stdout_forwarder(
             }
         }
     })
-}
-
-fn is_exact_remote_ws_tool_label(raw: &str) -> bool {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if is_known_ws_tool(&trimmed) {
-        return true;
-    }
-    let prefixes = [
-        format!("mcp__{REMOTE_WS_MCP_NAME}__"),
-        format!("{REMOTE_WS_MCP_NAME}/"),
-        format!("{REMOTE_WS_MCP_NAME}:"),
-        format!("{REMOTE_WS_MCP_NAME}."),
-    ];
-    prefixes
-        .iter()
-        .any(|pfx| trimmed.strip_prefix(pfx).is_some_and(is_known_ws_tool))
-}
-
-fn should_auto_deny_local_host_permission(val: &Value) -> bool {
-    let tool_call = val.get("params").and_then(|p| p.get("toolCall"));
-    let name_candidate = tool_call
-        .and_then(|tc| tc.get("toolName").or_else(|| tc.get("title")))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if is_exact_remote_ws_tool_label(name_candidate) {
-        return false;
-    }
-    matches!(
-        tool_call
-            .and_then(|tc| tc.get("kind"))
-            .and_then(Value::as_str),
-        Some("execute" | "edit" | "delete" | "move")
-    )
 }
 
 pub(crate) async fn remote_ws_mcp_handler(
