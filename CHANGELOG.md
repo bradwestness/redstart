@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-11
+
 ### Fixed
 - **Remote-workspace `ws_*` permission prompts auto-cancelled silently (`redstart-server`):** Host B's permission guard only recognized the hyphenated `mcp__redstart-remote-ws__<tool>` label, so agents that sanitize the server name (`mcp__redstart_remote_ws__ws_exec`, `omp`'s `mcp__redstart_remote_ws_ws_exec`) had their legitimate `ws_*` calls cancelled before reaching the UI. The guard now lives in [remote_ws_permission.rs](crates/redstart-server/src/remote_ws_permission.rs), normalizes `-`/`_` and case, and also exempts a `bash` command that is exactly one `ws_*` shim call with no shell metacharacters outside quotes. Local `bash`/`edit`/`write` calls and chained/expanded commands are still denied; covered by unit tests.
 
@@ -727,7 +729,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/bradwestness/redstart/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/bradwestness/redstart/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/bradwestness/redstart/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bradwestness/redstart/compare/v0.5.2...v0.6.0
