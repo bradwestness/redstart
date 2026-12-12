@@ -371,7 +371,7 @@ export function setLiveActivity(label: string | null): void {
         void textEl.offsetWidth;
         textEl.classList.add('is-swapping');
       }
-    } else if (changed || !(pill.dataset && pill.dataset.rsNotice === '1')) {
+    } else if (!(pill.dataset && pill.dataset.rsNotice === '1')) {
       if (pill._rsNoticeTimer !== undefined) clearTimeout(pill._rsNoticeTimer);
       if (pill.dataset) delete pill.dataset.rsNotice;
       pill.hidden = true;
@@ -399,20 +399,29 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
     globalThis.addEventListener('resize', syncTimelineGutter, { passive: true });
   }
   let lastTop = tl.scrollTop;
+  let lastScrollHeight = tl.scrollHeight;
+  let userScrolledUp = false;
   const markUserScrollUp = (): void => {
+    userScrolledUp = true;
     state.autoScrollingUntil = 0;
     clearPendingScrollRaf();
   };
   tl.addEventListener('wheel', (ev: Event) => {
-    if ((ev as WheelEvent).deltaY < 0) markUserScrollUp();
+    const dy = (ev as WheelEvent).deltaY;
+    if (dy < 0) markUserScrollUp();
+    else if (dy > 0) userScrolledUp = false;
   }, { passive: true });
   tl.addEventListener('touchstart', markUserScrollUp, { passive: true });
   tl.addEventListener('scroll', () => {
     const curTop = tl.scrollTop;
-    const scrolledUp = curTop < lastTop - 2;
-    const near = tl.scrollHeight - curTop - tl.clientHeight <= 48;
+    const curHeight = tl.scrollHeight;
+    const scrolledUp = curTop < lastTop;
+    const contentGrew = curHeight > lastScrollHeight;
+    const near = curHeight - curTop - tl.clientHeight <= 48;
     if (scrolledUp && !near && state.isPinnedToBottom) {
       lastTop = curTop;
+      lastScrollHeight = curHeight;
+      userScrolledUp = false;
       state.autoScrollingUntil = 0;
       clearPendingScrollRaf();
       state.isPinnedToBottom = false;
@@ -421,15 +430,20 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
     }
     if (Date.now() < state.autoScrollingUntil) {
       lastTop = curTop;
+      lastScrollHeight = curHeight;
       return;
     }
+    const grewWhilePinned = contentGrew && curTop >= lastTop && !userScrolledUp;
     lastTop = curTop;
-    if (state.isPinnedToBottom && !near && !scrolledUp) {
+    lastScrollHeight = curHeight;
+    if (state.isPinnedToBottom && !near && grewWhilePinned) {
       state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 200);
       tl.scrollTop = tl.scrollHeight;
       lastTop = tl.scrollTop;
+      lastScrollHeight = tl.scrollHeight;
       return;
     }
+    if (near) userScrolledUp = false;
     if (near === state.isPinnedToBottom) return;
     state.isPinnedToBottom = near;
     if (near) state.unseenUpdates = 0;

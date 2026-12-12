@@ -22,7 +22,7 @@ internal class RawNotificationDispatcher(
             is CoreRawNotification.InteractiveResolved -> handleInteractiveResolved(epoch, connHostId, classified)
             CoreRawNotification.AttentionChanged -> rt.attentionCoordinator.refresh(expectedEpoch = epoch)
             is CoreRawNotification.Notify -> handleNotifyAndRefresh(epoch, connHostId, classified)
-            is CoreRawNotification.TurnFinished -> handleRemoteTurnFinishedAndRead(epoch, classified)
+            is CoreRawNotification.TurnFinished -> handleRemoteTurnFinishedAndRead(epoch, connHostId, classified)
             is CoreRawNotification.TurnTelemetry -> handleRawTurnTelemetry(epoch, classified.rawParamsJson)
             is CoreRawNotification.ActiveTurnsChanged -> handleActiveTurnsAndRefresh(epoch, classified.sessionId)
             CoreRawNotification.RefreshSessions -> handleRefreshSessionsAction(epoch)
@@ -41,8 +41,9 @@ internal class RawNotificationDispatcher(
         rt.attentionCoordinator.refresh(expectedEpoch = epoch)
     }
 
-    private fun handleRemoteTurnFinishedAndRead(epoch: Long, ev: CoreRawNotification.TurnFinished) {
-        onRemoteTurnFinished(epoch, ev.sessionId, ev.stopReason)
+    private fun handleRemoteTurnFinishedAndRead(epoch: Long, connHostId: String, ev: CoreRawNotification.TurnFinished) {
+        if (rt.bgIndexer.isIndexing(ev.sessionId, epoch)) return
+        onRemoteTurnFinished(epoch, connHostId, ev.sessionId, ev.stopReason)
         rt.attentionCoordinator.markActiveSessionReadIfForeground(ev.sessionId, expectedEpoch = epoch)
     }
 
@@ -79,23 +80,70 @@ internal class RawNotificationDispatcher(
         }
     }
 
+    fun handleInteractiveResolvedEvent(
+        epoch: Long,
+        connHostId: String,
+        ev: RedstartEvent.InteractiveResolved,
+    ) {
+        applyInteractiveResolved(
+            epoch = epoch,
+            connHostId = connHostId,
+            sessionId = ev.sessionId,
+            kind = ev.kind,
+            requestId = ev.requestId,
+            requestIdJson = ev.requestIdJson,
+            elicitationId = ev.elicitationId,
+        )
+    }
+
     private fun handleInteractiveResolved(
         epoch: Long,
         connHostId: String,
         ev: CoreRawNotification.InteractiveResolved,
     ) {
+        applyInteractiveResolved(
+            epoch = epoch,
+            connHostId = connHostId,
+            sessionId = ev.sessionId,
+            kind = ev.kind,
+            requestId = null,
+            requestIdJson = ev.requestIdJson,
+            elicitationId = ev.elicitationId,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun applyInteractiveResolved(
+        epoch: Long,
+        connHostId: String,
+        sessionId: String,
+        kind: String,
+        requestId: ULong?,
+        requestIdJson: String,
+        elicitationId: String?,
+    ) {
         if (epoch != rt.connectionEpoch.get()) return
-        if (ev.kind == "permission") {
-            ev.requestIdJson.trim('"').toULongOrNull()?.let {
+        if (kind == "permission") {
+            val permId = requestId
+                ?: rt.state.value.items.filterIsInstance<TimelineItem.Permission>()
+                    .firstOrNull { it.rawRequestIdJson == requestIdJson }?.requestId
+                ?: requestIdJson.toULongOrNull()
+            permId?.let {
                 RedstartNotifications.dismissPermissionNotification(rt.application, it, connHostId.ifBlank { null }, rt.state.value.activeAgentId)
             }
         }
-        val matches = ev.sessionId.isBlank() || rt.matchesActiveSessionForEpoch(epoch, ev.sessionId)
-        if (matches && rt.replayBuffer.recordInteractiveResolved(rt.state, ev.sessionId, ev.kind, ev.requestIdJson) { epoch == rt.connectionEpoch.get() }) {
-            if (epoch == rt.connectionEpoch.get()) {
-                rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
-                rt.syncTurnServiceInteractiveStatus()
-            }
+        val matches = sessionId.isBlank() || rt.matchesActiveSessionForEpoch(epoch, sessionId)
+        val recorded = matches && rt.replayBuffer.recordInteractiveResolved(
+            state = rt.state,
+            eventSessionId = sessionId,
+            kind = kind,
+            requestIdJson = requestIdJson,
+            requestId = requestId,
+            elicitationId = elicitationId,
+        ) { epoch == rt.connectionEpoch.get() }
+        if (recorded && epoch == rt.connectionEpoch.get()) {
+            rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+            rt.syncTurnServiceInteractiveStatus()
         }
     }
 
@@ -150,21 +198,76 @@ internal class RawNotificationDispatcher(
         }
     }
 
-    private fun onRemoteTurnFinished(epoch: Long, sid: String, reason: String?) {
+    internal fun finishActiveSessionTurn(
+        epoch: Long,
+        connHostId: String,
+        sid: String,
+        stopReason: String?,
+        triggerSilentSnapshot: Boolean,
+    ) {
+        if (epoch != rt.connectionEpoch.get() || rt.hasActiveLocalPromptFor(sid)) return
+        val buffered = rt.replayBuffer.recordTurnFinishedIfBuffering(sid, stopReason) { epoch == rt.connectionEpoch.get() }
+        if (!buffered && !applyUnbufferedTurnFinish(epoch, connHostId, sid, stopReason, triggerSilentSnapshot)) return
         if (epoch != rt.connectionEpoch.get()) return
-        if (sid.isNotBlank() && sid == rt.state.value.sessionId) {
-            val buffered = rt.replayBuffer.recordTurnFinishedIfBuffering(sid, reason) { epoch == rt.connectionEpoch.get() }
-            if (!buffered) {
-                if (!rt.updateStateForEpoch(epoch) { SessionHistoryReconciler.applyTurnFinished(it, reason) }) return
-                rt.sessionRefresher.refreshCurrentSessionSnapshotSilently(expectedEpoch = epoch)
+        rt.voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = !buffered && !isNonRelistenStopReason(stopReason))
+        rt.gitActions.invalidatePendingPoll()
+        rt.workspaceInspector.refreshWorkspace(expectedEpoch = epoch)
+        rt.refreshSessionsAndWorktrees(expectedEpoch = epoch)
+        rt.sessionRefresher.syncActiveTurns(expectedEpoch = epoch)
+        if (sid.isNotBlank()) rt.sessionRefresher.refreshQueueForSession(sid, expectedEpoch = epoch)
+        rt.stopTurnServiceIfIdle()
+    }
+
+    private fun applyUnbufferedTurnFinish(
+        epoch: Long,
+        connHostId: String,
+        sid: String,
+        stopReason: String?,
+        triggerSilentSnapshot: Boolean,
+    ): Boolean {
+        var snapshot: List<TimelineItem>? = null
+        var cancelledPermIds: List<ULong> = emptyList()
+        var hadOpenInteractive = false
+        var agentId: String? = null
+        val applied = rt.updateStateForEpoch(epoch) { current ->
+            agentId = current.activeAgentId
+            cancelledPermIds = current.items.filterIsInstance<TimelineItem.Permission>()
+                .filter { it.resolvedLabel == null }
+                .map { it.requestId }
+            hadOpenInteractive = cancelledPermIds.isNotEmpty() || current.items.any {
+                it is TimelineItem.Elicitation && it.resolvedLabel == null
             }
-            if (epoch != rt.connectionEpoch.get()) return
-            rt.voiceCoordinator.flushResponseSpeechAndMaybeRelisten(allowAutoRelisten = !buffered && !isNonRelistenStopReason(reason))
-            rt.stopTurnServiceIfIdle()
-            rt.gitActions.invalidatePendingPoll()
-            rt.workspaceInspector.refreshWorkspace(expectedEpoch = epoch)
-            rt.sessionRefresher.refreshQueueForSession(sid, expectedEpoch = epoch)
+            SessionHistoryReconciler.applyTurnFinished(current, stopReason).also { snapshot = it.items }
+        }
+        if (!applied) return false
+        for (permId in cancelledPermIds) {
+            RedstartNotifications.dismissPermissionNotification(rt.application, permId, connHostId.ifBlank { null }, agentId)
+        }
+        if (hadOpenInteractive && epoch == rt.connectionEpoch.get()) {
+            rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        }
+        if (triggerSilentSnapshot) {
+            rt.sessionRefresher.refreshCurrentSessionSnapshotSilently(expectedEpoch = epoch)
         } else if (sid.isNotBlank()) {
+            val itemsToIndex = snapshot.orEmpty()
+            rt.scope.launch(Dispatchers.IO) {
+                if (epoch == rt.connectionEpoch.get()) {
+                    val cur = rt.state.value
+                    val meta = cur.sessions.firstOrNull { it.id == sid }
+                    rt.searchIndex.indexSession(sid, itemsToIndex, connHostId, title = meta?.title, cwd = meta?.cwd ?: cur.cwd)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun onRemoteTurnFinished(epoch: Long, connHostId: String, sid: String, reason: String?) {
+        if (rt.bgIndexer.isIndexing(sid, epoch) || epoch != rt.connectionEpoch.get()) return
+        if (sid.isNotBlank() && sid == rt.state.value.sessionId) {
+            finishActiveSessionTurn(epoch, connHostId, sid, reason, triggerSilentSnapshot = true)
+            return
+        }
+        if (sid.isNotBlank()) {
             if (!rt.updateStateForEpoch(epoch) { it.copy(sessionsAwaitingAttention = it.sessionsAwaitingAttention + sid) }) return
         }
         if (epoch == rt.connectionEpoch.get()) {
@@ -218,11 +321,12 @@ internal class RawNotificationDispatcher(
             agentId = curState.activeAgentId,
         )
         val permItem = TimelineItem.Permission(
-            id = "p-${event.requestId}-${rt.nextLocalId.getAndIncrement()}",
+            id = "p-${event.requestIdJson}-${rt.nextLocalId.getAndIncrement()}",
             requestId = event.requestId,
             title = event.title,
             options = event.options,
             questions = event.questions,
+            rawRequestIdJson = event.requestIdJson,
         )
         val appliedLive = rt.mutateTimeline(
             epoch = epoch,

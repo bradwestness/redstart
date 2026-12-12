@@ -1293,9 +1293,20 @@ done
         .await
         .expect("send hung load");
     assert!(agent.is_loading_session("s-hung"));
+    assert!(agent.has_active_load("s-hung"));
 
-    // Now send a live session/prompt; SessionLoadTracker must clear immediately so live updates
-    // are NOT tagged is_loading=true and are both broadcast live and indexed into SQLite.
+    // Wait until the silent load exceeds STALE_LOAD_IDLE_THRESHOLD (no longer active).
+    let stale_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while agent.has_active_load("s-hung") {
+        assert!(
+            tokio::time::Instant::now() < stale_deadline,
+            "hung session/load never became stale"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Now send a live session/prompt; SessionLoadTracker must clear the stale hung entry so live
+    // updates are NOT tagged is_loading=true and are both broadcast live and indexed into SQLite.
     let mut rx = agent.subscribe();
     let resp = agent
         .call_internal_rpc(

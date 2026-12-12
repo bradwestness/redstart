@@ -91,6 +91,7 @@ sealed interface TimelineItem {
         val options: List<PermissionOption>,
         val questions: List<uniffi.redstart_core.UserQuestionInfo> = emptyList(),
         val resolvedLabel: String? = null,
+        val rawRequestIdJson: String = requestId.toString(),
     ) : TimelineItem
 
     data class Elicitation(

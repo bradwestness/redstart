@@ -239,7 +239,7 @@ object SessionForegroundSync {
         item is TimelineItem.Permission || item is TimelineItem.Elicitation
 
     private fun unresolvedInteractiveKey(item: TimelineItem): String? = when {
-        item is TimelineItem.Permission && item.resolvedLabel == null -> "p:${item.requestId}"
+        item is TimelineItem.Permission && item.resolvedLabel == null -> "p:${item.rawRequestIdJson}"
         item is TimelineItem.Elicitation && item.resolvedLabel == null -> "e:${item.requestIdJson}"
         else -> null
     }
@@ -278,12 +278,12 @@ object SessionForegroundSync {
         current: List<TimelineItem>,
         candidate: List<TimelineItem>,
     ): List<TimelineItem> {
-        val resolvedPerms = HashMap<ULong, String>()
+        val resolvedPerms = HashMap<String, String>()
         val resolvedElicits = HashMap<String, String>()
         for (item in current) {
             when {
                 item is TimelineItem.Permission && item.resolvedLabel != null ->
-                    resolvedPerms[item.requestId] = item.resolvedLabel
+                    resolvedPerms[item.rawRequestIdJson] = item.resolvedLabel
                 item is TimelineItem.Elicitation && item.resolvedLabel != null ->
                     resolvedElicits[item.requestIdJson] = item.resolvedLabel
             }
@@ -292,7 +292,7 @@ object SessionForegroundSync {
         return candidate.map { item ->
             when {
                 item is TimelineItem.Permission && item.resolvedLabel == null ->
-                    resolvedPerms[item.requestId]?.let { item.copy(resolvedLabel = it) } ?: item
+                    resolvedPerms[item.rawRequestIdJson]?.let { item.copy(resolvedLabel = it) } ?: item
                 item is TimelineItem.Elicitation && item.resolvedLabel == null ->
                     resolvedElicits[item.requestIdJson]?.let { item.copy(resolvedLabel = it) } ?: item
                 else -> item
@@ -304,10 +304,10 @@ object SessionForegroundSync {
         current: List<TimelineItem>,
         snapshotItems: List<TimelineItem>,
     ): List<TimelineItem> {
-        val existingPermIds = current.mapNotNull { (it as? TimelineItem.Permission)?.requestId }.toSet()
+        val existingPermIds = current.mapNotNull { (it as? TimelineItem.Permission)?.rawRequestIdJson }.toSet()
         val existingElicitIds = current.mapNotNull { (it as? TimelineItem.Elicitation)?.requestIdJson }.toSet()
         val newPending = snapshotItems.filter {
-            (it is TimelineItem.Permission && it.resolvedLabel == null && it.requestId !in existingPermIds) ||
+            (it is TimelineItem.Permission && it.resolvedLabel == null && it.rawRequestIdJson !in existingPermIds) ||
                 (it is TimelineItem.Elicitation && it.resolvedLabel == null && it.requestIdJson !in existingElicitIds)
         }
         return if (newPending.isEmpty()) current else SessionHostApi.appendLiveDeltas(current, newPending)
@@ -337,7 +337,7 @@ object SessionForegroundSync {
             }
             is TimelineItem.Tool -> "t:${item.toolCallId}:${item.status}:${item.detail?.length ?: 0}"
             is TimelineItem.Subagent -> "s:${item.subagentId}:${item.status}:${item.role}:${item.summary?.length ?: 0}"
-            is TimelineItem.Permission -> "p:${item.requestId}:${item.title}:${item.resolvedLabel.orEmpty()}"
+            is TimelineItem.Permission -> "p:${item.rawRequestIdJson}:${item.title}:${item.resolvedLabel.orEmpty()}"
             is TimelineItem.Elicitation -> "e:${item.requestIdJson}:${item.message.length}:${item.resolvedLabel.orEmpty()}"
             is TimelineItem.SystemDivider -> "d:${item.label}"
         }

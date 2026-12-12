@@ -17,6 +17,7 @@ use crate::agent_frame_security::{is_reserved_host_method, rpc_ids_equal};
 use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp};
 use crate::agent_phase2::{Phase2State, SystemPromptMode};
 use crate::agent_phase3::Phase3State;
+use crate::agent_stream_state::CancelledAsyncSteer;
 use crate::agent_turn_coord::SteerTransitionGuard;
 use crate::mcp_context_tokens::{
     McpContextTokenStore, RpcPrefixCtxTokenGuard, SessionCtxTokenBinding,
@@ -84,29 +85,36 @@ impl CanonicalSessionTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_stdin_line(&self, line: &str) {
-        let dropped = self.observe_stdin_line_with_steer(line, None);
-        drop(dropped);
+        let _ = self.observe_stdin_line_returning(line);
+    }
+
+    #[must_use]
+    pub(crate) fn observe_stdin_line_returning(&self, line: &str) -> Option<CancelledAsyncSteer> {
+        self.observe_stdin_line_with_steer(line, None)
     }
 
     /// Observes a host-generated retry RPC iff `reset_gen == expected_gen`, marking any
     /// fallback `session/prompt` so [`Self::reset`] notifies the client on child crash/restart.
     #[must_use]
-    pub(crate) fn observe_retry_stdin_if_gen(&self, line: &str, expected_gen: u64) -> bool {
-        let (committed, evicted) = self.observe_stdin_inner(line, None, Some(expected_gen), true);
-        drop(evicted);
-        committed
+    pub(crate) fn observe_retry_stdin_if_gen(
+        &self,
+        line: &str,
+        expected_gen: u64,
+    ) -> (bool, Option<CancelledAsyncSteer>) {
+        self.observe_stdin_inner(line, None, Some(expected_gen), true)
     }
 
     /// Observes an outbound JSON-RPC line written to child stdin, optionally binding a
     /// `(expected_preempt_gen, SteerTransitionGuard)` to a `_session/steering` request.
-    /// Returns any evicted or unconsumed guard so callers drop it outside `canonical.inner`.
+    /// Returns any evicted/cancelled async steer so callers settle it outside `canonical.inner`.
     #[must_use]
     pub(crate) fn observe_stdin_line_with_steer(
         &self,
         line: &str,
         steer_ctx: Option<(u64, SteerTransitionGuard)>,
-    ) -> Option<SteerTransitionGuard> {
+    ) -> Option<CancelledAsyncSteer> {
         self.observe_stdin_inner(line, steer_ctx, None, false).1
     }
 
@@ -116,14 +124,15 @@ impl CanonicalSessionTracker {
         mut steer_ctx: Option<(u64, SteerTransitionGuard)>,
         expected_gen: Option<u64>,
         notify_prompt_on_reset: bool,
-    ) -> (bool, Option<SteerTransitionGuard>) {
+    ) -> (bool, Option<CancelledAsyncSteer>) {
         let parsed = serde_json::from_str::<Value>(line).ok();
         let method = parsed
             .as_ref()
             .and_then(|v| v.get("method").and_then(Value::as_str));
         let (Some(value), Some(method)) = (parsed.as_ref(), method) else {
             let ok = expected_gen.is_none_or(|g| self.lock().reset_gen == g);
-            return (ok, steer_ctx.map(|(_, g)| g));
+            drop(steer_ctx);
+            return (ok, None);
         };
         let mut committed = true;
         let evicted = {
@@ -154,7 +163,8 @@ impl CanonicalSessionTracker {
                 )
             }
         };
-        (committed, evicted.or_else(|| steer_ctx.map(|(_, g)| g)))
+        drop(steer_ctx);
+        (committed, evicted)
     }
 
     /// Intercepts inbound `session/set_config_option` for host-managed extensions (`fast_model`).
@@ -195,21 +205,24 @@ impl CanonicalSessionTracker {
                 return CanonicalStdoutAction::Drop;
             }
             let method_owned = method.to_owned();
-            let (action, dropped_guard) = {
+            let (action, completed_guard) = {
                 let mut guard = self.lock();
                 handle_stdout_method(&mut guard, &method_owned, line, &mut value, is_loading)
             };
-            drop(dropped_guard);
+            if let Some(g) = completed_guard {
+                g.set_suppressed_finish("end_turn", false);
+                drop(g);
+            }
             return action;
         }
         let Some(resp_id) = value.get("id").cloned() else {
             return CanonicalStdoutAction::Forward(line);
         };
-        let (action, dropped_guard) = {
+        let (action, cleanup) = {
             let mut guard = self.lock();
             handle_stdout_response(&mut guard, &resp_id, line, &mut value)
         };
-        drop(dropped_guard);
+        cleanup.finish();
         action
     }
 
@@ -403,7 +416,7 @@ pub(crate) fn track_inbound_aux_rpc(
     steer_ctx: &mut Option<(u64, SteerTransitionGuard)>,
     max_reqs: usize,
     max_steers: usize,
-) -> Option<SteerTransitionGuard> {
+) -> Option<CancelledAsyncSteer> {
     use crate::agent_dialect_config::{
         parse_set_config_request, push_bounded, push_bounded_returning,
     };
@@ -426,7 +439,11 @@ pub(crate) fn track_inbound_aux_rpc(
                     steer_guard,
                 );
                 return push_bounded_returning(&mut guard.pending_steer_ids, pending, max_steers)
-                    .and_then(|evicted| evicted.steer_guard);
+                    .map(|evicted| CancelledAsyncSteer {
+                        req_id: evicted.req_id,
+                        steer_guard: evicted.steer_guard,
+                        mark_cancelled: true,
+                    });
             }
         }
         "session/set_config_option" => {

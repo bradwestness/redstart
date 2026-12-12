@@ -11,29 +11,27 @@ pub use crate::agent_discovery::discover_local_agents;
 
 const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(15);
 
-const RESERVED_AGENT_IDS: &[&str] = &[
-    "ui",
-    "pair",
-    "pair.svg",
-    "agents",
-    "mcp",
-    "healthz",
-    "ws",
-    "acp",
-    "api",
-    "assets",
-    "workspace",
-    "host",
-    "favicon.ico",
-];
-
 fn is_valid_agent_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-        && !RESERVED_AGENT_IDS.contains(&id)
+        && !matches!(
+            id,
+            "ui" | "pair"
+                | "pair.svg"
+                | "agents"
+                | "mcp"
+                | "healthz"
+                | "ws"
+                | "acp"
+                | "api"
+                | "assets"
+                | "workspace"
+                | "host"
+                | "favicon.ico"
+        )
 }
 
 /// Static definition of a configured ACP agent backend.
@@ -299,16 +297,20 @@ impl AgentRegistry {
     /// Returns `(agent_id, display_label, handle)` for every currently spawned agent handle.
     #[must_use]
     pub fn running_handles_with_labels(&self) -> Vec<(String, String, AgentHandle)> {
-        let labels: HashMap<String, String> = self
+        let mut labels: HashMap<String, String> = self
             .lock_specs()
             .iter()
             .map(|s| (s.id.clone(), s.label.clone()))
             .collect();
+        self.remote_specs.insert_labels(&mut labels);
         self.lock_handles()
             .iter()
-            .map(|(id, handle)| {
-                let label = labels.get(id).cloned().unwrap_or_else(|| id.clone());
-                (id.clone(), label, handle.clone())
+            .map(|(id, h)| {
+                (
+                    id.clone(),
+                    labels.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    h.clone(),
+                )
             })
             .collect()
     }
@@ -320,7 +322,9 @@ impl AgentRegistry {
         self.lock_specs()
             .iter()
             .find(|s| s.id == key)
-            .map_or_else(|| key.clone(), |s| s.label.clone())
+            .map(|s| s.label.clone())
+            .or_else(|| self.remote_specs.find(&key).map(|r| r.label))
+            .unwrap_or(key)
     }
 
     fn refresh_discovered(&self, force: bool) {
@@ -511,11 +515,7 @@ impl AgentRegistry {
     }
     /// Shuts down all spawned agent processes.
     pub fn shutdown_all(&self) {
-        let guard = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for handle in guard.values() {
+        for handle in self.lock_handles().values() {
             handle.shutdown();
         }
     }
@@ -532,7 +532,6 @@ mod tests {
         assert_eq!(spec.label, "Qwen Code");
         assert_eq!(spec.command, "qwen");
         assert_eq!(spec.args, vec!["--acp"]);
-
         let simple = AgentSpec::parse_cli("agy=agy acp", None).expect("valid simple spec");
         assert_eq!(simple.id, "agy");
         assert_eq!(simple.label, "agy");

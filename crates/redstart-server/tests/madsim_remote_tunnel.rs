@@ -104,7 +104,10 @@ fn sim_dispatch_ws_rpc_req(
             });
         }
         ClientWsRpcPlan::SendImmediate(_, None) => {}
-        ClientWsRpcPlan::AttachExisting(mut rx) => {
+        ClientWsRpcPlan::AttachExisting {
+            epoch,
+            result_rx: mut rx,
+        } => {
             let this = client.clone();
             sim_spawn(async move {
                 let frame = loop {
@@ -115,12 +118,13 @@ fn sim_dispatch_ws_rpc_req(
                         return;
                     }
                 };
-                if let Some(out) = this.current_outbound() {
+                if let Some(out) = this.current_outbound_for_epoch(epoch) {
                     let _ = out.send(frame).await;
                 }
             });
         }
         ClientWsRpcPlan::Execute {
+            epoch,
             handler,
             cancel_rx,
             result_tx,
@@ -128,7 +132,8 @@ fn sim_dispatch_ws_rpc_req(
             let this = client.clone();
             sim_spawn(async move {
                 let outcome = handler.execute(session_id, tool, args, cancel_rx).await;
-                let (out, frame) = this.finish_ws_rpc_req(rpc_id, idempotent, outcome, &result_tx);
+                let (out, frame) =
+                    this.finish_ws_rpc_req(rpc_id, idempotent, epoch, outcome, &result_tx);
                 if let Some(out) = out {
                     let _ = out.send(frame).await;
                 }

@@ -1,6 +1,16 @@
 /** Persistent prompt queue CRUD, optimistic queueing, steering/dedupe, and tray rendering. */
-import { apiGet, apiPost, authHeaders } from '@rs/api';
-import { $, escapeHtml, getBasePrefix, isRecord, lucideSvg } from '@rs/dom';
+import { apiGet, ApiHttpError, apiPost, authHeaders } from '@rs/api';
+import {
+  buildQueueBlocks,
+  coerceQueueEntry,
+  dedupeSteeredUserBubble,
+  parseQueuedRecordForEdit,
+  type QueueBlocksResult,
+  type QueueContentBlock,
+  type QueuePromptEntry,
+  restoreFailedComposerDraft,
+} from '@rs/attachments';
+import { $, escapeHtml, getBasePrefix, getErrorMessage, isRecord, lucideSvg } from '@rs/dom';
 import {
   clearSessionActiveTurn,
   renderPlanBar,
@@ -10,51 +20,28 @@ import {
 } from '@rs/plan';
 import { appHooks, scheduleRenderTimeline, showTransientNotice, state } from '@rs/state';
 import { setLiveActivity } from '@rs/timeline';
-import type {
-  PendingFile,
-  PendingImage,
-  QueuedPrompt,
-  TimelineItem,
-  UserAttachment,
-} from '@rs/types';
-import {
-  mergeUserAttachments,
-  parseUserAttachments,
-  stripAttachmentTrailers,
-} from '@rs/user_attachments';
+import type { QueuedPrompt } from '@rs/types';
+import { parseUserAttachments } from '@rs/user_attachments';
 
-export interface QueuePromptEntry {
-  text?: string;
-  images?: PendingImage[];
-  files?: PendingFile[];
-}
-
-export type QueueContentBlock =
-  | { type: 'image'; mimeType: string; data: string }
-  | { type: 'audio'; mimeType?: string; data?: string }
-  | { type: 'resource'; resource: { uri: string; mimeType: string; text: string } }
-  | { type: 'text'; text: string };
-
-export interface QueueBlocksResult {
-  blocks: QueueContentBlock[];
-  combinedText: string;
-  attachCount: number;
-}
+export { buildQueueBlocks, dedupeSteeredUserBubble };
+export type { QueueBlocksResult, QueueContentBlock, QueuePromptEntry };
 
 let optimisticQueueSeq = 0;
 
-function isPendingImage(v: unknown): v is PendingImage {
-  return isRecord(v) && typeof v.name === 'string' && typeof v.mimeType === 'string' &&
-    typeof v.data === 'string';
-}
-const isPendingFile = (v: unknown): v is PendingFile => isRecord(v) && typeof v.name === 'string';
-
-function coerceQueueEntry(payload: Record<string, unknown>): QueuePromptEntry {
-  return {
-    text: typeof payload.text === 'string' ? payload.text : '',
-    images: Array.isArray(payload.images) ? payload.images.filter(isPendingImage) : [],
-    files: Array.isArray(payload.files) ? payload.files.filter(isPendingFile) : [],
-  };
+function restoreQueuedItemOnError(
+  sid: string | null,
+  item: QueuedPrompt | null,
+  idx: number,
+  msg: string,
+): void {
+  if (item) {
+    item._cancelled = false;
+    const cur = getSessionQueue(sid);
+    if (!cur.some((it) => it.id === item.id)) cur.splice(Math.min(idx, cur.length), 0, item);
+    renderPromptQueue();
+  }
+  showTransientNotice(msg, 4500);
+  void fetchSessionQueue(sid);
 }
 
 function deleteServerQueuedItem(id: string): Promise<Response> {
@@ -72,41 +59,6 @@ export function getSessionQueue(sid: string | null): QueuedPrompt[] {
     state.promptQueues.set(sid, q);
   }
   return q;
-}
-
-export function buildQueueBlocks(entry: QueuePromptEntry): QueueBlocksResult {
-  const images = entry.images || [];
-  const files = entry.files || [];
-  const blocks: QueueContentBlock[] = images.map((img) => ({
-    type: 'image',
-    mimeType: img.mimeType,
-    data: img.data,
-  }));
-  const uploadedNotes: string[] = [];
-  let attachCount = images.length;
-  for (const f of files) {
-    if (f.uploading || f.error) continue;
-    attachCount += 1;
-    if (f.kind === 'audio') {
-      blocks.push({ type: 'audio', mimeType: f.mimeType, data: f.data });
-    } else if (f.kind === 'uploaded' && f.serverPath) {
-      uploadedNotes.push(
-        `[Attached file: ${f.serverPath} (${f.mimeType || 'application/octet-stream'})]`,
-      );
-    } else {
-      blocks.push({
-        type: 'resource',
-        resource: {
-          uri: `attachment://${encodeURIComponent(f.name)}`,
-          mimeType: f.mimeType || 'text/plain',
-          text: f.text || '',
-        },
-      });
-    }
-  }
-  const combinedText = [entry.text || '', ...uploadedNotes].filter(Boolean).join('\n');
-  if (combinedText) blocks.push({ type: 'text', text: combinedText });
-  return { blocks, combinedText, attachCount };
 }
 
 export function mergeServerQueueWithLocalPending(
@@ -189,25 +141,66 @@ export async function enqueuePrompt(sid: string | null, entry: QueuePromptEntry)
     if (optimisticItem._cancelled && createdId) {
       await deleteServerQueuedItem(createdId).catch(() => {});
     } else if (optimisticItem._sendNowRequested && createdId) {
-      await apiPost(`/api/queue/${encodeURIComponent(createdId)}/send-now`, {}).catch(() => {});
+      try {
+        await apiPost(`/api/queue/${encodeURIComponent(createdId)}/send-now`, {});
+      } catch (sendErr) {
+        if (state.sessionId === sid && state.activityLabel === 'Steering…') setLiveActivity(null);
+        if (!(sendErr instanceof ApiHttpError && sendErr.status === 404)) {
+          showTransientNotice(
+            `Send now failed: ${getErrorMessage(sendErr, 'Could not send prompt')}`,
+            4500,
+          );
+        }
+        void syncActiveTurns();
+      }
     }
     await fetchSessionQueue(sid);
-  } catch {
+  } catch (err) {
+    const wasCancelled = Boolean(optimisticItem._cancelled);
     optimisticItem._enqueueing = false;
+    optimisticItem._cancelled = true;
+    const curQ = getSessionQueue(sid);
+    const optIdx = curQ.indexOf(optimisticItem);
+    if (optIdx >= 0) curQ.splice(optIdx, 1);
+    renderPromptQueue();
+    if (optimisticItem._sendNowRequested) {
+      if (state.sessionId === sid && state.activityLabel === 'Steering…') setLiveActivity(null);
+      void syncActiveTurns();
+    }
+    if (!wasCancelled) {
+      restoreFailedComposerDraft(entry.text || '', entry.images || [], entry.files || [], sid);
+      showTransientNotice(`Queue failed: ${getErrorMessage(err, 'Could not queue prompt')}`, 4500);
+    }
   }
 }
 
 export async function removeQueuedPrompt(sid: string | null, id: string): Promise<void> {
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
-  if (idx >= 0) {
-    const existing = q[idx];
-    if (existing) existing._cancelled = true;
-    q.splice(idx, 1);
-  }
+  const removed = idx >= 0 ? (q.splice(idx, 1)[0] ?? null) : null;
+  if (removed) removed._cancelled = true;
   renderPromptQueue();
-  if (!String(id).startsWith('pending-')) {
-    await deleteServerQueuedItem(id).catch(() => {});
+  if (String(id).startsWith('pending-')) return;
+  try {
+    const res = await deleteServerQueuedItem(id);
+    if (res.status === 404) {
+      void fetchSessionQueue(sid);
+      void syncActiveTurns();
+    } else if (!res.ok) {
+      restoreQueuedItemOnError(
+        sid,
+        removed,
+        idx,
+        `Could not remove queued prompt (HTTP ${res.status})`,
+      );
+    }
+  } catch (err) {
+    restoreQueuedItemOnError(
+      sid,
+      removed,
+      idx,
+      `Could not remove queued prompt: ${getErrorMessage(err, 'network error')}`,
+    );
   }
 }
 
@@ -219,39 +212,75 @@ export async function editQueuedPrompt(sid: string | null, id: string): Promise<
   if (!item) return;
   item._cancelled = true;
   renderPromptQueue();
+  let restoredText = item.text;
+  let restoredImages = item.images || [];
+  let restoredFiles = item.files || [];
   if (!String(id).startsWith('pending-')) {
     try {
       const res = await deleteServerQueuedItem(id);
-      if (res && res.status === 404) {
+      if (res.status === 404) {
         void fetchSessionQueue(sid);
         void syncActiveTurns();
         return;
       }
-    } catch {
-      /* ignore network error */
+      if (!res.ok) {
+        restoreQueuedItemOnError(
+          sid,
+          item,
+          idx,
+          `Could not edit queued prompt (HTTP ${res.status})`,
+        );
+        return;
+      }
+      const rawText = await res.text().catch(() => '');
+      if (rawText.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(rawText);
+          if (isRecord(parsed)) {
+            const rec = parseQueuedRecordForEdit(parsed, {
+              text: restoredText,
+              images: restoredImages,
+              files: restoredFiles,
+            });
+            ({ text: restoredText, images: restoredImages, files: restoredFiles } = rec);
+          }
+        } catch { /* keep summary text on malformed body */ }
+      }
+    } catch (err) {
+      restoreQueuedItemOnError(
+        sid,
+        item,
+        idx,
+        `Could not edit queued prompt: ${getErrorMessage(err, 'network error')}`,
+      );
+      return;
     }
   }
   if (state.sessionId !== sid) {
     if (sid) {
       const prev = state.drafts.get(sid) || { text: '', images: [], files: [] };
       state.drafts.set(sid, {
-        text: prev.text.trim() ? `${item.text}\n${prev.text}` : item.text,
-        images: prev.images.concat(item.images || []),
-        files: prev.files.concat(item.files || []),
+        text: restoredText && prev.text.trim()
+          ? `${restoredText}\n${prev.text}`
+          : (restoredText || prev.text),
+        images: prev.images.concat(restoredImages),
+        files: prev.files.concat(restoredFiles),
       });
     }
     return;
   }
   const inp = $<HTMLTextAreaElement>('rs-prompt-input');
   if (inp) {
-    inp.value = inp.value.trim() ? `${item.text}\n${inp.value}` : item.text;
+    inp.value = restoredText && inp.value.trim()
+      ? `${restoredText}\n${inp.value}`
+      : (restoredText || inp.value);
     inp.focus();
     try {
       inp.setSelectionRange(inp.value.length, inp.value.length);
     } catch { /* ignore */ }
   }
-  if (item.images?.length) state.pendingImages = state.pendingImages.concat(item.images);
-  if (item.files?.length) state.pendingFiles = state.pendingFiles.concat(item.files);
+  if (restoredImages.length) state.pendingImages = state.pendingImages.concat(restoredImages);
+  if (restoredFiles.length) state.pendingFiles = state.pendingFiles.concat(restoredFiles);
   appHooks.renderPendingAttachments();
   appHooks.syncComposerActionButton();
 }
@@ -273,20 +302,33 @@ export async function sendQueuedPromptNow(sid: string | null, id: string): Promi
     if (tl) tl.scrollTop = tl.scrollHeight;
   }
   if (!String(id).startsWith('pending-')) {
+    if (sid) state.localPromptSessions.delete(sid);
+    const wsSeqBefore = state.wsLiveEventSeq || 0;
+    const activeSeqBefore = state.activeTurnsSeq || 0;
     try {
       await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});
-      if (state.sessionId === sid) {
+      if (
+        state.sessionId === sid &&
+        (state.wsLiveEventSeq || 0) === wsSeqBefore &&
+        (state.activeTurnsSeq || 0) === activeSeqBefore
+      ) {
         setSessionActiveTurn(sid, 'Steering…', state.activeAgentId);
         setLiveActivity('Steering…');
       }
-    } catch {
-      // A 404 usually means the host drain_loop already popped & started dispatching this item.
+    } catch (err) {
+      if (!(err instanceof ApiHttpError && err.status === 404)) {
+        showTransientNotice(
+          `Send now failed: ${getErrorMessage(err, 'Could not send prompt')}`,
+          4500,
+        );
+      }
       void fetchSessionQueue(sid);
       void syncActiveTurns();
     }
     return;
   }
   if (item && item._enqueueing) {
+    if (sid) state.localPromptSessions.delete(sid);
     item._sendNowRequested = true;
     if (state.sessionId === sid) {
       setSessionActiveTurn(sid, 'Steering…', state.activeAgentId);
@@ -309,57 +351,15 @@ export function drainPromptQueue(sid: string | null): void {
   if (sid) void fetchSessionQueue(sid);
 }
 
-function hasFollowingTurnBody(list: readonly TimelineItem[], idx: number): boolean {
-  for (let k = idx + 1; k < list.length; k += 1) {
-    const next = list[k];
-    if (next && (next.type === 'agent' || next.type === 'tool' || next.type === 'subagent')) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function matchesQueuedPromptCandidate(
-  list: readonly TimelineItem[],
-  idx: number,
-  trimmed: string,
-  attachments?: readonly UserAttachment[],
-): boolean {
-  const it = list[idx];
-  if (!it || it.type !== 'user') return false;
-  const itTrimmed = stripAttachmentTrailers(String(it.body || ''));
-  if (trimmed) return itTrimmed === trimmed;
-  if (!it._steered || itTrimmed || hasFollowingTurnBody(list, idx)) return false;
-  if (!attachments?.length) return Boolean(it.attachments?.length);
-  return Boolean(it.attachments?.length) && it.attachments?.[0]?.kind === attachments[0]?.kind;
-}
-
-export function dedupeSteeredUserBubble(
-  list: TimelineItem[] | null | undefined,
-  body: string,
-  attachments?: readonly UserAttachment[],
-): boolean {
-  if (!Array.isArray(list)) return false;
-  const trimmed = stripAttachmentTrailers(String(body || ''));
-  const tailStart = Math.max(0, list.length - 4);
-  for (let i = list.length - 1; i >= tailStart; i -= 1) {
-    const it = list[i];
-    if (it && it.type === 'user' && matchesQueuedPromptCandidate(list, i, trimmed, attachments)) {
-      it._steered = false;
-      const merged = mergeUserAttachments(it.attachments, attachments);
-      if (merged.length) it.attachments = merged;
-      return true;
-    }
-  }
-  return false;
-}
-
 export function handleQueuedDispatchedAction(params: Record<string, unknown>): void {
   const targetSid = typeof params.sessionId === 'string' ? params.sessionId : '';
   const body = (typeof params.text === 'string' ? params.text : '') ||
     (typeof params.displayLabel === 'string' ? params.displayLabel : '');
   const attachments = parseUserAttachments(params.attachments);
-  if (targetSid) setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
+  if (targetSid) {
+    state.localPromptSessions.delete(targetSid);
+    setSessionActiveTurn(targetSid, 'Thinking…', state.activeAgentId);
+  }
   if (targetSid && targetSid === state.sessionId) {
     const targetItems = state.isReplaying && Array.isArray(state.replayBuffer)
       ? state.replayBuffer
@@ -464,9 +464,12 @@ export function renderPromptQueue(): void {
   }
 }
 
-appHooks.renderPromptQueue = renderPromptQueue;
-appHooks.syncPromptQueueView = () => renderPromptQueue();
-appHooks.drainPromptQueue = drainPromptQueue;
-appHooks.enqueuePrompt = (sid, payload) => enqueuePrompt(sid, coerceQueueEntry(payload));
-appHooks.fetchSessionQueue = fetchSessionQueue;
-appHooks.mergeServerQueueWithLocalPending = mergeServerQueueWithLocalPending;
+Object.assign(appHooks, {
+  renderPromptQueue,
+  syncPromptQueueView: () => renderPromptQueue(),
+  drainPromptQueue,
+  enqueuePrompt: (sid: string, payload: Record<string, unknown>) =>
+    enqueuePrompt(sid, coerceQueueEntry(payload)),
+  fetchSessionQueue,
+  mergeServerQueueWithLocalPending,
+});

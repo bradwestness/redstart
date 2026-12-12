@@ -5,6 +5,7 @@ mod phase2;
 mod phase3;
 mod tool_detail;
 mod usage;
+mod user_chunk;
 
 pub use elicitation::{
     ElicitationField, ElicitationOption, ElicitationPrompt, QueuedPromptSnapshotItem,
@@ -31,6 +32,7 @@ pub use phase3::{
 };
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
+pub use user_chunk::{is_user_message_chunk, parse_user_text_delta};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -802,22 +804,6 @@ pub fn format_rpc_error(err: &Value) -> String {
     err.to_string()
 }
 
-/// Extracts user prompt text delta from `user_message_chunk` (emitted during `session/load` replay).
-#[must_use]
-pub fn parse_user_text_delta(notification: &Value) -> Option<(String, String)> {
-    if notification.get("method")?.as_str()? != "session/update" {
-        return None;
-    }
-    let params = notification.get("params")?;
-    let session_id = params.get("sessionId")?.as_str()?.to_owned();
-    let update = params.get("update")?;
-    if update.get("sessionUpdate")?.as_str()? != "user_message_chunk" {
-        return None;
-    }
-    let text = update.get("content")?.get("text")?.as_str()?.to_owned();
-    Some((session_id, text))
-}
-
 /// Extracts text delta from a `session/update` ACP notification when present.
 #[must_use]
 pub fn parse_session_text_delta(notification: &Value) -> Option<(String, String)> {
@@ -972,7 +958,9 @@ pub const MAX_JSONRPC_STRING_ID_BYTES: usize = 256;
 /// Maximum serialized JSON byte length accepted for an inbound JSON-RPC `id`.
 pub const MAX_JSONRPC_ID_JSON_BYTES: usize = 2048;
 
-pub(crate) fn serialize_valid_jsonrpc_id(id: &Value) -> Option<String> {
+/// Validates and canonically serializes an inbound JSON-RPC `id` (integer or bounded string).
+#[must_use]
+pub fn serialize_valid_jsonrpc_id(id: &Value) -> Option<String> {
     let valid = match id {
         Value::String(s) => s.len() <= MAX_JSONRPC_STRING_ID_BYTES,
         Value::Number(n) => n.is_u64() || n.is_i64(),

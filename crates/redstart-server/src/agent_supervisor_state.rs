@@ -113,11 +113,13 @@ impl SupervisorState {
         expected_gen: u64,
         is_native_steer: bool,
     ) -> bool {
-        if *self.child_gen_tx.borrow() != expected_gen
-            || !self
-                .canonical
-                .observe_retry_stdin_if_gen(&line, expected_gen)
-        {
+        if *self.child_gen_tx.borrow() != expected_gen {
+            return false;
+        }
+        let (ok, cancelled_steer) = self
+            .canonical
+            .observe_retry_stdin_if_gen(&line, expected_gen);
+        if !ok {
             return false;
         }
         self.live_empty.observe_stdin_line(&line);
@@ -125,6 +127,11 @@ impl SupervisorState {
         let sent = self
             .active_turns
             .observe_stdin_if_gen_and_commit(expected_gen, line, |l| permit.send(l));
+        if let Some(parked) = cancelled_steer {
+            parked.settle(&self.pending_rpcs, |reply| {
+                self.broadcast_synthetic_rpc_reply(reply);
+            });
+        }
         sent || is_native_steer
     }
 
@@ -341,6 +348,7 @@ impl SupervisorState {
         if let Some(sidecar) = sidecar_opt
             && !is_loading
         {
+            self.pending_rpcs.try_resolve(&sidecar);
             let seq = self.replay_ring.record_if_session_update(&sidecar);
             let _ = self.stdout_tx.send(OutboundFrame {
                 seq,

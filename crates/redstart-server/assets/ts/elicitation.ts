@@ -245,7 +245,11 @@ export function handleElicitationMessage(msg: unknown): boolean {
         if (e && e.elicitationId === targetId) markInteractiveResolved(sid, 'e', e.requestId);
       }
       removePendingElicitation(sid, (e) => e.elicitationId === targetId);
-      clearSessionNeedsInput(sid);
+      if (
+        !(state.pendingPermissions.get(sid)?.length || state.pendingElicitations.get(sid)?.length)
+      ) {
+        clearSessionNeedsInput(sid);
+      }
     }
     if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
     const changed = markInteractiveItemsResolvedForSession(
@@ -286,7 +290,11 @@ export function respondElicitation(
     markInteractiveResolved(sid, 'e', item.requestId);
     if (item.elicitationId) markInteractiveResolved(sid, 'eid', item.elicitationId);
     removePendingElicitation(sid, (e) => e.requestId === item.requestId);
-    clearSessionNeedsInput(sid);
+    if (
+      !(state.pendingPermissions.get(sid)?.length || state.pendingElicitations.get(sid)?.length)
+    ) {
+      clearSessionNeedsInput(sid);
+    }
   }
   markInteractiveItemsResolvedForSession(
     sid,
@@ -294,7 +302,7 @@ export function respondElicitation(
     item.resolved,
   );
   if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
-  setLiveActivity(action === 'accept' ? 'Working…' : (state.isGenerating ? 'Working…' : null));
+  resumeWaitingActivityIfIdle(sid);
   appHooks.syncComposerActionButton();
   syncTabStatus();
   renderTimeline();

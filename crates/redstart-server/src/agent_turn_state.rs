@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::time::Instant;
@@ -171,6 +172,39 @@ impl ActiveTurnState {
             .or_insert_with(|| ActiveTurnEntry::new(label));
         entry.touch(label);
         entry
+    }
+}
+
+/// Lightweight non-owning handle to clear stale `suppressed_finish` outside `canonical.inner`.
+pub(crate) struct SteerFinishHandle {
+    inner: Arc<Mutex<ActiveTurnState>>,
+    session_id: String,
+    reset_gen: u64,
+}
+
+impl SteerFinishHandle {
+    pub(crate) fn new(
+        inner: Arc<Mutex<ActiveTurnState>>,
+        session_id: String,
+        reset_gen: u64,
+    ) -> Self {
+        Self {
+            inner,
+            session_id,
+            reset_gen,
+        }
+    }
+
+    pub(crate) fn clear_suppressed_finish(self) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.reset_gen == self.reset_gen
+            && let Some(entry) = state.entries.get_mut(&self.session_id)
+        {
+            entry.suppressed_finish = None;
+        }
     }
 }
 

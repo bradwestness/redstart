@@ -72,17 +72,7 @@ impl DurableRunCoordinator {
     }
 
     pub(crate) async fn db(&self) -> Option<ServerDb> {
-        self.db
-            .get_or_try_init(|| async {
-                let path = ServerDb::default_path();
-                match ServerDb::open(&path).await {
-                    Ok(db) => Ok(db),
-                    Err(_) => ServerDb::open_in_memory().await,
-                }
-            })
-            .await
-            .ok()
-            .cloned()
+        crate::server_state::get_or_init_db(&self.db).await.cloned()
     }
 
     /// Reconciles any `running` runs stranded by a server reboot, crash, or self-update.

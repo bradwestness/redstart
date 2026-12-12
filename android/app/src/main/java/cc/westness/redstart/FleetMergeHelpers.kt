@@ -169,26 +169,87 @@ internal object FleetMergeHelpers {
     ): List<FleetSearchHitUi> {
         val merged = LinkedHashMap<String, FleetSearchHitUi>()
         val hostById = snap.savedHosts.associateBy { it.id }
-        remoteHits.forEach { merged[it.compositeKey] = it }
+        val activeUrlKey = canonicalHostKey(snap.url)
+        val selfSessionsById = snap.sessions.associateBy { it.id }
+
+        remoteHits.forEach { hit ->
+            val hostKey = canonicalSearchHostKey(snap, activeUrlKey, hit.hostId, hit.hostWsUrl, hit.hostWebUrl, hit.isSelf)
+            merged["$hostKey:${hit.sessionId}"] = enrichSelfSearchHit(hit, selfSessionsById)
+        }
         localHits.forEach { lh ->
-            val saved = hostById[lh.hostId]
-            val hostName = saved?.name ?: if (lh.hostId == snap.activeHostId) snap.hostName else lh.hostId
-            val wsUrl = saved?.baseUrl ?: if (lh.hostId == snap.activeHostId) snap.url else ""
-            val key = "${lh.hostId}:${lh.sessionId}"
-            if (key !in merged) {
-                merged[key] = FleetSearchHitUi(
-                    hostId = lh.hostId,
-                    hostName = hostName,
-                    hostWebUrl = if (wsUrl.isNotBlank()) toWebUrl(wsUrl) else "",
-                    hostWsUrl = wsUrl,
-                    isSelf = lh.hostId == snap.activeHostId,
-                    sessionId = lh.sessionId,
-                    snippet = lh.snippet,
-                    fromLocalIndex = true,
-                )
-            }
+            val (key, entry) = buildLocalSearchHitEntry(snap, hostById, activeUrlKey, selfSessionsById, lh)
+            if (key !in merged) merged[key] = entry
         }
         return merged.values.toList()
+    }
+
+    private fun canonicalSearchHostKey(
+        snap: RedstartUiState,
+        activeUrlKey: String,
+        hostId: String,
+        wsUrl: String,
+        webUrl: String,
+        isSelf: Boolean,
+    ): String {
+        if (isSelf || hostId == snap.activeHostId || hostId == SessionSearchIndex.DEFAULT_HOST_ID) return "self"
+        val matched = findSavedHost(snap, hostId, wsUrl, webUrl)
+        if (matched != null) return if (matched.id == snap.activeHostId) "self" else "saved:${matched.id}"
+        val urlKey = canonicalHostKey(wsUrl).ifBlank { canonicalHostKey(webUrl) }
+        if (urlKey.isNotBlank()) return if (urlKey == activeUrlKey) "self" else "url:$urlKey"
+        return "id:$hostId"
+    }
+
+    private fun enrichSelfSearchHit(
+        hit: FleetSearchHitUi,
+        selfSessionsById: Map<String, uniffi.redstart_core.SessionInfo>,
+    ): FleetSearchHitUi {
+        if (!hit.isSelf) return hit
+        val local = selfSessionsById[hit.sessionId] ?: return hit
+        val title = hit.sessionTitle?.takeIf { it.isNotBlank() } ?: local.title
+        val cwd = hit.cwd?.takeIf { it.isNotBlank() } ?: local.cwd
+        return hit.copy(sessionTitle = title, cwd = cwd)
+    }
+
+    private fun isLocalHitSelf(
+        snap: RedstartUiState,
+        activeUrlKey: String,
+        hostId: String,
+        saved: SavedHostProfile?,
+    ): Boolean {
+        if (hostId == snap.activeHostId || hostId == SessionSearchIndex.DEFAULT_HOST_ID) return true
+        if (saved == null) return false
+        return saved.id == snap.activeHostId ||
+            (activeUrlKey.isNotBlank() && canonicalHostKey(saved.baseUrl) == activeUrlKey)
+    }
+
+    private fun buildLocalSearchHitEntry(
+        snap: RedstartUiState,
+        hostById: Map<String, SavedHostProfile>,
+        activeUrlKey: String,
+        selfSessionsById: Map<String, uniffi.redstart_core.SessionInfo>,
+        lh: LocalFleetSearchHit,
+    ): Pair<String, FleetSearchHitUi> {
+        val saved = hostById[lh.hostId]
+            ?: snap.savedHosts.firstOrNull { !it.serverHostId.isNullOrBlank() && it.serverHostId == lh.hostId }
+        val isSelf = isLocalHitSelf(snap, activeUrlKey, lh.hostId, saved)
+        val wsUrl = saved?.baseUrl ?: if (isSelf) snap.url else ""
+        val webUrl = if (wsUrl.isNotBlank()) toWebUrl(wsUrl) else ""
+        val hostName = saved?.name ?: if (isSelf) snap.hostName.ifBlank { "This host" } else lh.hostId
+        val hostKey = canonicalSearchHostKey(snap, activeUrlKey, lh.hostId, wsUrl, webUrl, isSelf)
+        val selfSession = if (isSelf) selfSessionsById[lh.sessionId] else null
+        val entry = FleetSearchHitUi(
+            hostId = saved?.serverHostId?.takeIf { it.isNotBlank() } ?: lh.hostId,
+            hostName = hostName,
+            hostWebUrl = webUrl,
+            hostWsUrl = wsUrl,
+            isSelf = isSelf,
+            sessionId = lh.sessionId,
+            sessionTitle = lh.title ?: selfSession?.title,
+            cwd = lh.cwd ?: selfSession?.cwd,
+            snippet = lh.snippet,
+            fromLocalIndex = true,
+        )
+        return "$hostKey:${lh.sessionId}" to entry
     }
 
     fun findSavedHost(

@@ -318,7 +318,7 @@ internal object ElicitationStateReducers {
         list: MutableList<TimelineItem>,
         item: TimelineItem.Permission,
     ) {
-        val idx = list.indexOfFirst { it is TimelineItem.Permission && it.requestId == item.requestId }
+        val idx = list.indexOfFirst { it is TimelineItem.Permission && it.rawRequestIdJson == item.rawRequestIdJson }
         if (idx >= 0) {
             val existing = list[idx] as TimelineItem.Permission
             list[idx] = item.copy(

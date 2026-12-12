@@ -269,3 +269,55 @@ impl Drop for PendingPromptGuard {
         }
     }
 }
+
+impl super::StartedAgentPrompt {
+    /// Awaits completion of a fire-and-forget host prompt (e.g. mid-session handoff seed turn)
+    /// using liveness-aware idle/max timeouts rather than a fixed wall-clock cancel deadline.
+    pub(crate) async fn await_with_liveness(mut self, agent: &AgentHandle) -> Result<(), String> {
+        use crate::agent_prompt_wait::{
+            LIVENESS_POLL_INTERVAL, PROMPT_IDLE_TIMEOUT, PROMPT_MAX_DURATION, WaitReplyOutcome,
+            await_prompt_reply_with_liveness,
+        };
+        drop(self.rx);
+        let session_id = self.session_id.clone();
+        match await_prompt_reply_with_liveness(
+            self.rpc_rx,
+            &mut self.gen_rx,
+            self.start_gen,
+            None,
+            PROMPT_IDLE_TIMEOUT,
+            PROMPT_MAX_DURATION,
+            LIVENESS_POLL_INTERVAL,
+            || agent.is_prompt_still_alive(&session_id, PROMPT_IDLE_TIMEOUT),
+        )
+        .await
+        {
+            WaitReplyOutcome::Reply(val) => {
+                self.guard.disarm();
+                if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                    return Err(extract_error_detail(err));
+                }
+                Ok(())
+            }
+            WaitReplyOutcome::ChildRestarted => {
+                self.guard.mark_child_restarted();
+                Err("agent child process restarted".to_owned())
+            }
+            WaitReplyOutcome::ChannelClosed => {
+                self.guard.mark_child_restarted();
+                Err("internal RPC waiter closed unexpectedly".to_owned())
+            }
+            WaitReplyOutcome::TimedOut => {
+                self.guard.cancel_and_cleanup().await;
+                Err(format!(
+                    "timed out waiting for idle `{}` response",
+                    self.prompt_id
+                ))
+            }
+            WaitReplyOutcome::Preempted => {
+                self.guard.cancel_and_cleanup().await;
+                Err(format!("prompt `{}` preempted", self.prompt_id))
+            }
+        }
+    }
+}

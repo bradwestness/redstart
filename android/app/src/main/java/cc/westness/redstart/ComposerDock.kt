@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -69,6 +70,7 @@ internal fun ComposerDock(
     haptics: HapticFeedback,
     onRequestMicPermission: () -> Unit,
     onEnterDrivingMode: () -> Unit,
+    onComposerFocusChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -139,6 +141,7 @@ internal fun ComposerDock(
         onSend = sendCurrentDraft,
         onRequestMicPermission = onRequestMicPermission,
         onEnterDrivingMode = onEnterDrivingMode,
+        onComposerFocusChanged = onComposerFocusChanged,
     )
 }
 
@@ -210,6 +213,7 @@ private fun ComposerSurfaceCard(
     onSend: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onEnterDrivingMode: () -> Unit,
+    onComposerFocusChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val composerTokens = LocalRedstartTokens.current
@@ -312,6 +316,7 @@ private fun ComposerSurfaceCard(
                                 onDraftChange = vm::updateComposerDraft,
                                 onEditQueued = vm::editQueuedPrompt,
                                 onSend = onSend,
+                                onComposerFocusChanged = onComposerFocusChanged,
                             )
                         }
                         ComposerActionRail(
@@ -422,6 +427,7 @@ private fun ComposerInputRow(
     onDraftChange: (String) -> Unit,
     onEditQueued: (String) -> Unit,
     onSend: () -> Unit,
+    onComposerFocusChanged: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -466,6 +472,7 @@ private fun ComposerInputRow(
             ),
             modifier = Modifier
                 .weight(1f)
+                .onFocusChanged { onComposerFocusChanged(it.hasFocus) }
                 .nudgeAnchor(NudgeId.FILE_MENTIONS)
                 .nudgeAnchor(NudgeId.SLASH_COMMANDS)
                 .onPreviewKeyEvent { ev ->

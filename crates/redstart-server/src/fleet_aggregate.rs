@@ -352,9 +352,7 @@ pub(crate) async fn collect_fleet_search(
             .search(trimmed, i64::try_from(per_host).unwrap_or(10))
             .await
     {
-        let metas = d.list_meta().await.unwrap_or_default();
         for h in local_hits {
-            let meta = metas.iter().find(|m| m.session_id == h.session_id);
             hits.push(FleetSearchHit {
                 host_id: identity.host_id.clone(),
                 host_name: identity.host_name.clone(),
@@ -362,9 +360,9 @@ pub(crate) async fn collect_fleet_search(
                 host_ws_url: identity.public_url.clone(),
                 is_self: true,
                 session_id: h.session_id,
-                agent_id: h.agent_id.or_else(|| meta.and_then(|m| m.agent_id.clone())),
-                session_title: meta.and_then(|m| m.title.clone()),
-                cwd: meta.and_then(|m| m.cwd.clone()),
+                agent_id: h.agent_id,
+                session_title: h.title,
+                cwd: h.cwd,
                 snippet: h.snippet,
             });
         }
@@ -401,8 +399,8 @@ pub(crate) async fn collect_fleet_search(
                         is_self: false,
                         session_id: h.session_id,
                         agent_id: h.agent_id,
-                        session_title: None,
-                        cwd: None,
+                        session_title: h.title,
+                        cwd: h.cwd,
                         snippet: h.snippet,
                     });
                 }

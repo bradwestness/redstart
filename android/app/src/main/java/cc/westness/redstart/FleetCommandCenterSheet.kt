@@ -124,9 +124,11 @@ internal fun AllHostsSchedulesContent(
 internal fun DrawerRemoteSearchSection(
     query: String,
     fleet: FleetUiState,
+    remoteHits: List<FleetSearchHitUi> = fleet.remoteSearchHitsFor(query),
+    knownSessions: List<UnifiedSessionUi> = emptyList(),
     onJumpHit: (FleetSearchHitUi) -> Unit,
 ) {
-    val remoteHits = remember(fleet.searchHits, fleet.searchResultsQuery, query) { fleet.remoteSearchHitsFor(query) }
+    val knownBySid = remember(knownSessions) { knownSessions.associateBy { it.sessionId } }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -174,9 +176,15 @@ internal fun DrawerRemoteSearchSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val known = knownBySid[hit.sessionId]
+                            val displayTitle = UnifiedMenuLogic.formatDisplayTitle(
+                                title = hit.sessionTitle ?: known?.title,
+                                cwd = hit.cwd ?: known?.cwd,
+                                sessionId = hit.sessionId,
+                            )
                             FleetHostBadge(if (hit.fromLocalIndex) "${hit.hostName} · Cached" else hit.hostName)
                             Text(
-                                text = hit.sessionTitle ?: hit.sessionId,
+                                text = displayTitle,
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

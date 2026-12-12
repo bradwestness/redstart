@@ -1483,16 +1483,30 @@ async fn handle_socket(
                 // Flush any already-queued agent stdout frames (e.g., final text chunks)
                 // before delivering the host-managed session/prompt completion reply.
                 let mut send_failed = false;
-                while let Ok(frame) = agent_rx.try_recv() {
-                    let Some(out_line) = client_loads.transform_outbound(&frame) else {
-                        continue;
-                    };
-                    if frame.seq.is_some_and(|s| s <= replayed_up_to) {
-                        continue;
-                    }
-                    if ws_tx.send(Message::Text(out_line.into())).await.is_err() {
-                        send_failed = true;
-                        break;
+                loop {
+                    match agent_rx.try_recv() {
+                        Ok(frame) => {
+                            let Some(out_line) = client_loads.transform_outbound(&frame) else {
+                                continue;
+                            };
+                            if frame.seq.is_some_and(|s| s <= replayed_up_to) {
+                                continue;
+                            }
+                            if ws_tx.send(Message::Text(out_line.into())).await.is_err() {
+                                send_failed = true;
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(skipped)) => {
+                            warn!(
+                                skipped,
+                                "WebSocket client lagged while flushing stdout frames before host reply"
+                            );
+                        }
+                        Err(
+                            tokio::sync::broadcast::error::TryRecvError::Empty
+                            | tokio::sync::broadcast::error::TryRecvError::Closed,
+                        ) => break,
                     }
                 }
                 if send_failed || ws_tx.send(Message::Text(host_reply.into())).await.is_err() {

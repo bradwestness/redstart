@@ -9,18 +9,13 @@ import * as wt from '@rs/worktrees';
 import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
-  type FleetSessionAgentSummary,
-  type FleetSessionHostError,
-  type FleetSessionHostSummary,
   type FleetSessionsPayload,
-  folderNameFromCwd,
-  formatShortAge,
   formatUnifiedMetaParts,
   formatUnifiedSessionTitle,
-  isUnifiedSessionLive,
   parseFleetSessionsPayload,
   partitionUnifiedLiveRecent,
   readStoredUnifiedTab,
+  resolveLocalSessionUpdatedAt,
   sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
@@ -29,32 +24,13 @@ import {
   writeStoredUnifiedTab,
 } from '@rs/unified_menu_logic';
 
-export {
-  countActiveAdvancedFilters,
-  filterUnifiedSessions,
-  type FleetSessionAgentSummary,
-  type FleetSessionHostError,
-  type FleetSessionHostSummary,
-  type FleetSessionsPayload,
-  folderNameFromCwd,
-  formatShortAge,
-  formatUnifiedMetaParts,
-  formatUnifiedSessionTitle,
-  isUnifiedSessionLive,
-  parseFleetSessionsPayload,
-  partitionUnifiedLiveRecent,
-  readStoredUnifiedTab,
-  sortUnifiedSessions,
-  type UnifiedFilterTab,
-  type UnifiedMenuFilters,
-  unifiedSessionLiveRank,
-  type UnifiedSessionRecord,
-  writeStoredUnifiedTab,
-};
+export * from '@rs/unified_menu_logic';
 
 type UnifiedFetchStatus = 'idle' | 'loading' | 'ready' | 'unsupported';
 
 let unifiedPayload: FleetSessionsPayload | null = null;
+let unifiedPayloadActiveTurnsSeq = 0;
+let unifiedPayloadSyncedSeq = 0;
 let unifiedFetchGen = 0;
 let unifiedFetchStatus: UnifiedFetchStatus = 'idle';
 let unifiedInFlightPromise: Promise<void> | null = null;
@@ -69,6 +45,8 @@ const filters: UnifiedMenuFilters = {
 
 export function resetUnifiedMenuForTest(): void {
   unifiedPayload = null;
+  unifiedPayloadActiveTurnsSeq = 0;
+  unifiedPayloadSyncedSeq = 0;
   unifiedFetchGen += 1;
   unifiedFetchStatus = 'idle';
   unifiedInFlightPromise = null;
@@ -80,13 +58,8 @@ export function resetUnifiedMenuForTest(): void {
   filters.includeArchived = false;
 }
 
-export function getUnifiedPayload(): FleetSessionsPayload | null {
-  return unifiedPayload;
-}
-
-export function getUnifiedFilters(): Readonly<UnifiedMenuFilters> {
-  return filters;
-}
+export const getUnifiedPayload = (): FleetSessionsPayload | null => unifiedPayload;
+export const getUnifiedFilters = (): Readonly<UnifiedMenuFilters> => filters;
 
 export function setUnifiedFilterTab(tab: UnifiedFilterTab): void {
   filters.tab = tab;
@@ -127,6 +100,8 @@ function renderFilterPopoverControls(): void {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'rs-chip' + (filters.hostId === h.host_id ? ' active' : '');
+        b.dataset.hostId = h.host_id;
+        if (h.is_self) b.dataset.isSelf = '1';
         b.textContent = h.is_self ? `${h.host_name} (this)` : h.host_name;
         b.onclick = () => {
           filters.hostId = filters.hostId === h.host_id ? null : h.host_id;
@@ -137,7 +112,6 @@ function renderFilterPopoverControls(): void {
       }
     }
   }
-
   const agentsWrap = $('rs-filter-agents-wrap');
   const agentChips = $('rs-filter-agent-chips');
   const agents = payload?.agents.length ? payload.agents : state.agents.map((a) => ({
@@ -163,6 +137,7 @@ function renderFilterPopoverControls(): void {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'rs-chip' + (filters.agentId === a.id ? ' active' : '');
+        b.setAttribute('data-agent-id', a.id);
         b.textContent = a.label;
         b.onclick = () => {
           filters.agentId = filters.agentId === a.id ? null : a.id;
@@ -193,14 +168,12 @@ export function syncFilterUi(): void {
 
 export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void> {
   const includeArchived = Boolean(filters.includeArchived);
-  if (
-    unifiedInFlightPromise &&
-    !opts?.force &&
-    unifiedInFlightArchived === includeArchived
-  ) {
+  if (unifiedInFlightPromise && !opts?.force && unifiedInFlightArchived === includeArchived) {
     return unifiedInFlightPromise;
   }
   const gen = ++unifiedFetchGen;
+  const activeTurnsSeqAtFetch = state.activeTurnsSeq || 0;
+  const activeTurnsSyncedSeqAtFetch = state.activeTurnsSyncedSeq || 0;
   const archived = includeArchived ? 'true' : 'false';
   if (!unifiedPayload && unifiedFetchStatus === 'idle') unifiedFetchStatus = 'loading';
   unifiedInFlightArchived = includeArchived;
@@ -219,6 +192,8 @@ export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void
         return;
       }
       unifiedPayload = parsed;
+      unifiedPayloadActiveTurnsSeq = activeTurnsSeqAtFetch;
+      unifiedPayloadSyncedSeq = activeTurnsSyncedSeqAtFetch;
       unifiedFetchStatus = 'ready';
       syncFilterUi();
       syncTopbarHostAgent();
@@ -256,9 +231,9 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     }
     return false;
   }
-  const query = $<HTMLInputElement>('rs-search-input')?.value ?? '';
+  const query = state.searchQuery || ($<HTMLInputElement>('rs-search-input')?.value ?? '');
   const merged = sortUnifiedSessions(overlayLocalLiveState(payload.sessions));
-  const matched = filterUnifiedSessions(merged, filters, query);
+  const matched = filterUnifiedSessions(merged, filters, query, state.searchSnippets);
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
 
@@ -289,9 +264,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     const isActive = item.is_self && item.session_id === state.sessionId &&
       (!state.activeAgentId || item.agent_id === state.activeAgentId);
     const liveRank = unifiedSessionLiveRank(item);
-    const title = escapeHtml(
-      formatUnifiedSessionTitle(item.title, item.cwd, item.session_id),
-    );
+    const title = escapeHtml(formatUnifiedSessionTitle(item.title, item.cwd, item.session_id));
     const parts = formatUnifiedMetaParts(item, showHost, showAgent);
     const metaBits: string[] = [];
     if (parts.agent) {
@@ -329,20 +302,27 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
         miniBtn('archive', archLabel, lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)) +
         `</div>`
       : '';
+    const snippet = item.is_self && query.trim()
+      ? (state.searchSnippets[item.session_id] || '')
+      : '';
+    const snippetHtml = snippet
+      ? `<div class="rs-session-snippet">${escapeHtml(snippet)}</div>`
+      : '';
     return (
-      `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0"` +
-      ` data-unified="1" data-session-id="${escapeHtml(item.session_id)}"` +
-      ` data-agent-id="${escapeHtml(item.agent_id)}" data-is-self="${item.is_self ? '1' : '0'}"` +
-      ` data-pinned="${item.pinned ? '1' : '0'}" data-archived="${item.archived ? '1' : '0'}"` +
-      ` data-host-url="${escapeHtml(item.host_web_url)}" data-cwd="${
-        escapeHtml(item.cwd ?? '')
-      }">` +
-      `<div class="rs-session-meta">` +
+      `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0" data-unified="1"` +
+      ` data-session-id="${escapeHtml(item.session_id)}" data-agent-id="${
+        escapeHtml(item.agent_id)
+      }"` +
+      ` data-is-self="${item.is_self ? '1' : '0'}" data-pinned="${item.pinned ? '1' : '0'}"` +
+      ` data-archived="${item.archived ? '1' : '0'}" data-host-url="${
+        escapeHtml(item.host_web_url)
+      }"` +
+      ` data-cwd="${escapeHtml(item.cwd ?? '')}"><div class="rs-session-meta">` +
       `<div class="rs-session-title">${liveDot}${pinPrefix}<span class="rs-session-title-text">${title}</span></div>` +
       `<div class="rs-session-submeta">${
         metaBits.join('<span class="rs-meta-sep">·</span>')
       }</div>` +
-      `<div class="rs-session-wt" hidden></div></div>${actions}</div>`
+      `<div class="rs-session-wt" hidden></div>${snippetHtml}</div>${actions}</div>`
     );
   };
 
@@ -365,18 +345,34 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
 
 function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedSessionRecord[] {
   const activeAgent = state.activeAgentId || '';
+  const isActiveTurnsAuth = Boolean(
+    state.ws?.readyState === WebSocket.OPEN && state.activeTurnsSynced &&
+      (state.activeTurnsSyncedSeq || 0) > unifiedPayloadSyncedSeq,
+  );
+  const wasClearedAfterFleetFetch = (sid: string): boolean =>
+    (state.clearedActiveTurnsAt.get(sid) ?? 0) > unifiedPayloadActiveTurnsSeq;
   const seenSelf = new Set<string>();
   const updated = items.map((item) => {
     if (!item.is_self) return item;
     seenSelf.add(item.session_id);
     const meta = state.meta[item.session_id];
-    const activeTurn = state.activeTurns.get(item.session_id) ?? item.active_turn ?? null;
+    const rawTurn = state.activeTurns.get(item.session_id) ?? null;
+    const localTurn =
+      rawTurn && (!rawTurn.agent_id || !item.agent_id || rawTurn.agent_id === item.agent_id)
+        ? rawTurn
+        : null;
+    const cleared = isActiveTurnsAuth || wasClearedAfterFleetFetch(item.session_id);
+    const activeTurn = localTurn ?? (cleared ? null : (item.active_turn ?? null));
+    const liveState = cleared && !activeTurn && item.live_state === 'active_turn'
+      ? null
+      : (item.live_state ?? null);
     return {
       ...item,
       pinned: meta?.pinned ?? item.pinned,
       archived: meta?.archived ?? item.archived,
       title: meta?.title || item.title,
       active_turn: activeTurn,
+      live_state: liveState,
     };
   });
   if (unifiedPayload && activeAgent) {
@@ -384,6 +380,11 @@ function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedS
     for (const s of state.sessions) {
       if (!s.sessionId || seenSelf.has(s.sessionId)) continue;
       const meta = state.meta[s.sessionId];
+      const localTurn = state.activeTurns.get(s.sessionId) ?? null;
+      const cleared = isActiveTurnsAuth || wasClearedAfterFleetFetch(s.sessionId);
+      const liveState = cleared && !localTurn && s.liveState === 'active_turn'
+        ? null
+        : (s.liveState ?? null);
       updated.unshift({
         host_id: unifiedPayload.self_host_id,
         host_name: unifiedPayload.self_host_name,
@@ -395,10 +396,15 @@ function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedS
         session_id: s.sessionId,
         title: meta?.title || s.title || null,
         cwd: meta?.cwd || s.cwd || null,
-        updated_at: Math.floor(Date.now() / 1000),
+        updated_at: resolveLocalSessionUpdatedAt(
+          s.updated_at ?? s.updatedAt,
+          meta?.updated_at,
+          appHooks.sessionRecencyScore(s),
+        ),
         pinned: Boolean(meta?.pinned),
         archived: Boolean(meta?.archived),
-        active_turn: state.activeTurns.get(s.sessionId) ?? null,
+        active_turn: localTurn,
+        live_state: liveState,
       });
     }
   }

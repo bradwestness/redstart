@@ -9,6 +9,7 @@ use crate::agent_dialect_config::resolve_set_config_response;
 use crate::agent_frame_security::{
     is_reserved_host_session_update, rpc_ids_equal, strip_untrusted_redstart_meta,
 };
+use crate::agent_stream_state::{ResponseGuardCleanup, park_started_new_turn};
 use crate::agent_turn_coord::SteerTransitionGuard;
 
 /// State carried across a native `_session/steering` -> `promptRequired` -> `session/prompt` retry.
@@ -60,7 +61,7 @@ pub(crate) fn handle_stdout_response(
     resp_id: &Value,
     line: String,
     value: &mut Value,
-) -> (CanonicalStdoutAction, Option<SteerTransitionGuard>) {
+) -> (CanonicalStdoutAction, ResponseGuardCleanup) {
     let is_auth_rpc = if let Some(pos) = guard
         .pending_auth_ids
         .iter()
@@ -81,18 +82,19 @@ pub(crate) fn handle_stdout_response(
         if crate::agent_stream_state::is_started_new_turn_outcome(value)
             && let Some(sid) = pending.session_id
         {
-            let evicted = guard
-                .async_steers
-                .park(sid, pending.req_id, pending.steer_guard);
-            return (CanonicalStdoutAction::Drop, evicted);
+            return park_started_new_turn(
+                &mut guard.async_steers,
+                sid,
+                pending.req_id,
+                pending.steer_guard,
+            );
         }
         let (action_opt, dropped_guard) =
             crate::agent_elicitation::resolve_native_steer_response(pending, resp_id, value);
         let action =
             action_opt.unwrap_or_else(|| maybe_with_auth_sidecar(guard, line, value, is_auth_rpc));
-        return (action, dropped_guard);
+        return (action, ResponseGuardCleanup::drop_only(dropped_guard));
     }
-
     if let Some(pos) = guard
         .pending_prompt_ids
         .iter()
@@ -111,7 +113,7 @@ pub(crate) fn handle_stdout_response(
     if let Some(action) =
         handle_session_lifecycle_response(guard, resp_id, &line, value, is_auth_rpc)
     {
-        return (action, None);
+        return (action, ResponseGuardCleanup::default());
     }
 
     if let Some(sidecar) = guard
@@ -120,7 +122,7 @@ pub(crate) fn handle_stdout_response(
     {
         return (
             CanonicalStdoutAction::ForwardWithSidecar(line, sidecar),
-            None,
+            ResponseGuardCleanup::default(),
         );
     }
 
@@ -153,18 +155,18 @@ pub(crate) fn handle_stdout_response(
                     line: req_line,
                     native_steer: None,
                 }),
-                None,
+                ResponseGuardCleanup::default(),
             );
         }
         return (
             maybe_with_auth_sidecar(guard, out_line, value, is_auth_rpc),
-            None,
+            ResponseGuardCleanup::default(),
         );
     }
 
     (
         maybe_with_auth_sidecar(guard, line, value, is_auth_rpc),
-        None,
+        ResponseGuardCleanup::default(),
     )
 }
 

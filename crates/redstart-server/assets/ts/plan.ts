@@ -304,6 +304,7 @@ export function setSessionActiveTurn(
   if (!sid) return;
   const prev = state.activeTurns.get(sid);
   const next = makeTurn(sid, label || prev?.label, agentId || prev?.agent_id, prev?.started_at);
+  state.clearedActiveTurnsAt.delete(sid);
   if (!prev || prev.label !== next.label || prev.agent_id !== next.agent_id) {
     state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
     state.activeTurns.set(sid, next);
@@ -319,10 +320,11 @@ export function clearSessionActiveTurn(
   if (!sid) return;
   const localTok = state.localPromptSessions.get(sid);
   if (token != null && localTok !== undefined && localTok !== token) return;
-  state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
-  const removed = state.activeTurns.delete(sid);
+  const nextSeq = (state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1);
+  state.activeTurns.delete(sid);
   if (token == null || localTok === token) state.localPromptSessions.delete(sid);
-  if (removed) notifyTurnsChanged();
+  state.clearedActiveTurnsAt.set(sid, nextSeq);
+  notifyTurnsChanged();
   scheduleActiveTurnsPoll();
 }
 
@@ -341,11 +343,15 @@ export async function syncActiveTurns(): Promise<void> {
     for (const sid of state.localPromptSessions.keys()) {
       if (!nextMap.has(sid)) nextMap.set(sid, state.activeTurns.get(sid) || makeTurn(sid));
     }
+    const firstSync = !state.activeTurnsSynced;
     state.activeTurns = nextMap;
+    state.activeTurnsSynced = true;
+    state.activeTurnsSyncedSeq = (state.activeTurnsSyncedSeq || 0) + 1;
+    for (const sid of nextMap.keys()) state.clearedActiveTurnsAt.delete(sid);
     const sig = Array.from(nextMap.values())
       .map((t) => `${t.agent_id || ''}:${t.session_id}:${t.label || ''}`).sort().join('|');
     updateAgentChipActivity();
-    if (sig !== state.lastActiveTurnsSig) {
+    if (sig !== state.lastActiveTurnsSig || firstSync) {
       state.lastActiveTurnsSig = sig;
       if (!state.isReplaying) appHooks.renderSessions();
     }

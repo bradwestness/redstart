@@ -153,3 +153,38 @@ async fn mark_session_read_is_atomic_and_resilient_to_clock_skew_and_same_ms_tur
     assert_eq!(unread.len(), 1);
     assert_eq!(unread[0].last_turn_preview.as_deref(), Some("Boom"));
 }
+
+#[tokio::test]
+async fn record_session_agent_preserves_existing_updated_at_and_inserts_zero_for_new() {
+    let db = ServerDb::open_in_memory().await.expect("open db");
+    // New row via record_session_agent must have updated_at = 0 so read-only /open never bumps recency.
+    db.record_session_agent("sess-brand-new", "claude")
+        .await
+        .expect("record new");
+    let new_meta = db
+        .get_session_meta("sess-brand-new")
+        .await
+        .expect("get new")
+        .expect("row exists");
+    assert_eq!(new_meta.agent_id.as_deref(), Some("claude"));
+    assert_eq!(new_meta.updated_at, 0);
+
+    // Existing row with historical updated_at must preserve its timestamp when record_session_agent runs.
+    sqlx::query(
+        "INSERT INTO session_meta (session_id, pinned, archived, agent_id, updated_at)
+         VALUES ('sess-old', 0, 0, 'omp', 1700000000)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("seed old row");
+    db.record_session_agent("sess-old", "codex")
+        .await
+        .expect("update agent");
+    let old_meta = db
+        .get_session_meta("sess-old")
+        .await
+        .expect("get old")
+        .expect("old row");
+    assert_eq!(old_meta.agent_id.as_deref(), Some("codex"));
+    assert_eq!(old_meta.updated_at, 1_700_000_000);
+}

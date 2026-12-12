@@ -15,9 +15,24 @@ use crate::{EventEnvelope, RedstartError};
 pub(crate) const MAX_PERMISSION_ID_MAPPINGS: usize = 256;
 pub(crate) const SYNTHETIC_PERMISSION_ID_BASE: u64 = 0x4000_0000_0000_0001;
 
+#[derive(Debug, Clone)]
+pub(crate) enum PendingRpcKind {
+    None,
+    Initialize,
+    SessionCreate,
+    SessionAttach { session_id: String },
+    SetConfigOption { session_id: String },
+    Prompt { session_id: String },
+}
+
+pub(crate) struct PendingWaiter {
+    pub(crate) tx: oneshot::Sender<Result<Value, RedstartError>>,
+    pub(crate) kind: PendingRpcKind,
+}
+
 pub(crate) struct PendingState {
     closed: bool,
-    waiters: HashMap<u64, oneshot::Sender<Result<Value, RedstartError>>>,
+    waiters: HashMap<u64, PendingWaiter>,
 }
 
 impl PendingState {
@@ -32,18 +47,16 @@ impl PendingState {
         &mut self,
         id: u64,
         tx: oneshot::Sender<Result<Value, RedstartError>>,
+        kind: PendingRpcKind,
     ) -> Result<(), RedstartError> {
         if self.closed {
             return Err(RedstartError::NotConnected);
         }
-        self.waiters.insert(id, tx);
+        self.waiters.insert(id, PendingWaiter { tx, kind });
         Ok(())
     }
 
-    pub(crate) fn remove(
-        &mut self,
-        id: u64,
-    ) -> Option<oneshot::Sender<Result<Value, RedstartError>>> {
+    pub(crate) fn remove(&mut self, id: u64) -> Option<PendingWaiter> {
         self.waiters.remove(&id)
     }
 }
@@ -79,8 +92,8 @@ impl Drop for PendingEntryGuard {
 pub(crate) fn drain_pending(pending: &PendingMap) {
     if let Ok(mut guard) = pending.lock() {
         guard.closed = true;
-        for (_, tx) in guard.waiters.drain() {
-            let _ = tx.send(Err(RedstartError::NotConnected));
+        for (_, waiter) in guard.waiters.drain() {
+            let _ = waiter.tx.send(Err(RedstartError::NotConnected));
         }
     }
 }
@@ -147,6 +160,34 @@ impl PermissionIdState {
             .map(ResolvedPermissionId::RawJson)
     }
 
+    pub(crate) fn remove_by_handle(&mut self, request_id: u64) {
+        if request_id >= SYNTHETIC_PERMISSION_ID_BASE {
+            self.mappings.retain(|(mapped, _)| *mapped != request_id);
+        }
+    }
+
+    pub(crate) fn resolve_and_remove_by_raw_id(
+        &mut self,
+        numeric_id: Option<u64>,
+        raw_id_json: &str,
+    ) -> Option<u64> {
+        if let Some(id) = numeric_id
+            && id < SYNTHETIC_PERMISSION_ID_BASE
+        {
+            return Some(id);
+        }
+        if raw_id_json.is_empty() {
+            return None;
+        }
+        let pos = self
+            .mappings
+            .iter()
+            .rposition(|(_, raw)| raw == raw_id_json)?;
+        let (synthetic, _) = self.mappings.remove(pos)?;
+        self.mappings.retain(|(_, raw)| raw != raw_id_json);
+        Some(synthetic)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.mappings.clear();
     }
@@ -157,6 +198,12 @@ pub(crate) type PermissionIdMap = Arc<StdMutex<PermissionIdState>>;
 pub(crate) fn clear_permission_ids(permission_ids: &PermissionIdMap) {
     if let Ok(mut guard) = permission_ids.lock() {
         guard.clear();
+    }
+}
+
+pub(crate) fn remove_permission_raw_id(permission_ids: &PermissionIdMap, raw_id_json: &str) {
+    if let Ok(mut guard) = permission_ids.lock() {
+        let _ = guard.resolve_and_remove_by_raw_id(None, raw_id_json);
     }
 }
 
@@ -252,12 +299,19 @@ where
                 match maybe_in {
                     Some(Ok(Message::Text(text))) => {
                         awaiting_pong = false;
-                        let events = handle_inbound_frame(text.as_str(), &ctx.pending, &ctx.permission_ids);
-                        for ev in events {
+                        let frame = handle_inbound_frame(
+                            text.as_str(),
+                            &ctx.pending,
+                            &ctx.permission_ids,
+                        );
+                        for ev in frame.events {
                             let _ = ctx
                                 .event_tx
                                 .send(EventEnvelope::Event(Some(ctx.my_epoch), Box::new(ev)))
                                 .await;
+                        }
+                        if let Some((tx, val)) = frame.reply {
+                            let _ = tx.send(Ok(val));
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -389,5 +443,36 @@ mod tests {
             .expect("second handle");
         assert_ne!(first, second);
         assert!(state.resolve_outbound(first).is_none());
+    }
+
+    #[test]
+    fn permission_id_state_removes_mappings_on_reply_and_remote_resolve() {
+        let mut state = PermissionIdState::new();
+        let str_handle = state
+            .resolve_inbound(None, "\"perm-a\"".to_owned())
+            .expect("str handle");
+        let high_handle = state
+            .resolve_inbound(
+                Some(SYNTHETIC_PERMISSION_ID_BASE),
+                SYNTHETIC_PERMISSION_ID_BASE.to_string(),
+            )
+            .expect("high handle");
+
+        state.remove_by_handle(str_handle);
+        assert!(state.resolve_outbound(str_handle).is_none());
+
+        assert_eq!(
+            state.resolve_and_remove_by_raw_id(
+                Some(SYNTHETIC_PERMISSION_ID_BASE),
+                &SYNTHETIC_PERMISSION_ID_BASE.to_string(),
+            ),
+            Some(high_handle)
+        );
+        assert!(state.resolve_outbound(high_handle).is_none());
+        assert_eq!(state.resolve_and_remove_by_raw_id(Some(42), "42"), Some(42));
+        assert_eq!(
+            state.resolve_and_remove_by_raw_id(None, "\"unknown\""),
+            None
+        );
     }
 }

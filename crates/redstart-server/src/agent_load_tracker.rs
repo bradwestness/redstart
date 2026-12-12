@@ -40,6 +40,7 @@ const RESERVED_HOST_RPC_PREFIXES: &[&str] = &[
     "qprompt-",
     "sched-",
     "delegate-",
+    crate::remote_tunnel_host_mcp::REMOTE_TUNNEL_RPC_PREFIX,
 ];
 
 /// Returns `true` if `id_str` uses a reserved host-internal JSON-RPC ID prefix.
@@ -262,8 +263,8 @@ impl SessionLoadTracker {
         Self::prune_expired(&mut loads, now);
         if let Some(entries) = loads.get_mut(session_id) {
             entries.retain(|e| {
-                e.last_activity
-                    .is_some_and(|t| now.saturating_duration_since(t) < idle_threshold)
+                now.saturating_duration_since(e.last_activity.unwrap_or(e.inserted_at))
+                    < idle_threshold
             });
             if entries.is_empty() {
                 loads.remove(session_id);

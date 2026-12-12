@@ -160,8 +160,12 @@ async fn send_sink_frame(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     frame: &TunnelFrame,
 ) -> bool {
-    let Ok(raw) = encode_tunnel_frame(frame) else {
-        return true;
+    let raw = match encode_tunnel_frame(frame) {
+        Ok(raw) => raw,
+        Err(err) => {
+            warn!(error = %err, "Failed encoding outbound Host B tunnel frame; closing link");
+            return false;
+        }
     };
     ws_tx.send(Message::Text(raw.into())).await.is_ok()
 }

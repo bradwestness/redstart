@@ -1,14 +1,18 @@
 mod diff_classify;
 mod http_client;
 mod inbound;
+mod inbound_responses;
 #[cfg(test)]
 mod lifecycle_tests;
 mod markdown_blocks;
 mod markdown_inline_images;
 mod markdown_links;
+#[cfg(test)]
+mod rpc_lifecycle_tests;
 mod timeline_reducer;
 mod transport;
 mod types;
+mod usage_parse;
 mod workspace_api;
 mod workspace_api_models;
 mod workspace_api_parse;
@@ -32,6 +36,7 @@ use std::sync::{Arc, Mutex as StdMutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub use timeline_reducer::*;
 pub use types::*;
+pub use usage_parse::*;
 pub use workspace_api::*;
 pub use workspace_api_models::*;
 pub use workspace_api_parse::core_parse_semantic_highlight_json;
@@ -44,16 +49,12 @@ use redstart_protocol::{
     build_cancel_notification, build_close_session_request, build_compact_session_request,
     build_elicitation_response, build_fork_session_request, build_initialize_request,
     build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
-    build_new_session_request_with_system_prompt, build_permission_response,
-    build_permission_response_raw_id, build_permission_response_raw_id_with_answers,
-    build_permission_response_with_answers, build_ping_request,
+    build_new_session_request_with_system_prompt, build_ping_request,
     build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
     build_set_model_request, evaluate_server_compatibility, format_rpc_error,
-    has_embedded_token_query, has_url_userinfo, parse_agent_capabilities, parse_agent_info,
-    parse_auth_capabilities, parse_context_usage, parse_healthz_handshake,
-    parse_inline_available_commands, parse_server_handshake, parse_server_handshake_value,
-    parse_session_list, parse_stop_reason,
+    has_embedded_token_query, has_url_userinfo, parse_healthz_handshake, parse_server_handshake,
+    parse_session_list,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -62,17 +63,18 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::inbound::{map_auth_methods, map_config_options, map_mcp_servers};
+use crate::inbound::map_mcp_servers;
 pub(crate) use crate::transport::{
-    PendingDrainGuard, PendingEntryGuard, PendingMap, PendingState, PermissionIdMap,
-    PermissionIdState, ResolvedPermissionId, WsLoopContext, clear_permission_ids, drain_pending,
-    is_loopback_ws_url, run_ws_io_loop,
+    PendingDrainGuard, PendingEntryGuard, PendingMap, PendingRpcKind, PendingState,
+    PermissionIdMap, PermissionIdState, ResolvedPermissionId, WsLoopContext, clear_permission_ids,
+    drain_pending, is_loopback_ws_url, run_ws_io_loop,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(45);
 const EVENT_CHANNEL_CAPACITY: usize = 512;
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -81,7 +83,7 @@ pub(crate) const MAX_FFI_RAW_NOTIFICATION_CHARS: usize = 65_536;
 
 uniffi::setup_scaffolding!();
 
-fn map_handshake_report(report: ServerCompatibilityReport) -> ServerHandshakeEventInfo {
+pub(crate) fn map_handshake_report(report: ServerCompatibilityReport) -> ServerHandshakeEventInfo {
     ServerHandshakeEventInfo::from(report)
 }
 
@@ -147,11 +149,6 @@ fn random_initial_rpc_id() -> u64 {
     (seed & 0x0000_FFFF_FFFF_FFFF).max(1)
 }
 
-fn is_method_not_found(reason: &str) -> bool {
-    let low = reason.to_ascii_lowercase();
-    low.contains("not supported") || low.contains("method not found") || low.contains("-32601")
-}
-
 pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_owned()
@@ -191,6 +188,7 @@ pub struct RedstartClient {
     ws_ping_interval: Duration,
     ws_write_timeout: Duration,
     ping_rpc_timeout: Duration,
+    control_rpc_timeout: Duration,
 }
 
 impl Drop for RedstartClient {
@@ -229,6 +227,7 @@ impl RedstartClient {
             ws_ping_interval: WS_PING_INTERVAL,
             ws_write_timeout: WS_WRITE_TIMEOUT,
             ping_rpc_timeout: PING_RPC_TIMEOUT,
+            control_rpc_timeout: CONTROL_RPC_TIMEOUT,
         })
     }
 
@@ -475,53 +474,9 @@ impl RedstartClient {
     pub async fn initialize(&self) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = build_initialize_request(id, "redstart-android", env!("CARGO_PKG_VERSION"));
-        let (resp, ep) = self.call_rpc(id, req).await?;
-        if let Some(info) = parse_agent_info(&resp) {
-            self.emit(
-                Some(ep),
-                RedstartEvent::AgentInitialized {
-                    name: info.name,
-                    version: info.version,
-                },
-            )
-            .await;
-        }
-        let handshake = map_handshake_report(evaluate_server_compatibility(
-            &parse_server_handshake_value(&resp),
-            CLIENT_API_VERSION,
-            CLIENT_MIN_SERVER_API_VERSION,
-        ));
-        self.emit(
-            Some(ep),
-            RedstartEvent::ServerHandshakeUpdated { handshake },
-        )
-        .await;
-        let caps = parse_agent_capabilities(&resp);
-        self.emit(
-            Some(ep),
-            RedstartEvent::AgentCapabilitiesUpdated {
-                capabilities: AgentCapabilitiesInfo {
-                    load_session: caps.load_session,
-                    list_sessions: caps.list_sessions,
-                    resume_session: caps.resume_session,
-                    fork_session: caps.fork_session,
-                    close_session: caps.close_session,
-                    image_prompt: caps.image_prompt,
-                    audio_prompt: caps.audio_prompt,
-                    embedded_context: caps.embedded_context,
-                },
-            },
-        )
-        .await;
-        let auth_caps = parse_auth_capabilities(&resp);
-        self.emit(
-            Some(ep),
-            RedstartEvent::AuthCapabilitiesUpdated {
-                supports_logout: auth_caps.supports_logout,
-                methods: map_auth_methods(auth_caps.methods),
-            },
-        )
-        .await;
+        let (resp, _ep) = self
+            .call_control_rpc(id, req, PendingRpcKind::Initialize)
+            .await?;
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -529,31 +484,33 @@ impl RedstartClient {
     /// Sends a `$/ping` heartbeat to verify server liveness.
     pub async fn send_ping(&self) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = tokio::time::timeout(
-            self.ping_rpc_timeout,
-            self.call_rpc(id, build_ping_request(id)),
-        )
-        .await
-        .map_err(|_| RedstartError::RequestFailed {
-            reason: format!(
-                "ping timed out after {} seconds",
-                self.ping_rpc_timeout.as_secs()
-            ),
-        })??;
+        let _ = self
+            .call_rpc_raw(
+                id,
+                build_ping_request(id),
+                PendingRpcKind::None,
+                Some((self.ping_rpc_timeout, "ping")),
+            )
+            .await
+            .map_err(RpcCallError::into_redstart_error)?;
         Ok(())
     }
 
     /// Lists available sessions from the ACP server as raw JSON.
     pub async fn list_sessions(&self) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (resp, _) = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        let (resp, _) = self
+            .call_control_rpc(id, build_list_sessions_request(id), PendingRpcKind::None)
+            .await?;
         Ok(resp.to_string())
     }
 
     /// Lists available sessions parsed into typed `SessionInfo` records.
     pub async fn list_sessions_parsed(&self) -> Result<Vec<SessionInfo>, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (resp, _) = self.call_rpc(id, build_list_sessions_request(id)).await?;
+        let (resp, _) = self
+            .call_control_rpc(id, build_list_sessions_request(id), PendingRpcKind::None)
+            .await?;
         Ok(parse_session_list(&resp)
             .into_iter()
             .map(|s| SessionInfo {
@@ -571,7 +528,11 @@ impl RedstartClient {
     ) -> Result<Vec<SessionInfo>, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp, _) = self
-            .call_rpc(id, build_list_sessions_request_for_cwd(id, Some(&cwd)))
+            .call_control_rpc(
+                id,
+                build_list_sessions_request_for_cwd(id, Some(&cwd)),
+                PendingRpcKind::None,
+            )
             .await?;
         Ok(parse_session_list(&resp)
             .into_iter()
@@ -619,8 +580,8 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let (resp, ep) = self
-            .call_rpc(
+        let (resp, _ep) = self
+            .call_control_rpc(
                 id,
                 build_new_session_request_with_system_prompt(
                     id,
@@ -629,16 +590,9 @@ impl RedstartClient {
                     &mapped_mcp,
                     system_prompt_append.as_deref(),
                 ),
+                PendingRpcKind::SessionCreate,
             )
             .await?;
-        let opts = map_config_options(&resp);
-        if !opts.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::ConfigOptionsUpdated { options: opts },
-            )
-            .await;
-        }
         let sid = resp
             .get("result")
             .and_then(|r| r.get("sessionId"))
@@ -650,7 +604,6 @@ impl RedstartClient {
                     truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
                 ),
             })?;
-        self.emit_inline_commands(ep, &sid, &resp).await;
         self.flush_events().await;
         Ok(sid)
     }
@@ -686,8 +639,8 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let (resp, ep) = self
-            .call_rpc(
+        let (resp, _ep) = self
+            .call_control_rpc(
                 id,
                 build_session_lifecycle_request(
                     id,
@@ -697,17 +650,9 @@ impl RedstartClient {
                     &additional_dirs,
                     &mapped_mcp,
                 ),
+                PendingRpcKind::SessionAttach { session_id },
             )
             .await?;
-        let opts = map_config_options(&resp);
-        if !opts.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::ConfigOptionsUpdated { options: opts },
-            )
-            .await;
-        }
-        self.emit_inline_commands(ep, &session_id, &resp).await;
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -722,21 +667,13 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let (resp, ep) = self
-            .call_rpc(
+        let (resp, _ep) = self
+            .call_control_rpc(
                 id,
                 build_resume_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
+                PendingRpcKind::SessionAttach { session_id },
             )
             .await?;
-        let opts = map_config_options(&resp);
-        if !opts.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::ConfigOptionsUpdated { options: opts },
-            )
-            .await;
-        }
-        self.emit_inline_commands(ep, &session_id, &resp).await;
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -751,20 +688,13 @@ impl RedstartClient {
     ) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mapped_mcp = map_mcp_servers(&mcp_servers);
-        let (resp, ep) = self
-            .call_rpc(
+        let (resp, _ep) = self
+            .call_control_rpc(
                 id,
                 build_fork_session_request(id, &session_id, &cwd, &additional_dirs, &mapped_mcp),
+                PendingRpcKind::SessionCreate,
             )
             .await?;
-        let opts = map_config_options(&resp);
-        if !opts.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::ConfigOptionsUpdated { options: opts },
-            )
-            .await;
-        }
         let sid = resp
             .get("result")
             .and_then(|r| r.get("sessionId"))
@@ -776,7 +706,6 @@ impl RedstartClient {
                     truncate_chars(&resp.to_string(), MAX_FFI_ERROR_CHARS)
                 ),
             })?;
-        self.emit_inline_commands(ep, &sid, &resp).await;
         self.flush_events().await;
         Ok(sid)
     }
@@ -785,7 +714,11 @@ impl RedstartClient {
     pub async fn close_session(&self, session_id: String) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let _ = self
-            .call_rpc(id, build_close_session_request(id, &session_id))
+            .call_control_rpc(
+                id,
+                build_close_session_request(id, &session_id),
+                PendingRpcKind::None,
+            )
             .await?;
         Ok(())
     }
@@ -794,7 +727,11 @@ impl RedstartClient {
     pub async fn compact_session(&self, session_id: String) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp, _ep) = self
-            .call_rpc(id, build_compact_session_request(id, &session_id))
+            .call_unbounded_rpc(
+                id,
+                build_compact_session_request(id, &session_id),
+                PendingRpcKind::None,
+            )
             .await?;
         self.flush_events().await;
         Ok(resp.to_string())
@@ -804,7 +741,11 @@ impl RedstartClient {
     pub async fn authenticate(&self, method_id: String) -> Result<String, RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp, _ep) = self
-            .call_rpc(id, build_authenticate_request(id, &method_id))
+            .call_unbounded_rpc(
+                id,
+                build_authenticate_request(id, &method_id),
+                PendingRpcKind::None,
+            )
             .await?;
         Ok(resp.to_string())
     }
@@ -812,14 +753,17 @@ impl RedstartClient {
     /// Terminates active agent authentication via stabilized ACP `auth/logout`.
     pub async fn logout(&self) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = self.call_rpc(id, build_logout_request(id)).await?;
+        let _ = self
+            .call_control_rpc(id, build_logout_request(id), PendingRpcKind::None)
+            .await?;
         Ok(())
     }
 
     /// Updates an ACP session config option (e.g., model, mode, or thinking effort).
     ///
     /// Automatically falls back to legacy `session/set_mode` or `session/set_model` when an
-    /// ACP agent (such as Gemini CLI) does not implement `session/set_config_option`.
+    /// ACP agent (such as Gemini CLI) returns JSON-RPC `-32601` (Method not found) for
+    /// `session/set_config_option`.
     pub async fn set_config_option(
         &self,
         session_id: String,
@@ -828,35 +772,36 @@ impl RedstartClient {
     ) -> Result<(), RedstartError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let res = self
-            .call_rpc(
+            .call_rpc_raw(
                 id,
                 build_set_config_option_request(id, &session_id, &config_id, &value),
+                PendingRpcKind::SetConfigOption {
+                    session_id: session_id.clone(),
+                },
+                Some((self.control_rpc_timeout, "ACP request")),
             )
             .await;
-        let (resp, ep) = match res {
-            Ok(pair) => pair,
-            Err(RedstartError::RequestFailed { reason })
-                if is_method_not_found(&reason)
-                    && matches!(config_id.as_str(), "mode" | "model") =>
-            {
+        match res {
+            Ok(_) => {}
+            Err(RpcCallError::JsonRpc {
+                code: Some(-32601), ..
+            }) if matches!(config_id.as_str(), "mode" | "model") => {
                 let fb_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let fb_req = if config_id == "mode" {
                     build_set_mode_request(fb_id, &session_id, &value)
                 } else {
                     build_set_model_request(fb_id, &session_id, &value)
                 };
-                self.call_rpc(fb_id, fb_req).await?
+                self.call_control_rpc(
+                    fb_id,
+                    fb_req,
+                    PendingRpcKind::SetConfigOption { session_id },
+                )
+                .await?;
             }
-            Err(err) => return Err(err),
-        };
-        let opts = map_config_options(&resp);
-        if !opts.is_empty() {
-            self.emit(
-                Some(ep),
-                RedstartEvent::ConfigOptionsUpdated { options: opts },
-            )
-            .await;
+            Err(err) => return Err(err.into_redstart_error()),
         }
+        self.flush_events().await;
         Ok(())
     }
 
@@ -948,8 +893,8 @@ impl RedstartClient {
                 text: r.text,
             })
             .collect();
-        let (resp, ep) = self
-            .call_rpc(
+        let (resp, _ep) = self
+            .call_unbounded_rpc(
                 id,
                 build_prompt_request_with_queue_mode_and_cwd(
                     id,
@@ -961,23 +906,9 @@ impl RedstartClient {
                     queue_mode.as_deref(),
                     cwd.as_deref(),
                 ),
+                PendingRpcKind::Prompt { session_id },
             )
             .await?;
-        if let Some(usage) = parse_context_usage(&resp) {
-            self.emit(Some(ep), inbound::usage_to_event(usage)).await;
-        }
-        let stop_reason = parse_stop_reason(&resp);
-        let accepted_async = matches!(stop_reason.as_deref(), Some("queued" | "steered"));
-        if !accepted_async {
-            self.emit(
-                Some(ep),
-                RedstartEvent::TurnFinished {
-                    session_id,
-                    stop_reason,
-                },
-            )
-            .await;
-        }
         self.flush_events().await;
         Ok(resp.to_string())
     }
@@ -1030,15 +961,8 @@ impl RedstartClient {
         request_id: u64,
         option_id: Option<String>,
     ) -> Result<(), RedstartError> {
-        let payload = match self.resolve_permission_id(request_id)? {
-            ResolvedPermissionId::RawJson(raw_id) => {
-                build_permission_response_raw_id(&raw_id, option_id.as_deref())
-            }
-            ResolvedPermissionId::Numeric(id) => {
-                build_permission_response(id, option_id.as_deref())
-            }
-        };
-        self.send_raw(payload).await
+        self.send_handle_permission_reply(request_id, option_id.as_deref(), None)
+            .await
     }
 
     /// Replies to an agent `AskUserQuestion` permission prompt with structured `answers`.
@@ -1048,32 +972,63 @@ impl RedstartClient {
         option_id: Option<String>,
         answers: HashMap<String, String>,
     ) -> Result<(), RedstartError> {
-        let payload = match self.resolve_permission_id(request_id)? {
-            ResolvedPermissionId::RawJson(raw_id) => build_permission_response_raw_id_with_answers(
-                &raw_id,
-                option_id.as_deref(),
-                Some(&answers),
-            ),
-            ResolvedPermissionId::Numeric(id) => {
-                build_permission_response_with_answers(id, option_id.as_deref(), Some(&answers))
-            }
-        };
-        self.send_raw(payload).await
+        self.send_handle_permission_reply(request_id, option_id.as_deref(), Some(&answers))
+            .await
+    }
+
+    /// Replies to a `session/request_permission` prompt by raw JSON-RPC `id`.
+    pub async fn respond_permission_raw_id(
+        &self,
+        request_id_json: String,
+        option_id: Option<String>,
+    ) -> Result<(), RedstartError> {
+        self.send_raw_permission_reply(&request_id_json, option_id.as_deref(), None)
+            .await
+    }
+
+    /// Replies to an `AskUserQuestion` permission prompt by raw JSON-RPC `id` with `answers`.
+    pub async fn respond_permission_raw_id_with_answers(
+        &self,
+        request_id_json: String,
+        option_id: Option<String>,
+        answers: HashMap<String, String>,
+    ) -> Result<(), RedstartError> {
+        self.send_raw_permission_reply(&request_id_json, option_id.as_deref(), Some(&answers))
+            .await
     }
 }
 
 impl RedstartClient {
-    fn resolve_permission_id(
+    async fn send_handle_permission_reply(
         &self,
         request_id: u64,
-    ) -> Result<ResolvedPermissionId, RedstartError> {
-        self.permission_ids
-            .lock()
-            .ok()
-            .and_then(|g| g.resolve_outbound(request_id))
-            .ok_or_else(|| RedstartError::RequestFailed {
-                reason: "permission request handle expired or unknown".to_owned(),
-            })
+        option_id: Option<&str>,
+        answers: Option<&HashMap<String, String>>,
+    ) -> Result<(), RedstartError> {
+        let payload = inbound::build_handle_permission_payload(
+            &self.permission_ids,
+            request_id,
+            option_id,
+            answers,
+        )?;
+        self.send_raw(payload).await?;
+        if let Ok(mut guard) = self.permission_ids.lock() {
+            guard.remove_by_handle(request_id);
+        }
+        Ok(())
+    }
+
+    async fn send_raw_permission_reply(
+        &self,
+        request_id_json: &str,
+        option_id: Option<&str>,
+        answers: Option<&HashMap<String, String>>,
+    ) -> Result<(), RedstartError> {
+        let (canonical, payload) =
+            inbound::build_raw_permission_payload(request_id_json, option_id, answers)?;
+        self.send_raw(payload).await?;
+        transport::remove_permission_raw_id(&self.permission_ids, &canonical);
+        Ok(())
     }
     fn ensure_dispatcher(&self) {
         let rx = self.event_rx.lock().ok().and_then(|mut g| g.take());
@@ -1114,26 +1069,6 @@ impl RedstartClient {
             .await;
     }
 
-    async fn emit_inline_commands(&self, ev_epoch: u64, session_id: &str, resp: &Value) {
-        let cmds = parse_inline_available_commands(resp);
-        if !cmds.is_empty() {
-            self.emit(
-                Some(ev_epoch),
-                RedstartEvent::AvailableCommands {
-                    session_id: session_id.to_owned(),
-                    commands: cmds
-                        .into_iter()
-                        .map(|c| SlashCommandInfo {
-                            name: c.name,
-                            description: c.description,
-                        })
-                        .collect(),
-                },
-            )
-            .await;
-        }
-    }
-
     async fn flush_events(&self) {
         let (tx, rx) = oneshot::channel();
         if self.event_tx.send(EventEnvelope::Barrier(tx)).await.is_ok() {
@@ -1168,10 +1103,45 @@ impl RedstartClient {
             .map_err(|_| RedstartError::NotConnected)
     }
 
-    async fn call_rpc(&self, id: u64, payload: String) -> Result<(Value, u64), RedstartError> {
+    async fn call_control_rpc(
+        &self,
+        id: u64,
+        payload: String,
+        kind: PendingRpcKind,
+    ) -> Result<(Value, u64), RedstartError> {
+        self.call_rpc_raw(
+            id,
+            payload,
+            kind,
+            Some((self.control_rpc_timeout, "ACP request")),
+        )
+        .await
+        .map_err(RpcCallError::into_redstart_error)
+    }
+
+    async fn call_unbounded_rpc(
+        &self,
+        id: u64,
+        payload: String,
+        kind: PendingRpcKind,
+    ) -> Result<(Value, u64), RedstartError> {
+        self.call_rpc_raw(id, payload, kind, None)
+            .await
+            .map_err(RpcCallError::into_redstart_error)
+    }
+
+    async fn call_rpc_raw(
+        &self,
+        id: u64,
+        payload: String,
+        kind: PendingRpcKind,
+        timeout: Option<(Duration, &str)>,
+    ) -> Result<(Value, u64), RpcCallError> {
         let (outbound_tx, pending, ep) = {
             let guard = self.conn.lock().await;
-            let active = guard.as_ref().ok_or(RedstartError::NotConnected)?;
+            let active = guard
+                .as_ref()
+                .ok_or(RpcCallError::Transport(RedstartError::NotConnected))?;
             (
                 active.outbound_tx.clone(),
                 Arc::clone(&active.pending),
@@ -1181,8 +1151,12 @@ impl RedstartClient {
 
         let (resp_tx, resp_rx) = oneshot::channel();
         {
-            let mut guard = pending.lock().map_err(|_| RedstartError::NotConnected)?;
-            guard.insert(id, resp_tx)?;
+            let mut guard = pending
+                .lock()
+                .map_err(|_| RpcCallError::Transport(RedstartError::NotConnected))?;
+            guard
+                .insert(id, resp_tx, kind)
+                .map_err(RpcCallError::Transport)?;
         }
         let mut entry_guard = PendingEntryGuard {
             pending,
@@ -1190,17 +1164,44 @@ impl RedstartClient {
             armed: true,
         };
 
-        if outbound_tx.send(payload).await.is_err() {
-            return Err(RedstartError::NotConnected);
-        }
+        let io_fut = async {
+            if outbound_tx.send(payload).await.is_err() {
+                return Err(RedstartError::NotConnected);
+            }
+            resp_rx.await.map_err(|_| RedstartError::NotConnected)?
+        };
 
-        let value = resp_rx.await.map_err(|_| RedstartError::NotConnected)??;
+        let value = match timeout {
+            Some((dur, label)) => tokio::time::timeout(dur, io_fut).await.map_err(|_| {
+                RpcCallError::Transport(RedstartError::RequestFailed {
+                    reason: format!("{label} timed out after {} seconds", dur.as_secs()),
+                })
+            })?,
+            None => io_fut.await,
+        }
+        .map_err(RpcCallError::Transport)?;
+
         entry_guard.armed = false;
         if let Some(err) = value.get("error").filter(|e| !e.is_null()) {
-            return Err(RedstartError::RequestFailed {
+            return Err(RpcCallError::JsonRpc {
+                code: err.get("code").and_then(Value::as_i64),
                 reason: format_rpc_error(err),
             });
         }
         Ok((value, ep))
+    }
+}
+
+enum RpcCallError {
+    Transport(RedstartError),
+    JsonRpc { code: Option<i64>, reason: String },
+}
+
+impl RpcCallError {
+    fn into_redstart_error(self) -> RedstartError {
+        match self {
+            Self::Transport(err) => err,
+            Self::JsonRpc { reason, .. } => RedstartError::RequestFailed { reason },
+        }
     }
 }

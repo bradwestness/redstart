@@ -1,7 +1,7 @@
 //! Host B remote-agent tunnel registry (`RemoteTunnelHostRegistry`), per-session MCP token
 //! bindings, global session ownership table, and `0o700` isolated scratch directory lifecycle.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -16,11 +16,70 @@ use crate::remote_tunnel_proto::REMOTE_WS_SYSTEM_PROMPT;
 
 const MAX_ACTIVE_HOST_TUNNELS: usize = 32;
 pub(crate) const MAX_PENDING_TUNNEL_REQS: usize = 128;
+pub(crate) const MAX_FORWARDED_AGENT_REQS: usize = 256;
 const MAX_MCP_TOKENS_PER_TUNNEL: usize = 64;
 
 pub(crate) struct PendingTunnelReq {
     pub(crate) orig_id: Value,
     pub(crate) create_mcp_token: Option<String>,
+    pub(crate) is_session_list: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ForwardedAgentReqs {
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+impl ForwardedAgentReqs {
+    pub(crate) fn insert(&mut self, id: &Value) {
+        if id.is_null() {
+            return;
+        }
+        let key = canonical_rpc_id_key(id);
+        if self.set.contains(&key) {
+            return;
+        }
+        while self.order.len() >= MAX_FORWARDED_AGENT_REQS {
+            if let Some(evict) = self.order.pop_front() {
+                self.set.remove(&evict);
+            }
+        }
+        self.set.insert(key.clone());
+        self.order.push_back(key);
+    }
+
+    pub(crate) fn take(&mut self, id: &Value) -> bool {
+        if id.is_null() {
+            return false;
+        }
+        let key = canonical_rpc_id_key(id);
+        if self.set.remove(&key) {
+            self.order.retain(|k| k != &key);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.order.clear();
+        self.set.clear();
+    }
+}
+
+pub(crate) struct ForwarderContext {
+    pub(crate) agent: AgentHandle,
+    pub(crate) core: HostTunnelCore,
+    pub(crate) registry: RemoteTunnelHostRegistry,
+    pub(crate) tunnel_id: String,
+    pub(crate) owned_sessions: Arc<Mutex<HashSet<String>>>,
+    pub(crate) pending_reqs: Arc<Mutex<HashMap<String, PendingTunnelReq>>>,
+    pub(crate) forwarded_agent_reqs: Arc<Mutex<ForwardedAgentReqs>>,
+}
+
+fn canonical_rpc_id_key(id: &Value) -> String {
+    serde_json::to_string(id).unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -38,13 +97,29 @@ pub(crate) struct HostTunnelSession {
     pub(crate) scratch_dir: PathBuf,
     pub(crate) req_seq: AtomicU64,
     pub(crate) pending_reqs: Arc<Mutex<HashMap<String, PendingTunnelReq>>>,
+    pub(crate) forwarded_agent_reqs: Arc<Mutex<ForwardedAgentReqs>>,
     pub(crate) mcp_tokens: Mutex<Vec<String>>,
     forwarder: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl HostTunnelSession {
+    pub(crate) fn take_forwarded_agent_req(&self, id: &Value) -> bool {
+        self.forwarded_agent_reqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(id)
+    }
+
     pub(crate) fn teardown(&self) {
         self.core.close_and_fail_pending("remote tunnel closed");
+        self.pending_reqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.forwarded_agent_reqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         if let Some(handle) = self
             .forwarder
             .lock()
@@ -198,15 +273,17 @@ impl RemoteTunnelHostRegistry {
         let core = HostTunnelCore::new(tunnel_id, agent_id);
         let owned_sessions = Arc::new(Mutex::new(HashSet::new()));
         let pending_reqs = Arc::new(Mutex::new(HashMap::new()));
+        let forwarded_agent_reqs = Arc::new(Mutex::new(ForwardedAgentReqs::default()));
 
-        let forwarder = spawn_agent_stdout_forwarder(
-            agent.clone(),
-            core.clone(),
-            self.clone(),
-            tunnel_id.to_owned(),
-            Arc::clone(&owned_sessions),
-            Arc::clone(&pending_reqs),
-        );
+        let forwarder = spawn_agent_stdout_forwarder(ForwarderContext {
+            agent: agent.clone(),
+            core: core.clone(),
+            registry: self.clone(),
+            tunnel_id: tunnel_id.to_owned(),
+            owned_sessions: Arc::clone(&owned_sessions),
+            pending_reqs: Arc::clone(&pending_reqs),
+            forwarded_agent_reqs: Arc::clone(&forwarded_agent_reqs),
+        });
 
         let session = Arc::new(HostTunnelSession {
             tunnel_id: tunnel_id.to_owned(),
@@ -217,6 +294,7 @@ impl RemoteTunnelHostRegistry {
             scratch_dir,
             req_seq: AtomicU64::new(1),
             pending_reqs,
+            forwarded_agent_reqs,
             mcp_tokens: Mutex::new(Vec::new()),
             forwarder: Mutex::new(Some(forwarder)),
         });
@@ -255,6 +333,34 @@ impl RemoteTunnelHostRegistry {
             return true;
         }
         false
+    }
+
+    /// Closes and removes the tunnel session matching `core` when Host B's local ACP child
+    /// process restarts, notifying Host A with `TunnelFrame::Error` so it reconnects fresh.
+    pub(crate) fn expire_on_agent_restart(
+        &self,
+        tunnel_id: &str,
+        core: &HostTunnelCore,
+        reason: &str,
+    ) {
+        core.close_with_error("agent_restarted", reason);
+        let removed = {
+            let mut tunnels = self
+                .by_tunnel_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tunnels
+                .get(tunnel_id)
+                .is_some_and(|cur| cur.core.same_instance(core))
+            {
+                tunnels.remove(tunnel_id)
+            } else {
+                None
+            }
+        };
+        if let Some(expired) = removed {
+            self.cleanup_session_indexes(&expired);
+        }
     }
 
     fn cleanup_session_indexes(&self, session: &HostTunnelSession) {

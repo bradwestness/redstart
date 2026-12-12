@@ -79,6 +79,39 @@ impl PendingRpcMap {
     }
 }
 
+/// Distinguishes why a session's preemption generation was bumped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreemptKind {
+    /// Explicit cancellation (manual `session/cancel`, durable run cancel/wake).
+    Cancel,
+    /// A newer steer/send-now superseded an older waiting prompt before dispatch.
+    Steer,
+}
+
+/// Monotonic per-session preemption state carried over [`PreemptRx`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PreemptState {
+    pub generation: u64,
+    pub last_cancel_gen: u64,
+}
+
+impl PreemptState {
+    /// Returns [`PreemptKind::Cancel`] if any explicit cancel occurred after `my_gen`,
+    /// otherwise [`PreemptKind::Steer`].
+    #[must_use]
+    pub const fn kind_since(self, my_gen: u64) -> PreemptKind {
+        if self.last_cancel_gen > my_gen {
+            PreemptKind::Cancel
+        } else {
+            PreemptKind::Steer
+        }
+    }
+}
+
+/// Watch receiver carrying [`PreemptState`] for a session.
+pub type PreemptRx = watch::Receiver<PreemptState>;
+type PreemptMap = HashMap<String, watch::Sender<PreemptState>>;
+
 /// Per-session monotonic preemption tracker used to immediately interrupt sleeping retry/wait
 /// loops when a newer steer or manual `session/cancel` arrives for the same session.
 ///
@@ -86,7 +119,7 @@ impl PendingRpcMap {
 /// with earlier generations.
 #[derive(Clone)]
 pub(crate) struct SessionPreemptTracker {
-    inner: Arc<Mutex<HashMap<String, watch::Sender<u64>>>>,
+    inner: Arc<Mutex<PreemptMap>>,
     next_gen: Arc<AtomicU64>,
 }
 
@@ -100,7 +133,7 @@ impl Default for SessionPreemptTracker {
 }
 
 impl SessionPreemptTracker {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, watch::Sender<u64>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PreemptMap> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -116,55 +149,79 @@ impl SessionPreemptTracker {
     }
 
     pub(crate) fn preempt(&self, session_id: &str) -> u64 {
-        let mut guard = self.lock();
-        Self::prune_if_needed(&mut guard);
-        let next = self.alloc_gen();
-        let tx = guard
-            .entry(session_id.to_owned())
-            .or_insert_with(|| watch::channel(next).0);
-        let _ = tx.send_replace(next);
-        next
+        self.preempt_with_kind(session_id, PreemptKind::Cancel)
     }
 
-    /// Atomically bumps the session preemption generation and subscribes under the same lock so
-    /// `receiver_count() >= 1` immediately (preventing eviction before the spawned task runs).
-    pub(crate) fn preempt_and_subscribe(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
-        let mut guard = self.lock();
-        Self::prune_if_needed(&mut guard);
+    fn bump_locked(
+        &self,
+        guard: &mut PreemptMap,
+        session_id: &str,
+        kind: PreemptKind,
+    ) -> (u64, PreemptRx) {
+        Self::prune_if_needed(guard);
         let next = self.alloc_gen();
         let tx = guard
             .entry(session_id.to_owned())
-            .or_insert_with(|| watch::channel(next).0);
-        let _ = tx.send_replace(next);
+            .or_insert_with(|| watch::channel(PreemptState::default()).0);
+        let prev = *tx.borrow();
+        let last_cancel_gen = if kind == PreemptKind::Cancel {
+            next
+        } else {
+            prev.last_cancel_gen
+        };
+        let _ = tx.send_replace(PreemptState {
+            generation: next,
+            last_cancel_gen,
+        });
         (next, tx.subscribe())
     }
 
-    pub(crate) fn current_gen(&self, session_id: &str) -> u64 {
-        self.lock().get(session_id).map_or(0, |tx| *tx.borrow())
+    pub(crate) fn preempt_with_kind(&self, session_id: &str, kind: PreemptKind) -> u64 {
+        let mut guard = self.lock();
+        self.bump_locked(&mut guard, session_id, kind).0
     }
 
-    /// Runs `f` while holding the preemption lock if and only if `session_id`'s current
-    /// generation equals `expected_gen`, serializing stdin commits against concurrent preemptions.
+    /// Atomically bumps the preemption generation and subscribes under the same lock.
+    pub(crate) fn preempt_and_subscribe(&self, session_id: &str) -> (u64, PreemptRx) {
+        self.preempt_and_subscribe_with_kind(session_id, PreemptKind::Cancel)
+    }
+
+    pub(crate) fn preempt_and_subscribe_with_kind(
+        &self,
+        session_id: &str,
+        kind: PreemptKind,
+    ) -> (u64, PreemptRx) {
+        let mut guard = self.lock();
+        self.bump_locked(&mut guard, session_id, kind)
+    }
+
+    pub(crate) fn current_gen(&self, session_id: &str) -> u64 {
+        self.lock()
+            .get(session_id)
+            .map_or(0, |tx| tx.borrow().generation)
+    }
+
+    /// Runs `f` while holding the preemption lock iff `session_id` is still at `expected_gen`.
     pub(crate) fn run_if_gen(&self, session_id: &str, expected_gen: u64, f: impl FnOnce()) -> bool {
         let guard = self.lock();
-        if guard.get(session_id).map_or(0, |tx| *tx.borrow()) != expected_gen {
+        if guard.get(session_id).map_or(0, |tx| tx.borrow().generation) != expected_gen {
             return false;
         }
         f();
         true
     }
 
-    pub(crate) fn subscribe(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
+    pub(crate) fn subscribe(&self, session_id: &str) -> (u64, PreemptRx) {
         let mut guard = self.lock();
         Self::prune_if_needed(&mut guard);
         let tx = guard
             .entry(session_id.to_owned())
-            .or_insert_with(|| watch::channel(0u64).0);
-        let current = *tx.borrow();
+            .or_insert_with(|| watch::channel(PreemptState::default()).0);
+        let current = tx.borrow().generation;
         (current, tx.subscribe())
     }
 
-    fn prune_if_needed(map: &mut HashMap<String, watch::Sender<u64>>) {
+    fn prune_if_needed(map: &mut PreemptMap) {
         if map.len() >= MAX_PREEMPT_ENTRIES {
             map.retain(|_, tx| tx.receiver_count() > 0);
         }

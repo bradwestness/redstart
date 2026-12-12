@@ -138,7 +138,8 @@ object TurnTelemetryApi {
     fun applyLiveTurnTelemetry(
         items: List<TimelineItem>,
         record: TurnTelemetryUi,
-    ): List<TimelineItem> = TurnTelemetryAlignment.applyLiveTurnTelemetry(items, record)
+        isGenerating: Boolean = false,
+    ): List<TimelineItem> = TurnTelemetryAlignment.applyLiveTurnTelemetry(items, record, isGenerating)
 
     fun mergeCompletedStatsPreservingTelemetry(
         existing: TurnStats?,

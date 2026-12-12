@@ -5,7 +5,9 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
+use tracing::warn;
 
+use crate::agent_rpc_waiter::{PreemptRx, extract_error_detail};
 /// Snapshot of an in-flight ACP prompt turn tracked on the server so reconnecting Web/Mobile
 /// clients immediately recover live working/thinking status after refresh or backgrounding.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -188,7 +190,7 @@ pub(crate) enum WaitReplyOutcome {
     Preempted,
 }
 
-async fn wait_preempt(preempt: &mut Option<(&mut watch::Receiver<u64>, u64)>) -> bool {
+async fn wait_preempt(preempt: &mut Option<(&mut PreemptRx, u64)>) -> bool {
     match preempt {
         Some((rx, _)) => rx.changed().await.is_ok(),
         None => std::future::pending::<bool>().await,
@@ -207,7 +209,7 @@ pub(crate) async fn await_prompt_reply_with_liveness<F>(
     mut rpc_rx: oneshot::Receiver<Value>,
     gen_rx: &mut watch::Receiver<u64>,
     start_gen: u64,
-    mut preempt: Option<(&mut watch::Receiver<u64>, u64)>,
+    mut preempt: Option<(&mut PreemptRx, u64)>,
     idle_timeout: Duration,
     max_duration: Duration,
     poll_interval: Duration,
@@ -225,7 +227,7 @@ where
             return WaitReplyOutcome::ChildRestarted;
         }
         if let Some((rx, my_gen)) = preempt.as_ref()
-            && *rx.borrow() != *my_gen
+            && rx.borrow().generation != *my_gen
         {
             return WaitReplyOutcome::Preempted;
         }
@@ -261,12 +263,59 @@ where
                 if !ok {
                     preempt = None;
                 } else if let Some((rx, my_gen)) = preempt.as_ref()
-                    && *rx.borrow() != *my_gen
+                    && rx.borrow().generation != *my_gen
                 {
                     return WaitReplyOutcome::Preempted;
                 }
             }
             () = tokio::time::sleep(slice) => {}
+        }
+    }
+}
+
+/// Returns `true` when a `session/load` JSON-RPC error indicates the session is already loaded.
+#[must_use]
+pub(crate) fn is_already_loaded_error(err: &Value) -> bool {
+    let low = extract_error_detail(err).to_ascii_lowercase();
+    low.contains("already loaded") || low.contains("already active") || low.contains("already open")
+}
+
+/// Evaluates a host-initiated `session/load` recovery reply, logging concrete error/timeout reasons.
+pub(crate) fn evaluate_session_load_reply(
+    res: Result<Result<Value, oneshot::error::RecvError>, tokio::time::error::Elapsed>,
+    session_id: &str,
+    load_id: &str,
+) -> Result<(), String> {
+    match res {
+        Ok(Ok(val)) => {
+            if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+                if is_already_loaded_error(err) {
+                    return Ok(());
+                }
+                let detail = extract_error_detail(err);
+                let msg = if detail.is_empty() {
+                    "session/load returned error".to_owned()
+                } else {
+                    detail
+                };
+                warn!(session_id, load_id, error = %msg, "Host session/load recovery returned RPC error");
+                return Err(msg);
+            }
+            Ok(())
+        }
+        Ok(Err(_)) => {
+            warn!(
+                session_id,
+                load_id, "Host session/load recovery RPC channel closed"
+            );
+            Err("session/load RPC channel closed".to_owned())
+        }
+        Err(_) => {
+            warn!(
+                session_id,
+                load_id, "Timed out waiting for host session/load recovery reply"
+            );
+            Err("timed out waiting for session/load reply".to_owned())
         }
     }
 }
@@ -377,10 +426,16 @@ mod tests {
     async fn detects_preemption_and_child_restart() {
         let (_rpc_tx, rpc_rx) = oneshot::channel();
         let (_gen_tx, mut gen_rx) = watch::channel(1u64);
-        let (preempt_tx, mut preempt_rx) = watch::channel(5u64);
+        let (preempt_tx, mut preempt_rx) = watch::channel(crate::agent_rpc_waiter::PreemptState {
+            generation: 5,
+            last_cancel_gen: 5,
+        });
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            let _ = preempt_tx.send(6);
+            let _ = preempt_tx.send(crate::agent_rpc_waiter::PreemptState {
+                generation: 6,
+                last_cancel_gen: 6,
+            });
         });
         let outcome = await_prompt_reply_with_liveness(
             rpc_rx,

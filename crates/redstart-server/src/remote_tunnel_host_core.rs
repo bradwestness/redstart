@@ -15,16 +15,12 @@ use crate::remote_tunnel_proto::{REMOTE_TUNNEL_PROTOCOL_VERSION, TunnelFrame};
 
 /// Maximum sequenced `AcpOut` frames retained for reconnect replay per tunnel.
 pub const MAX_TUNNEL_REPLAY_FRAMES: usize = 1024;
-
 /// Maximum concurrent reverse `ws_*` RPCs per tunnel.
 pub const MAX_PENDING_WS_RPCS: usize = 64;
-
 /// Default grace window Host B waits for Host A to reconnect before failing parked calls.
 pub const DEFAULT_RECONNECT_GRACE: Duration = Duration::from_secs(45);
-
 /// Default application-level `Ping` interval (keeps `tailscale serve` WebSocket links alive).
 pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
-
 /// Default liveness deadline if no inbound traffic / `Pong` arrives.
 pub const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(75);
 
@@ -72,6 +68,7 @@ struct HostTunnelInner {
     has_ever_attached: bool,
     outbound_tx: Option<mpsc::Sender<TunnelFrame>>,
     next_seq: u64,
+    acked_seq: u64,
     replay_ring: VecDeque<(u64, String)>,
     pending_ws_rpcs: HashMap<String, PendingHostWsRpc>,
     pending_order: VecDeque<String>,
@@ -97,6 +94,7 @@ impl HostTunnelCore {
                 has_ever_attached: false,
                 outbound_tx: None,
                 next_seq: 1,
+                acked_seq: 0,
                 replay_ring: VecDeque::new(),
                 pending_ws_rpcs: HashMap::new(),
                 pending_order: VecDeque::new(),
@@ -150,6 +148,10 @@ impl HostTunnelCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .closed
     }
+    #[must_use]
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
 
     /// Attaches a fresh or reconnected transport link, returning `(link_gen, frames_to_send)`
     /// containing `HelloAck`, replayed `AcpOut` frames with `seq > after_seq`, and any parked
@@ -169,12 +171,39 @@ impl HostTunnelCore {
         }
         guard.link_gen = guard.link_gen.wrapping_add(1).max(1);
         let link_gen = guard.link_gen;
-        let resumed = guard.has_ever_attached;
+        let mut latest_seq = guard.next_seq.saturating_sub(1);
+        let effective_after = after_seq.max(guard.acked_seq);
+        let had_replay_gap = guard.has_ever_attached
+            && (after_seq > latest_seq
+                || (effective_after < latest_seq
+                    && guard
+                        .replay_ring
+                        .front()
+                        .is_none_or(|(oldest, _)| *oldest > effective_after.saturating_add(1))));
+        let resumed = if had_replay_gap {
+            tracing::warn!(
+                tunnel_id = %guard.tunnel_id,
+                agent_id = %guard.agent_id,
+                after_seq,
+                acked_seq = guard.acked_seq,
+                latest_seq,
+                "Remote tunnel replay gap detected on reconnect; forcing fresh session reset"
+            );
+            guard.replay_ring.clear();
+            for tx in drain_pending_responders(&mut guard) {
+                let _ = tx.send(WsRpcOutcome::err("remote tunnel reset after replay gap"));
+            }
+            guard.next_seq = 1;
+            guard.acked_seq = 0;
+            latest_seq = 0;
+            false
+        } else {
+            guard.has_ever_attached
+        };
         guard.has_ever_attached = true;
         guard.disconnected = false;
         guard.outbound_tx = Some(outbound_tx);
 
-        let latest_seq = guard.next_seq.saturating_sub(1);
         let mut initial = vec![TunnelFrame::HelloAck {
             tunnel_id: guard.tunnel_id.clone(),
             resumed,
@@ -191,7 +220,6 @@ impl HostTunnelCore {
                 });
             }
         }
-
         let ordered_ids: Vec<String> = guard.pending_order.iter().cloned().collect();
         for rpc_id in ordered_ids {
             if let Some(entry) = guard.pending_ws_rpcs.get_mut(&rpc_id) {
@@ -226,21 +254,33 @@ impl HostTunnelCore {
 
     /// Permanently closes the tunnel and fails all parked reverse RPCs.
     pub fn close_and_fail_pending(&self, reason: &str) {
-        let waiters = {
+        self.close_inner(None, reason);
+    }
+
+    /// Emits `TunnelFrame::Error` on the attached link (if any), permanently closes the tunnel,
+    /// and fails all parked reverse RPCs.
+    pub fn close_with_error(&self, code: &str, reason: &str) {
+        self.close_inner(Some(code), reason);
+    }
+
+    fn close_inner(&self, error_code: Option<&str>, reason: &str) {
+        let (outbound_tx, waiters) = {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.closed = true;
-            guard.outbound_tx = None;
+            let tx = guard.outbound_tx.take();
             guard.disconnected = true;
-            guard.pending_order.clear();
-            guard
-                .pending_ws_rpcs
-                .drain()
-                .map(|(_, entry)| entry.responder)
-                .collect::<Vec<_>>()
+            let waiters = drain_pending_responders(&mut guard);
+            (tx, waiters)
         };
+        if let (Some(code), Some(tx)) = (error_code, outbound_tx) {
+            let _ = tx.try_send(TunnelFrame::Error {
+                code: code.to_owned(),
+                message: reason.to_owned(),
+            });
+        }
         for tx in waiters {
             let _ = tx.send(WsRpcOutcome::err(reason));
         }
@@ -257,12 +297,7 @@ impl HostTunnelCore {
                 return false;
             }
             guard.closed = true;
-            guard.pending_order.clear();
-            guard
-                .pending_ws_rpcs
-                .drain()
-                .map(|(_, entry)| entry.responder)
-                .collect::<Vec<_>>()
+            drain_pending_responders(&mut guard)
         };
         for tx in waiters {
             let _ = tx.send(WsRpcOutcome::err(reason));
@@ -272,40 +307,36 @@ impl HostTunnelCore {
 
     /// Records and forwards an outbound ACP line from Host B's agent to Host A.
     pub fn push_acp_out(&self, line: String) -> u64 {
-        let (seq, link_gen, tx_opt, frame) = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let seq = guard.next_seq;
-            guard.next_seq = guard.next_seq.saturating_add(1);
-            if guard.replay_ring.len() >= MAX_TUNNEL_REPLAY_FRAMES {
-                guard.replay_ring.pop_front();
-            }
-            guard.replay_ring.push_back((seq, line.clone()));
-            let frame = TunnelFrame::AcpOut { seq, line };
-            (seq, guard.link_gen, guard.outbound_tx.clone(), frame)
-        };
-        if let Some(tx) = tx_opt
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = guard.next_seq;
+        guard.next_seq = guard.next_seq.saturating_add(1);
+        if guard.replay_ring.len() >= MAX_TUNNEL_REPLAY_FRAMES {
+            guard.replay_ring.pop_front();
+        }
+        guard.replay_ring.push_back((seq, line.clone()));
+        let frame = TunnelFrame::AcpOut { seq, line };
+        if let Some(tx) = guard.outbound_tx.as_ref()
             && tx.try_send(frame).is_err()
         {
-            // Never silently skip a sequenced `AcpOut` frame on backpressure: detach the
-            // stalled link so Host A reconnects and replays in strict monotonic order.
-            let _ = self.detach_link(link_gen);
+            guard.outbound_tx = None;
+            guard.disconnected = true;
         }
         seq
     }
 
-    /// Trims acknowledged `AcpOut` entries up to `ack_seq` from the replay ring.
     pub fn handle_acp_ack(&self, ack_seq: u64) {
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.acked_seq = guard.acked_seq.max(ack_seq);
         while guard
             .replay_ring
             .front()
-            .is_some_and(|(seq, _)| *seq <= ack_seq)
+            .is_some_and(|(s, _)| *s <= ack_seq)
         {
             guard.replay_ring.pop_front();
         }
@@ -427,16 +458,41 @@ impl HostTunnelCore {
             Ok(v) => v,
             Err(msg) => return WsRpcOutcome::err(msg),
         };
+        let mut guard = WsRpcCancelGuard(self, Some(rpc_id));
         if let Some((out, frame)) = send_now {
             let _ = out.send(frame).await;
         }
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => WsRpcOutcome::err("remote workspace tool call cancelled"),
+            Ok(Ok(outcome)) => {
+                guard.1 = None;
+                outcome
+            }
+            Ok(Err(_)) => {
+                guard.1 = None;
+                WsRpcOutcome::err("remote workspace tool call cancelled")
+            }
             Err(_) => {
-                self.cancel_ws_rpc(&rpc_id);
+                drop(guard);
                 WsRpcOutcome::err("remote workspace tool call timed out")
             }
         }
     }
+}
+
+struct WsRpcCancelGuard<'a>(&'a HostTunnelCore, Option<String>);
+impl Drop for WsRpcCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(rpc_id) = self.1.take() {
+            self.0.cancel_ws_rpc(&rpc_id);
+        }
+    }
+}
+
+fn drain_pending_responders(guard: &mut HostTunnelInner) -> Vec<oneshot::Sender<WsRpcOutcome>> {
+    guard.pending_order.clear();
+    guard
+        .pending_ws_rpcs
+        .drain()
+        .map(|(_, e)| e.responder)
+        .collect()
 }

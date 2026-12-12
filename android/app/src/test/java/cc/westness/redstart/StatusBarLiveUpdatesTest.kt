@@ -515,6 +515,7 @@ class StatusBarLiveUpdatesTest {
                 epoch,
                 RedstartEvent.PermissionRequest(
                     requestId = 42uL,
+                    requestIdJson = "42",
                     sessionId = "sess-1",
                     title = "Run cargo test?",
                     options = listOf(PermissionOption("allow", "Allow", "allow_once")),
@@ -624,6 +625,7 @@ class StatusBarLiveUpdatesTest {
                 epoch,
                 RedstartEvent.PermissionRequest(
                     requestId = 77uL,
+                    requestIdJson = "77",
                     sessionId = "sess-1",
                     title = "Run deploy script?",
                     options = listOf(PermissionOption("allow", "Allow", "allow_once")),

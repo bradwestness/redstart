@@ -17,7 +17,7 @@ use crate::agent_supervisor_state::SupervisorState;
 use crate::fleet_client::peer_endpoint_url;
 use crate::fleet_store::FleetPeerRecord;
 use crate::remote_agent_catalog::{
-    RemoteAgentSpec, bind_created_session_cwd, track_session_cwd_from_outbound,
+    RemoteAgentSpec, bind_created_session_cwd, fail_unsent_acp_in, track_session_cwd_from_outbound,
 };
 use crate::remote_tunnel_client_core::ClientTunnelCore;
 use crate::remote_tunnel_host_core::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_KEEPALIVE_TIMEOUT};
@@ -84,13 +84,27 @@ pub(crate) async fn supervise_remote_tunnel(
     let pending_create_cwds: Arc<Mutex<HashMap<String, PathBuf>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let mut backoff = Duration::from_secs(1);
+    let mut has_connected_once = false;
+    let reset_for_restart =
+        |tid: &mut String, core: &mut ClientTunnelCore, bo: &mut Duration, conn: &mut bool| {
+            core.cancel_all_in_flight();
+            pending_create_cwds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            executor.clear_session_cwds();
+            st.reset_child_state();
+            *tid = random_tunnel_id();
+            *core = ClientTunnelCore::new(Arc::new(executor.clone()));
+            *bo = Duration::from_secs(1);
+            *conn = false;
+        };
 
     loop {
         if is_shutdown(&shutdown_rx) {
             break;
         }
         let _ = restart_rx.borrow_and_update();
-
         let term_mgr = TerminalManager::default();
         let outcome = run_tunnel_once(
             &spec,
@@ -103,29 +117,22 @@ pub(crate) async fn supervise_remote_tunnel(
             &mut restart_rx,
             &term_mgr,
             &st,
+            &mut has_connected_once,
         )
         .await;
-
         client_core.set_outbound(None);
         st.mark_running(false);
         term_mgr.close().await;
 
         match outcome {
-            TunnelOutcome::Shutdown => {
-                client_core.cancel_all_in_flight();
-                break;
-            }
+            TunnelOutcome::Shutdown => break,
             TunnelOutcome::RestartRequested => {
-                client_core.cancel_all_in_flight();
-                pending_create_cwds
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clear();
-                executor.clear_session_cwds();
-                st.reset_child_state();
-                tunnel_id = random_tunnel_id();
-                client_core = ClientTunnelCore::new(Arc::new(executor.clone()));
-                backoff = Duration::from_secs(1);
+                reset_for_restart(
+                    &mut tunnel_id,
+                    &mut client_core,
+                    &mut backoff,
+                    &mut has_connected_once,
+                );
                 continue;
             }
             TunnelOutcome::Disconnected { was_connected, err } => {
@@ -133,18 +140,11 @@ pub(crate) async fn supervise_remote_tunnel(
                     backoff = Duration::from_secs(1);
                 }
                 if let Some(err) = err {
-                    warn!(
-                        agent_id = %spec.id,
-                        remote_host = %spec.remote_host_name,
-                        error = %err,
-                        "Remote-agent tunnel disconnected; will reconnect"
-                    );
+                    warn!(agent_id = %spec.id, remote_host = %spec.remote_host_name, error = %err, "Remote-agent tunnel disconnected; will reconnect");
                 }
             }
         }
-
         if is_shutdown(&shutdown_rx) {
-            client_core.cancel_all_in_flight();
             break;
         }
         let delay = backoff;
@@ -153,17 +153,18 @@ pub(crate) async fn supervise_remote_tunnel(
             () = tokio::time::sleep(delay) => {}
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
-                    client_core.cancel_all_in_flight();
                     break;
                 }
             }
             changed = restart_rx.changed() => {
                 if changed.is_ok() {
-                    backoff = Duration::from_secs(1);
+                    reset_for_restart(&mut tunnel_id, &mut client_core, &mut backoff, &mut has_connected_once);
                 }
             }
         }
     }
+    client_core.cancel_all_in_flight();
+    st.reset_child_state();
 }
 
 enum TunnelOutcome {
@@ -183,7 +184,7 @@ async fn connect_and_handshake(
     tunnel_id: &str,
     after_seq: u64,
     cwd_label: String,
-) -> Result<(WsStream, bool)> {
+) -> Result<(WsStream, bool, u64)> {
     let ws_url = build_peer_tunnel_ws_url(&spec.peer, &spec.remote_agent_id, tunnel_id, after_seq)?;
     let mut req = ws_url
         .as_str()
@@ -230,15 +231,16 @@ async fn connect_and_handshake(
 
     match tokio::time::timeout(Duration::from_secs(10), ws_stream.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => match parse_tunnel_frame(&text) {
-            Ok(TunnelFrame::HelloAck { resumed, .. }) => {
+            Ok(TunnelFrame::HelloAck {
+                resumed,
+                latest_seq,
+                ..
+            }) => {
                 info!(
-                    agent_id = %spec.id,
-                    remote_host = %spec.remote_host_name,
-                    %tunnel_id,
-                    resumed,
-                    "Connected outbound remote-agent tunnel"
+                    agent_id = %spec.id, remote_host = %spec.remote_host_name,
+                    %tunnel_id, resumed, latest_seq, "Connected outbound remote-agent tunnel"
                 );
-                Ok((ws_stream, resumed))
+                Ok((ws_stream, resumed, latest_seq))
             }
             Ok(TunnelFrame::Error { code, message }) => {
                 Err(anyhow!("peer rejected remote tunnel ({code}): {message}"))
@@ -265,26 +267,43 @@ async fn run_tunnel_once(
     restart_rx: &mut watch::Receiver<u64>,
     term_mgr: &TerminalManager,
     st: &SupervisorState,
+    has_connected_once: &mut bool,
 ) -> TunnelOutcome {
     let cwd_label = executor.resolve_cwd(None).to_string_lossy().into_owned();
-    let (ws_stream, resumed) =
-        match connect_and_handshake(spec, tunnel_id, client_core.last_received_seq(), cwd_label)
-            .await
-        {
-            Ok(pair) => pair,
-            Err(err) => {
-                return TunnelOutcome::Disconnected {
-                    was_connected: false,
-                    err: Some(err),
-                };
+    let (ws_stream, resumed, peer_latest_seq) = tokio::select! {
+        res = connect_and_handshake(spec, tunnel_id, client_core.last_received_seq(), cwd_label) => {
+            match res {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return TunnelOutcome::Disconnected {
+                        was_connected: false,
+                        err: Some(err),
+                    };
+                }
             }
-        };
+        }
+        changed = shutdown_rx.changed() => {
+            if changed.is_err() || *shutdown_rx.borrow() {
+                return TunnelOutcome::Shutdown;
+            }
+            return TunnelOutcome::Disconnected { was_connected: false, err: None };
+        }
+        changed = restart_rx.changed() => {
+            return if changed.is_ok() {
+                TunnelOutcome::RestartRequested
+            } else {
+                TunnelOutcome::Shutdown
+            };
+        }
+    };
 
-    if !resumed && client_core.last_received_seq() > 0 {
+    let was_reconnect = *has_connected_once;
+    *has_connected_once = true;
+    let local_seq = client_core.last_received_seq();
+    if (!resumed && (was_reconnect || local_seq > 0)) || peer_latest_seq < local_seq {
         warn!(
-            agent_id = %spec.id,
-            %tunnel_id,
-            "Peer created fresh tunnel session (resumed=false); resetting local ACP sequence state"
+            agent_id = %spec.id, %tunnel_id, resumed, peer_latest_seq, local_seq,
+            "Peer reset tunnel session or sequence regressed; resetting local ACP sequence state"
         );
         client_core.reset();
         pending_create_cwds
@@ -293,7 +312,6 @@ async fn run_tunnel_once(
             .clear();
         st.reset_child_state();
     }
-
     let (out_tx, mut out_rx) = mpsc::channel::<TunnelFrame>(256);
     client_core.set_outbound(Some(out_tx.clone()));
     st.mark_running(true);
@@ -364,10 +382,16 @@ async fn run_tunnel_once(
                     return TunnelOutcome::Shutdown;
                 };
                 track_session_cwd_from_outbound(&line, executor, pending_create_cwds);
-                let frame = TunnelFrame::AcpIn { line };
-                if let Ok(raw) = encode_tunnel_frame(&frame)
-                    && ws_tx.send(Message::Text(raw.into())).await.is_err()
-                {
+                let raw = match encode_tunnel_frame(&TunnelFrame::AcpIn { line: line.clone() }) {
+                    Ok(raw) => raw,
+                    Err(err) => {
+                        warn!(agent_id = %spec.id, error = %err, "Failed encoding outbound AcpIn tunnel frame");
+                        fail_unsent_acp_in(&line, pending_create_cwds, st, &format!("Remote tunnel frame rejected: {err}"));
+                        continue;
+                    }
+                };
+                if ws_tx.send(Message::Text(raw.into())).await.is_err() {
+                    fail_unsent_acp_in(&line, pending_create_cwds, st, "Remote tunnel disconnected before frame delivery");
                     return TunnelOutcome::Disconnected { was_connected: true, err: None };
                 }
             }

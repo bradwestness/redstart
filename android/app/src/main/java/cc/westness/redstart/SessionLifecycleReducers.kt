@@ -364,13 +364,13 @@ internal object SessionLifecycleReducers {
         imagesToSend: List<PendingImageAttachment>,
         resourcesToSend: List<PromptResourceAttachment>,
     ): RedstartUiState = if (current.sessionId != sessionId) {
-        current
+        current.withBanner("Couldn't queue follow-up — draft saved to session")
     } else {
         current.withBanner("Couldn't queue follow-up — check connection and retry").copy(
             queuedPrompts = remainingQueue,
-            composerDraft = current.composerDraft.ifBlank { trimmed },
-            pendingImages = current.pendingImages.ifEmpty { imagesToSend },
-            pendingResources = current.pendingResources.ifEmpty { resourcesToSend },
+            composerDraft = DraftRestoreReducers.mergeRestoredDraftText(current.composerDraft, trimmed),
+            pendingImages = DraftRestoreReducers.mergeRestoredImages(current.pendingImages, imagesToSend),
+            pendingResources = DraftRestoreReducers.mergeRestoredResources(current.pendingResources, resourcesToSend),
         )
     }
 

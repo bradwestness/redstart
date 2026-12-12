@@ -441,7 +441,11 @@ export function handleInteractiveResolvedUpdate(sid: string | null | undefined, 
       if (next.length) state.pendingPermissions.set(sid, next);
       else state.pendingPermissions.delete(sid);
     }
-    clearSessionNeedsInput(sid);
+    if (
+      !(state.pendingPermissions.get(sid)?.length || state.pendingElicitations.get(sid)?.length)
+    ) {
+      clearSessionNeedsInput(sid);
+    }
   }
   if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
   const changed = markInteractiveItemsResolvedForSession(sid, matches, 'Answered');

@@ -9,11 +9,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tracing::warn;
 
 use crate::agent::AgentHandle;
-use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 use crate::auth::RequestAuth;
 use crate::plan_store::{
     CanonicalPlanStep, is_terminal_plan_status, parse_plan_json, reconcile_plan_steps,
@@ -22,47 +21,16 @@ use crate::registry::AgentActiveTurn;
 use crate::server::RouterState;
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
 use crate::session_cwd::fallback_existing_dir;
+pub use crate::session_load_coord::SessionSnapshotResponse;
+use crate::session_load_coord::{OpenSessionRequest, empty_snapshot_response, validate_session_id};
 use crate::session_reconcile::{
-    SnapshotItem, is_terminal_tool_status, persisted_event_to_snapshot_item,
-    reconcile_timeline_items,
+    is_terminal_tool_status, persisted_event_to_snapshot_item, reconcile_timeline_items,
 };
 use crate::session_replay::{AgentLoadOutcome, ReplayAccumulator, collect_session_load_replay};
-
 const OPEN_LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const SNAPSHOT_EVENT_LIMIT: i64 = 2000;
 const MAX_CWD_BYTES: usize = 4096;
 const MAX_MCP_SERVERS: usize = 64;
-
-#[derive(Debug, Default, Deserialize)]
-struct OpenSessionRequest {
-    agent_id: Option<String>,
-    cwd: Option<String>,
-    #[serde(default)]
-    mcp_servers: Vec<Value>,
-}
-
-/// Complete host-owned session snapshot returned by `POST /api/sessions/{id}/open` and
-/// `GET /api/sessions/{id}/snapshot`.
-#[derive(Debug, Default, Clone, Serialize)]
-pub struct SessionSnapshotResponse {
-    pub session_id: String,
-    pub agent_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    pub loaded_from_agent: bool,
-    pub short_circuited: bool,
-    pub replay_seq: u64,
-    pub items: Vec<SnapshotItem>,
-    pub plan: Vec<CanonicalPlanStep>,
-    pub config_options: Vec<Value>,
-    pub available_commands: Vec<Value>,
-    pub usage: Option<Value>,
-    pub active_turn: Option<AgentActiveTurn>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_elicitations: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_permissions: Vec<Value>,
-}
 
 /// Builds the Axum sub-router for host-owned session open & snapshot endpoints.
 pub(crate) fn routes() -> Router<RouterState> {
@@ -74,20 +42,6 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/api/sessions/{id}/snapshot",
             get(session_snapshot_handler),
         )
-}
-
-fn validate_session_id(raw: &str) -> Result<String, (StatusCode, &'static str)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "session_id must not be empty"));
-    }
-    if trimmed.len() > MAX_RPC_SESSION_ID_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "session_id exceeds maximum allowed length",
-        ));
-    }
-    Ok(trimmed.to_owned())
 }
 
 fn resolve_agent(state: &RouterState, requested: Option<&str>) -> Option<(String, AgentHandle)> {
@@ -150,13 +104,15 @@ async fn can_skip_native_session_load(
         return false;
     };
     state.indexer.flush().await;
-    let has_visible_timeline =
-        db.read_session_snapshot(session_id, 20)
-            .await
-            .is_ok_and(|(evs, _)| {
-                evs.iter()
-                    .any(|ev| ev.kind != "plan" && persisted_event_to_snapshot_item(ev).is_some())
-            });
+    let has_visible_timeline = match db.read_session_snapshot(session_id, 20).await {
+        Ok((evs, _)) => evs
+            .iter()
+            .any(|ev| ev.kind != "plan" && persisted_event_to_snapshot_item(ev).is_some()),
+        Err(err) => {
+            warn!(session_id, error = %err, "Failed checking persisted timeline before native session/load skip");
+            false
+        }
+    };
     has_visible_timeline
         && *agent.child_generation().borrow() == gen_before
         && agent.interactive().is_native_session(session_id)
@@ -189,6 +145,7 @@ async fn run_agent_session_load(
         return AgentLoadOutcome::from_cache(&agent, &session_id, true, true);
     }
     if !ensure_agent_initialized(&agent, "rs-open").await {
+        warn!(session_id = %session_id, "Agent initialization failed during session /open");
         return AgentLoadOutcome::from_cache(&agent, &session_id, false, false);
     }
     if let Some(short) = try_short_circuit_load(&agent, &session_id, &load_req) {
@@ -197,10 +154,9 @@ async fn run_agent_session_load(
     if can_skip_native_session_load(&state, &agent, &session_id).await {
         return AgentLoadOutcome::from_cache(&agent, &session_id, true, true);
     }
-    if agent.is_loading_session(&session_id) {
+    if agent.has_active_load(&session_id) {
         return AgentLoadOutcome::from_cache(&agent, &session_id, false, true);
     }
-
     let mut rx = agent.subscribe();
     let mut gen_rx = agent.child_generation();
     let start_gen = *gen_rx.borrow_and_update();
@@ -216,7 +172,10 @@ async fn run_agent_session_load(
     {
         Ok(true) => {}
         Ok(false) => return AgentLoadOutcome::from_cache(&agent, &session_id, true, true),
-        Err(_) => return AgentLoadOutcome::from_cache(&agent, &session_id, false, false),
+        Err(err) => {
+            warn!(session_id = %session_id, req_id = %req_id, error = %err, "Failed sending session/load during /open");
+            return AgentLoadOutcome::from_cache(&agent, &session_id, false, false);
+        }
     }
 
     let (loaded_ok, result_config_opts) = collect_session_load_replay(
@@ -230,7 +189,14 @@ async fn run_agent_session_load(
         OPEN_LOAD_TIMEOUT,
     )
     .await;
-
+    if !loaded_ok && !agent.has_active_load(&session_id) {
+        warn!(
+            session_id = %session_id,
+            req_id = %req_id,
+            "Unregistering stalled/failed session/load entry after replay did not complete"
+        );
+        agent.unregister_loading_session(&session_id, &Value::String(req_id.clone()));
+    }
     let final_opts = if !result_config_opts.is_empty() {
         result_config_opts
     } else if !acc.config_options.is_empty() {
@@ -275,9 +241,16 @@ async fn build_snapshot_response(
     outcome: &AgentLoadOutcome,
 ) -> Result<SessionSnapshotResponse, String> {
     let Some(db) = state.db().await else {
+        warn!(session_id = %session_id, agent_id = %agent_id, "Cannot build session snapshot: database unavailable");
         return Err("database unavailable".to_owned());
     };
-    let stored_meta = db.get_session_meta(&session_id).await.ok().flatten();
+    let stored_meta = match db.get_session_meta(&session_id).await {
+        Ok(meta) => meta,
+        Err(err) => {
+            warn!(session_id = %session_id, error = %err, "Failed reading session_meta during snapshot build");
+            None
+        }
+    };
     let active_before = find_active_turn(&agent_id, agent, &session_id);
     if !outcome.loaded_from_agent
         && active_before.is_none()
@@ -295,7 +268,10 @@ async fn build_snapshot_response(
     let (mut all_events, mut persisted_plan_raw) = db
         .read_session_snapshot(&session_id, SNAPSHOT_EVENT_LIMIT)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            warn!(session_id = %session_id, error = %e, "Failed reading persisted session snapshot");
+            e.to_string()
+        })?;
     let mut active_turn = find_active_turn(&agent_id, agent, &session_id);
     // If an active turn finished during the snapshot read (including a fast turn that started and
     // ended after `active_before`), flush once more and re-read so finalized tool/plan statuses
@@ -311,13 +287,18 @@ async fn build_snapshot_response(
         });
     if active_turn.is_none() && (active_before.is_some() || has_non_terminal) {
         state.indexer.flush().await;
-        if let Ok((fresh_events, fresh_plan)) = db
+        match db
             .read_session_snapshot(&session_id, SNAPSHOT_EVENT_LIMIT)
             .await
         {
-            all_events = fresh_events;
-            persisted_plan_raw = fresh_plan;
-            active_turn = find_active_turn(&agent_id, agent, &session_id);
+            Ok((fresh_events, fresh_plan)) => {
+                all_events = fresh_events;
+                persisted_plan_raw = fresh_plan;
+                active_turn = find_active_turn(&agent_id, agent, &session_id);
+            }
+            Err(err) => {
+                warn!(session_id = %session_id, error = %err, "Failed re-reading session snapshot after turn settled");
+            }
         }
     }
 
@@ -363,6 +344,69 @@ async fn build_snapshot_response(
     })
 }
 
+fn parse_open_request(
+    session_id: &str,
+    body: &Bytes,
+) -> Result<OpenSessionRequest, (StatusCode, &'static str)> {
+    let req: OpenSessionRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        OpenSessionRequest::default()
+    } else {
+        serde_json::from_slice(body).map_err(|err| {
+            warn!(session_id, error = %err, "Rejecting malformed JSON body on /open");
+            (StatusCode::BAD_REQUEST, "invalid JSON request body")
+        })?
+    };
+    if req.cwd.as_deref().is_some_and(|c| c.len() > MAX_CWD_BYTES) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "cwd exceeds maximum allowed length",
+        ));
+    }
+    if req.mcp_servers.len() > MAX_MCP_SERVERS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "mcp_servers exceeds maximum allowed count",
+        ));
+    }
+    Ok(req)
+}
+
+async fn resolve_open_cwd(
+    db_opt: Option<&crate::db::ServerDb>,
+    agent_id: &str,
+    agent: &AgentHandle,
+    session_id: &str,
+    req_cwd: Option<&str>,
+) -> String {
+    let stored_meta = if let Some(db) = db_opt {
+        match db.get_session_meta(session_id).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                warn!(session_id, error = %err, "Failed reading session_meta during /open");
+                None
+            }
+        }
+    } else {
+        warn!(session_id, agent_id, "Database unavailable during /open");
+        None
+    };
+    let stored_cwd = crate::session_cwd::valid_stored_session_cwd(stored_meta.as_ref(), agent_id);
+    let default_cwd = agent.default_cwd();
+    let req_cwd = req_cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let known_cwd = agent
+        .session_cwd(session_id)
+        .filter(|c| Path::new(c).is_dir());
+    known_cwd
+        .or(stored_cwd)
+        .or_else(|| req_cwd.clone().filter(|c| Path::new(c).is_dir()))
+        .or_else(|| fallback_existing_dir(default_cwd.as_deref()))
+        .or(req_cwd)
+        .unwrap_or_else(|| ".".to_owned())
+}
+
 async fn open_session_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
@@ -377,25 +421,10 @@ async fn open_session_handler(
         Ok(id) => id,
         Err(err) => return err.into_response(),
     };
-    let req: OpenSessionRequest = if body.is_empty() {
-        OpenSessionRequest::default()
-    } else {
-        serde_json::from_slice(&body).unwrap_or_default()
+    let req = match parse_open_request(&session_id, &body) {
+        Ok(r) => r,
+        Err(err) => return err.into_response(),
     };
-    if req.cwd.as_deref().is_some_and(|c| c.len() > MAX_CWD_BYTES) {
-        return (
-            StatusCode::BAD_REQUEST,
-            "cwd exceeds maximum allowed length",
-        )
-            .into_response();
-    }
-    if req.mcp_servers.len() > MAX_MCP_SERVERS {
-        return (
-            StatusCode::BAD_REQUEST,
-            "mcp_servers exceeds maximum allowed count",
-        )
-            .into_response();
-    }
     let requested_agent = req
         .agent_id
         .as_deref()
@@ -404,29 +433,7 @@ async fn open_session_handler(
         return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
     };
     let db_opt = state.db().await;
-    let stored_meta = if let Some(db) = db_opt {
-        db.get_session_meta(&session_id).await.ok().flatten()
-    } else {
-        None
-    };
-    let stored_cwd = crate::session_cwd::valid_stored_session_cwd(stored_meta.as_ref(), &agent_id);
-    let default_cwd = agent.default_cwd();
-    let req_cwd = req
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let known_cwd = agent
-        .session_cwd(&session_id)
-        .filter(|c| Path::new(c).is_dir());
-    let cwd = known_cwd
-        .or(stored_cwd)
-        .or_else(|| req_cwd.clone().filter(|c| Path::new(c).is_dir()))
-        .or_else(|| fallback_existing_dir(default_cwd.as_deref()))
-        .or(req_cwd)
-        .unwrap_or_else(|| ".".to_owned());
-
+    let cwd = resolve_open_cwd(db_opt, &agent_id, &agent, &session_id, req.cwd.as_deref()).await;
     let open_guard = agent.begin_session_open(&session_id);
     let load_state = state.clone();
     let load_agent = agent.clone();
@@ -439,6 +446,7 @@ async fn open_session_handler(
         })
         .await
         .unwrap_or_else(|| {
+            warn!(session_id = %session_id, agent_id = %agent_id, "Session load coordinator returned no outcome; falling back to cache/DB");
             Arc::new(AgentLoadOutcome::from_cache(
                 &agent,
                 &session_id,
@@ -448,14 +456,19 @@ async fn open_session_handler(
         });
     let load_succeeded = outcome.loaded_from_agent;
     if load_succeeded && let Some(db) = db_opt {
-        let _ = db.record_session_agent(&session_id, &agent_id).await;
+        if let Err(err) = db.record_session_agent(&session_id, &agent_id).await {
+            warn!(session_id = %session_id, agent_id = %agent_id, error = %err, "Failed recording session agent during /open");
+        }
         db.mark_session_read_and_broadcast(&state.phone_action_tx, &session_id, Some(&agent_id))
             .await;
     }
     agent.finish_session_open(open_guard, load_succeeded, db_opt.cloned());
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Err(err) => {
+            warn!(error = %err, "Failed building /open snapshot response");
+            (StatusCode::INTERNAL_SERVER_ERROR, err).into_response()
+        }
     }
 }
 
@@ -480,19 +493,5 @@ async fn session_snapshot_handler(
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
         Ok(resp) => Json(resp).into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
-    }
-}
-
-fn empty_snapshot_response(
-    session_id: String,
-    agent_id: String,
-    agent: &AgentHandle,
-) -> SessionSnapshotResponse {
-    SessionSnapshotResponse {
-        session_id,
-        agent_id,
-        replay_seq: agent.latest_seq(),
-        available_commands: agent.cached_available_commands(),
-        ..SessionSnapshotResponse::default()
     }
 }

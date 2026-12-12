@@ -36,6 +36,7 @@ pub(crate) fn resolve_state_update_target<'a>(
 #[derive(Default)]
 struct AutoCloseState {
     keep: Option<String>,
+    committed_keep: Option<String>,
     keep_seq: u64,
     sweep_seq: u64,
     running: bool,
@@ -56,8 +57,7 @@ pub(crate) struct AutoCloseCoordinator {
     inner: Arc<Mutex<AutoCloseState>>,
 }
 
-/// RAII guard pinning a session open across `open_session_handler` so concurrent auto-close
-/// sweeps cannot close it mid-open, and preventing stale opens from clobbering newer ones.
+/// RAII guard pinning a session open across `open_session_handler`.
 pub struct SessionOpenGuard {
     coordinator: AutoCloseCoordinator,
     agent: Option<AgentHandle>,
@@ -80,12 +80,7 @@ impl Drop for SessionOpenGuard {
     }
 }
 
-/// RAII guard pinning a background-created (`sched-*` / `delegate-*`) session against concurrent
-/// auto-close sweeps in the window between `stdout_task` receiving `session/new` and
-/// `create_new_agent_session` acquiring its `ActiveTurnTracker` dispatch reservation.
-///
-/// Separate from `keep`, `keep_seq`, `opening_pins`, and `pending_created` so background session
-/// creation never hijacks user `keep`, supersedes `/open`, or blocks `POST /api/state`.
+/// RAII guard pinning a background-created (`sched-*`/`delegate-*`) session until reserved.
 pub struct BgSessionCreateGuard {
     coordinator: AutoCloseCoordinator,
     agent: Option<AgentHandle>,
@@ -95,13 +90,11 @@ pub struct BgSessionCreateGuard {
 }
 
 impl BgSessionCreateGuard {
-    /// Marks that `ActiveTurnTracker` now holds the dispatch reservation for the created session
-    /// so dropping the guard releases the temporary background pin without triggering a resweep.
+    /// Marks that `ActiveTurnTracker` now holds the dispatch reservation.
     pub fn mark_reserved(&mut self) {
         self.reserved = true;
     }
 }
-
 impl Drop for BgSessionCreateGuard {
     fn drop(&mut self) {
         let Some(req_id) = self.req_id.take() else {
@@ -119,8 +112,7 @@ impl Drop for BgSessionCreateGuard {
     }
 }
 
-/// RAII single-flight token guaranteeing `AutoCloseState::running` is cleared even if the
-/// background sweep task exits early or is cancelled/unwound.
+/// RAII single-flight token ensuring `AutoCloseState::running` is cleared on exit/unwind.
 pub(crate) struct AutoCloseRunningGuard {
     coordinator: AutoCloseCoordinator,
     active: bool,
@@ -134,9 +126,7 @@ impl AutoCloseRunningGuard {
         }
     }
 
-    /// Atomically checks whether a newer sweep request arrived since `handled_seq`.
-    /// Returns `Some((keep, next_seq, db))` to continue looping, or clears `running = false`
-    /// under the same mutex and returns `None` so no concurrent wakeup can be lost.
+    /// Atomically returns the next sweep pass if `sweep_seq` advanced, or clears `running`.
     pub(crate) fn try_finish_or_next(
         &mut self,
         handled_seq: u64,
@@ -161,13 +151,16 @@ impl Drop for AutoCloseRunningGuard {
     }
 }
 
-fn decrement_pin(pins: &mut HashMap<String, usize>, sid: &str) {
-    if let Some(count) = pins.get_mut(sid) {
-        if *count <= 1 {
-            pins.remove(sid);
-        } else {
-            *count -= 1;
-        }
+fn decrement_pin(pins: &mut HashMap<String, usize>, sid: &str) -> bool {
+    let Some(count) = pins.get_mut(sid) else {
+        return false;
+    };
+    if *count <= 1 {
+        pins.remove(sid);
+        true
+    } else {
+        *count -= 1;
+        false
     }
 }
 
@@ -199,11 +192,29 @@ fn record_superseded_keep(
     }
 }
 
+fn restore_committed_keep(st: &mut AutoCloseState, open_seq: u64, last_pin_removed: bool) {
+    if last_pin_removed && open_seq != 0 && open_seq == st.keep_seq {
+        st.keep.clone_from(&st.committed_keep);
+        if let Some(prev) = st.keep.as_deref() {
+            st.superseded_keeps.retain(|(s, _)| s != prev);
+        }
+    }
+}
+
 impl AutoCloseCoordinator {
     fn lock(&self) -> std::sync::MutexGuard<'_, AutoCloseState> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn start_sweep(&self, st: &mut AutoCloseState) -> Option<AutoCloseRunningGuard> {
+        st.sweep_seq = st.sweep_seq.wrapping_add(1);
+        if st.running {
+            return None;
+        }
+        st.running = true;
+        Some(AutoCloseRunningGuard::new(self.clone()))
     }
 
     /// Marks `session_id` as the newest kept session and pins it against auto-close until
@@ -233,11 +244,13 @@ impl AutoCloseCoordinator {
         }
         let open_seq = {
             let mut st = self.lock();
-            let prev = st.keep.clone();
-            record_superseded_keep(&mut st.superseded_keeps, prev.as_deref(), sid, now);
+            if st.keep.as_deref() != Some(sid) {
+                let prev = st.keep.clone();
+                record_superseded_keep(&mut st.superseded_keeps, prev.as_deref(), sid, now);
+                st.keep_seq = st.keep_seq.wrapping_add(1);
+                st.keep = Some(sid.to_owned());
+            }
             st.pending_created = None;
-            st.keep_seq = st.keep_seq.wrapping_add(1);
-            st.keep = Some(sid.to_owned());
             *st.opening_pins.entry(sid.to_owned()).or_insert(0) += 1;
             st.keep_seq
         };
@@ -249,10 +262,8 @@ impl AutoCloseCoordinator {
         }
     }
 
-    /// Releases `guard`'s open pin and triggers (or wakes) a sweep:
-    /// - If this open is still the newest (`open_seq == keep_seq`), sweeps when `should_sweep`.
-    /// - If a newer open or `session/new` already superseded it, preserves the newer `keep`
-    ///   and triggers a sweep so the now-unpinned stale session can be closed.
+    /// Releases `guard`'s open pin, restores `committed_keep` if the last open failed while latest,
+    /// and triggers a sweep when `should_sweep` or superseded.
     pub(crate) fn finish_session_open(
         &self,
         mut guard: SessionOpenGuard,
@@ -264,36 +275,38 @@ impl AutoCloseCoordinator {
         guard.agent = None;
         let open_seq = guard.open_seq;
         let mut st = self.lock();
-        if let Some(ref s) = sid {
-            decrement_pin(&mut st.opening_pins, s);
-        }
+        let last_pin_removed = sid
+            .as_deref()
+            .is_some_and(|s| decrement_pin(&mut st.opening_pins, s));
         if let Some(d) = db {
             st.db = Some(d);
+        }
+        let superseded = open_seq != 0 && open_seq != st.keep_seq;
+        if !should_sweep && !superseded {
+            restore_committed_keep(&mut st, open_seq, last_pin_removed);
+            return None;
+        }
+        if should_sweep && !superseded && open_seq != 0 {
+            st.committed_keep = sid;
         }
         if !can_sweep || st.keep.is_none() {
             return None;
         }
-        let superseded = open_seq != 0 && open_seq != st.keep_seq;
-        if !should_sweep && !superseded {
-            return None;
-        }
-        st.sweep_seq = st.sweep_seq.wrapping_add(1);
-        if st.running {
-            return None;
-        }
-        st.running = true;
-        Some(AutoCloseRunningGuard::new(self.clone()))
+        self.start_sweep(&mut st)
     }
 
     fn unpin_on_drop(&self, sid: &str, open_seq: u64) -> bool {
         let mut st = self.lock();
-        decrement_pin(&mut st.opening_pins, sid);
-        open_seq != 0 && open_seq != st.keep_seq && st.keep.is_some()
+        let last_pin_removed = decrement_pin(&mut st.opening_pins, sid);
+        let superseded = open_seq != 0 && open_seq != st.keep_seq;
+        if !superseded {
+            restore_committed_keep(&mut st, open_seq, last_pin_removed);
+            return false;
+        }
+        st.keep.is_some()
     }
 
-    /// Registers an active `create_new_agent_session` RPC ID so its resulting session is pinned in
-    /// `bg_pins` as soon as `stdout_task` processes the `session/new` response, until the caller
-    /// acquires its `ActiveTurnTracker` reservation or the guard drops.
+    /// Registers an active `create_new_agent_session` RPC ID so its session is pinned until reserved.
     pub(crate) fn begin_bg_session_create(
         &self,
         agent: Option<AgentHandle>,
@@ -330,7 +343,6 @@ impl AutoCloseCoordinator {
     }
 
     /// Pins `session_id` in `bg_pins` if `req_id` has an active [`BgSessionCreateGuard`].
-    /// Returns `true` when pinned. Raw internal `session/new` RPCs without a guard are not pinned.
     pub(crate) fn pin_bg_created_if_waiting(&self, req_id: &str, session_id: &str) -> bool {
         let sid = session_id.trim();
         if sid.is_empty() {
@@ -366,8 +378,7 @@ impl AutoCloseCoordinator {
         !reserved && st.keep.is_some() && st.keep.as_deref() != Some(pinned_sid.as_str())
     }
 
-    /// Protects a newly created `session/new` or `session/fork` session immediately on stdout
-    /// before the client's follow-up `POST /api/state` arrives.
+    /// Protects a newly created `session/new` or `session/fork` session before `/api/state`.
     pub(crate) fn note_session_created(&self, session_id: &str) {
         self.note_session_created_at(session_id, Instant::now());
     }
@@ -382,13 +393,11 @@ impl AutoCloseCoordinator {
         record_superseded_keep(&mut st.superseded_keeps, prev.as_deref(), sid, now);
         st.keep_seq = st.keep_seq.wrapping_add(1);
         st.keep = Some(sid.to_owned());
+        st.committed_keep = Some(sid.to_owned());
         st.pending_created = Some((sid.to_owned(), now));
     }
 
-    /// Records `keep_session_id` as the active session to keep and requests a single-flight sweep.
-    /// Ignores stale `/api/state` updates for an older session while any `/open` is in flight for a
-    /// different `keep` session, while a newly created session is still within its grace window,
-    /// or when `keep_session_id` was recently superseded by an explicit `/open` or `session/new`.
+    /// Records `keep_session_id` and requests a single-flight sweep, ignoring stale updates.
     pub(crate) fn request_sweep(
         &self,
         keep_session_id: &str,
@@ -396,7 +405,6 @@ impl AutoCloseCoordinator {
     ) -> Option<AutoCloseRunningGuard> {
         self.request_sweep_at(keep_session_id, db, Instant::now())
     }
-
     fn request_sweep_at(
         &self,
         keep_session_id: &str,
@@ -431,12 +439,8 @@ impl AutoCloseCoordinator {
             st.keep_seq = st.keep_seq.wrapping_add(1);
             st.keep = Some(sid.to_owned());
         }
-        st.sweep_seq = st.sweep_seq.wrapping_add(1);
-        if st.running {
-            return None;
-        }
-        st.running = true;
-        Some(AutoCloseRunningGuard::new(self.clone()))
+        st.committed_keep = Some(sid.to_owned());
+        self.start_sweep(&mut st)
     }
 
     /// Authorizes evicting `session_id` to hibernate a parked run, optionally clearing `st.keep`
@@ -459,6 +463,7 @@ impl AutoCloseCoordinator {
         }
         if clear_keep && st.keep.as_deref() == Some(session_id) {
             st.keep = None;
+            st.committed_keep = None;
         }
         true
     }
@@ -468,12 +473,7 @@ impl AutoCloseCoordinator {
     pub(crate) fn request_resweep_current(&self) -> Option<AutoCloseRunningGuard> {
         let mut st = self.lock();
         st.keep.as_ref()?;
-        st.sweep_seq = st.sweep_seq.wrapping_add(1);
-        if st.running {
-            return None;
-        }
-        st.running = true;
-        Some(AutoCloseRunningGuard::new(self.clone()))
+        self.start_sweep(&mut st)
     }
 
     /// Snapshots `(keep, sweep_seq, db)` at the beginning of a sweep pass.

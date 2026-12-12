@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,8 +133,19 @@ internal fun UnifiedSearchAndFilterBar(
     onFiltersChange: (UnifiedFilterState) -> Unit,
     hosts: List<FleetSessionHostUi>,
     agents: List<FleetSessionAgentUi>,
+    drawerOpen: Boolean = true,
 ) {
     var filterOpen by remember { mutableStateOf(false) }
+    var wasDrawerOpen by remember { mutableStateOf(drawerOpen) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(drawerOpen) {
+        if (wasDrawerOpen && !drawerOpen) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+        wasDrawerOpen = drawerOpen
+    }
 
     Column(
         modifier = Modifier
@@ -138,34 +153,15 @@ internal fun UnifiedSearchAndFilterBar(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 TextField(
                     value = searchQuery,
-                    onValueChange = onSearchChange,
+                    onValueChange = { if (drawerOpen) onSearchChange(it) },
+                    enabled = drawerOpen,
                     singleLine = true,
-                    placeholder = {
-                        Text(
-                            "Search sessions, repos, hosts…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                        )
-                    },
+                    placeholder = { Text("Search sessions, repos, hosts…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)) },
                     textStyle = MaterialTheme.typography.bodySmall,
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
@@ -175,15 +171,13 @@ internal fun UnifiedSearchAndFilterBar(
                         unfocusedIndicatorColor = Color.Transparent,
                         disabledIndicatorColor = Color.Transparent,
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusProperties { canFocus = drawerOpen },
                 )
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear search",
-                            modifier = Modifier.size(16.dp),
-                        )
+                    IconButton(onClick = { onSearchChange("") }, enabled = drawerOpen, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -289,13 +283,16 @@ private fun UnifiedFilterPopoverCard(
 @Suppress("LongParameterList")
 internal fun UnifiedSessionList(
     sessions: List<UnifiedSessionUi>,
-    activeTab: UnifiedFilterTab = UnifiedFilterTab.LIVE,
+    filters: UnifiedFilterState = UnifiedFilterState(),
+    selfHostId: String? = null,
     hostErrors: List<FleetSessionHostErrorUi> = emptyList(),
     activeSessionId: String?,
     activeAgentId: String?,
     showHostTag: Boolean,
     showAgentTag: Boolean,
     searchQuery: String,
+    searchSnippets: Map<String, String> = emptyMap(),
+    knownSessions: List<UnifiedSessionUi> = emptyList(),
     fleetState: FleetUiState,
     worktrees: List<WorktreeInfoUi>,
     onSelect: (UnifiedSessionUi) -> Unit,
@@ -304,13 +301,17 @@ internal fun UnifiedSessionList(
     onJumpRemoteHit: (FleetSearchHitUi) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val showRemoteHits = searchQuery.trim().length >= 2 &&
-        (fleetState.searchLoading || fleetState.searchHits.any { !it.isSelf })
-
+    val activeTab = filters.tab
+    val hostFilteredToSelf = filters.hostId != null && filters.hostId == selfHostId
+    val filteredRemoteHits = remember(fleetState.searchHits, fleetState.searchResultsQuery, searchQuery, filters, selfHostId) {
+        UnifiedMenuLogic.filterDrawerRemoteSearchHits(fleetState, searchQuery, filters, selfHostId)
+    }
+    val showRemoteHits = activeTab == UnifiedFilterTab.ALL &&
+        !hostFilteredToSelf &&
+        searchQuery.trim().length >= 2 &&
+        (fleetState.searchLoading || filteredRemoteHits.isNotEmpty())
     LazyColumn(modifier = modifier.fillMaxSize()) {
-        if (hostErrors.isNotEmpty()) {
-            item(key = "host_errors") { UnifiedHostErrorsBanner(hostErrors) }
-        }
+        if (hostErrors.isNotEmpty()) item(key = "host_errors") { UnifiedHostErrorsBanner(hostErrors) }
         if (sessions.isEmpty() && !showRemoteHits) {
             item(key = "empty_sessions") {
                 Text(
@@ -324,15 +325,15 @@ internal fun UnifiedSessionList(
             val groups = UnifiedMenuLogic.partitionLiveAndRecent(sessions, activeTab)
             if (groups.showDividers) {
                 item(key = "hdr_live") { UnifiedSessionGroupHeader("Live", showTopDivider = false) }
-                unifiedSessionItems(groups.live, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
+                unifiedSessionItems(groups.live, activeSessionId, activeAgentId, showHostTag, showAgentTag, searchSnippets, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
                 item(key = "hdr_recent") { UnifiedSessionGroupHeader("Recent", showTopDivider = true) }
-                unifiedSessionItems(groups.recent, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
+                unifiedSessionItems(groups.recent, activeSessionId, activeAgentId, showHostTag, showAgentTag, searchSnippets, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
             } else {
-                unifiedSessionItems(sessions, activeSessionId, activeAgentId, showHostTag, showAgentTag, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
+                unifiedSessionItems(sessions, activeSessionId, activeAgentId, showHostTag, showAgentTag, searchSnippets, worktrees, onSelect, onOpenLocalActions, onCleanupWorktree)
             }
             if (showRemoteHits) {
                 item(key = "remote_search_hits") {
-                    DrawerRemoteSearchSection(query = searchQuery, fleet = fleetState, onJumpHit = onJumpRemoteHit)
+                    DrawerRemoteSearchSection(query = searchQuery, fleet = fleetState, remoteHits = filteredRemoteHits, knownSessions = knownSessions, onJumpHit = onJumpRemoteHit)
                 }
             }
         }
@@ -346,26 +347,24 @@ private fun LazyListScope.unifiedSessionItems(
     activeAgentId: String?,
     showHostTag: Boolean,
     showAgentTag: Boolean,
+    searchSnippets: Map<String, String>,
     worktrees: List<WorktreeInfoUi>,
     onSelect: (UnifiedSessionUi) -> Unit,
     onOpenLocalActions: (UnifiedSessionUi) -> Unit,
     onCleanupWorktree: (WorktreeInfoUi, String) -> Unit,
 ) {
-    items(
-        items = list,
-        key = { "${it.hostId}:${it.agentId}:${it.sessionId}" },
-    ) { item ->
-        val selected = item.isSelf &&
-            item.sessionId == activeSessionId &&
-            (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
+    items(items = list, key = { "${it.hostId}:${it.agentId}:${it.sessionId}" }) { item ->
+        val selected = item.isSelf && item.sessionId == activeSessionId && (activeAgentId.isNullOrBlank() || item.agentId == activeAgentId)
         val sessionWt = remember(worktrees, item.cwd, item.isSelf) {
             if (item.isSelf) WorktreeLogic.findWorktreeForCwd(worktrees, item.cwd) else null
         }
+        val snippet = if (item.isSelf) searchSnippets[item.sessionId] else null
         UnifiedSessionRow(
             item = item,
             isSelected = selected,
             showHostTag = showHostTag,
             showAgentTag = showAgentTag,
+            snippet = snippet,
             worktree = sessionWt,
             onClick = { onSelect(item) },
             onOpenActions = if (item.isSelf) { { onOpenLocalActions(item) } } else { null },
@@ -407,6 +406,7 @@ private fun UnifiedSessionRow(
     isSelected: Boolean,
     showHostTag: Boolean,
     showAgentTag: Boolean,
+    snippet: String?,
     worktree: WorktreeInfoUi?,
     onClick: () -> Unit,
     onOpenActions: (() -> Unit)?,
@@ -439,13 +439,10 @@ private fun UnifiedSessionRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 UnifiedSessionTitleRow(title, isSelected, item.liveRank, item.pinned)
                 if (metaLine.isNotEmpty()) {
-                    Text(
-                        text = metaLine,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(metaLine, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!snippet.isNullOrBlank()) {
+                    Text(snippet, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (worktree != null && onCleanupWorktree != null) {
                     WorktreeSessionBadgeRow(worktree, onCleanupWorktree)
@@ -453,12 +450,7 @@ private fun UnifiedSessionRow(
             }
             if (onOpenActions != null) {
                 IconButton(onClick = onOpenActions, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Session actions",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Default.MoreVert, contentDescription = "Session actions", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
             }
         }

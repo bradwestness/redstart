@@ -77,27 +77,58 @@ internal class PromptInteractiveCoordinator(
             onSettled?.invoke()
             return
         }
-        if (onSettled == null) rt.stopTurnServiceIf { !NotificationQuickReply.hasActiveBackgroundReplies() }
         val myEpoch = rt.connectionEpoch.get()
         val myTurnGen = rt.turnGeneration.get()
         val job = rt.scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            runCatching { activeClient.cancelTurn(sessionId) }.onFailure { if (it is CancellationException) throw it }
-            if (rt.isStaleTurn(myTurnGen, myEpoch)) return@launch
-            rt.state.update { cur ->
-                if (rt.isStaleTurn(myTurnGen, myEpoch)) cur
-                else if (cur.sessionId != sessionId) cur.copy(activeTurns = cur.activeTurns - sessionId)
-                else cur.copy(
-                    isGenerating = false,
-                    activityLabel = null,
-                    activeTurns = cur.activeTurns - sessionId,
-                    planSteps = SessionHistoryReconciler.finalizePlanSteps(cur.planSteps, "cancelled"),
-                )
+            val cancelErr = runCatching { activeClient.cancelTurn(sessionId) }.exceptionOrNull()
+            if (cancelErr != null) {
+                if (cancelErr is CancellationException) throw cancelErr
+                if (!rt.isStaleTurn(myTurnGen, myEpoch)) {
+                    rt.state.update { it.withBanner("Couldn't cancel turn: ${formatRedstartError(cancelErr)}") }
+                    rt.sessionRefresher.syncActiveTurns(expectedEpoch = myEpoch)
+                }
+                return@launch
             }
-            rt.voiceCoordinator.syncDrivingModeState()
-            rt.stopTurnServiceIfIdle()
+            if (rt.isStaleTurn(myTurnGen, myEpoch)) return@launch
+            if (!rt.turnGeneration.compareAndSet(myTurnGen, myTurnGen + 1)) return@launch
+            applyCancelledTurnState(sessionId, myTurnGen + 1, myEpoch)
         }
         if (onSettled != null) job.invokeOnCompletion { rt.stopTurnServiceIfIdle(); onSettled() }
         job.start()
+    }
+
+    private fun applyCancelledTurnState(sessionId: String, nextTurnGen: Long, myEpoch: Long) {
+        rt.activePromptOwner.set(null)
+        rt.activePromptJob?.cancel(CancellationException("Turn cancelled"))
+        rt.activePromptJob = null
+        var cancelledPermIds: List<ULong> = emptyList()
+        var hostId = ""
+        var agentId: String? = null
+        rt.state.update { cur ->
+            when {
+                rt.isStaleTurn(nextTurnGen, myEpoch) -> cur
+                cur.sessionId != sessionId -> cur.copy(activeTurns = cur.activeTurns - sessionId)
+                else -> {
+                    hostId = cur.activeHostId
+                    agentId = cur.activeAgentId
+                    cancelledPermIds = cur.items.filterIsInstance<TimelineItem.Permission>()
+                        .filter { it.resolvedLabel == null }
+                        .map { it.requestId }
+                    cur.copy(
+                        items = SessionHistoryReconciler.cancelOpenInteractiveItems(cur.items),
+                        isGenerating = false,
+                        activityLabel = null,
+                        activeTurns = cur.activeTurns - sessionId,
+                        planSteps = SessionHistoryReconciler.finalizePlanSteps(cur.planSteps, "cancelled"),
+                    )
+                }
+            }
+        }
+        for (permId in cancelledPermIds) {
+            RedstartNotifications.dismissPermissionNotification(rt.application, permId, hostId.ifBlank { null }, agentId)
+        }
+        rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        rt.stopTurnServiceIfIdle()
     }
 
     internal fun submitPermissionResponse(requestId: ULong, rpc: suspend () -> Unit) =
@@ -110,22 +141,27 @@ internal class PromptInteractiveCoordinator(
         onSettled: (() -> Unit)? = null,
         onFailure: ((Throwable) -> Unit)? = null,
         revert: (RedstartUiState, Throwable) -> RedstartUiState,
+    ) = launchInteractiveResponseWithDraft(rpc, onSettled, onFailure, null, revert)
+
+    @Suppress("LongParameterList")
+    private fun launchInteractiveResponseWithDraft(
+        rpc: suspend () -> Unit,
+        onSettled: (() -> Unit)? = null,
+        onFailure: ((Throwable) -> Unit)? = null,
+        restoreDraftOnRevert: String? = null,
+        revert: (RedstartUiState, Throwable) -> RedstartUiState,
     ) {
         val myEpoch = rt.connectionEpoch.get()
         val mySelectGen = rt.selectSessionGen.get()
         val targetSid = rt.state.value.sessionId
+        val targetHostId = rt.state.value.activeHostId
         val settled = AtomicBoolean(false)
         val job = rt.scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             runCatching { rpc() }.onSuccess { settled.set(true) }.onFailure { err ->
                 if (err is CancellationException) throw err
                 settled.set(true)
                 onFailure?.invoke(err)
-                var reverted = false
-                rt.state.update { cur ->
-                    val same = myEpoch == rt.connectionEpoch.get() && mySelectGen == rt.selectSessionGen.get() && cur.sessionId == targetSid
-                    reverted = same
-                    if (same) revert(cur, err) else cur
-                }
+                val reverted = applyInteractiveRevert(myEpoch, mySelectGen, targetSid, targetHostId, restoreDraftOnRevert, err, revert)
                 if (reverted && rt.sameSessionContext(myEpoch, mySelectGen, targetSid)) {
                     rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true)
                     rt.syncTurnServiceInteractiveStatus()
@@ -138,12 +174,39 @@ internal class PromptInteractiveCoordinator(
         job.start()
     }
 
+    @Suppress("LongParameterList")
+    private fun applyInteractiveRevert(
+        myEpoch: Long,
+        mySelectGen: Long,
+        targetSid: String?,
+        targetHostId: String,
+        restoreDraftOnRevert: String?,
+        err: Throwable,
+        revert: (RedstartUiState, Throwable) -> RedstartUiState,
+    ): Boolean {
+        var reverted = false
+        rt.state.update { cur ->
+            val same = myEpoch == rt.connectionEpoch.get() && mySelectGen == rt.selectSessionGen.get() && cur.sessionId == targetSid
+            reverted = same
+            if (!same) return@update cur
+            val base = revert(cur, err)
+            if (restoreDraftOnRevert.isNullOrBlank()) base
+            else base.copy(composerDraft = DraftRestoreReducers.mergeRestoredDraftText(base.composerDraft, restoreDraftOnRevert))
+        }
+        if (!reverted && !restoreDraftOnRevert.isNullOrBlank() && targetSid != null && myEpoch == rt.connectionEpoch.get()) {
+            rt.draftStore.mergeText(targetHostId, targetSid, restoreDraftOnRevert)
+        }
+        return reverted
+    }
+
+    @Suppress("LongParameterList")
     fun respondToElicitation(
         requestIdJson: String,
         action: String,
         contentJson: String?,
         onSettled: (() -> Unit)? = null,
         onFailure: ((Throwable) -> Unit)? = null,
+        restoreDraftOnRevert: String? = null,
     ) {
         val snap = rt.state.value
         val activeClient = rt.client
@@ -155,11 +218,17 @@ internal class PromptInteractiveCoordinator(
         rt.state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
         rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
-        launchInteractiveResponse({ activeClient.respondElicitation(requestIdJson, action, contentJson) }, onSettled, onFailure) { cur, err ->
+        launchInteractiveResponseWithDraft(
+            rpc = { activeClient.respondElicitation(requestIdJson, action, contentJson) },
+            onSettled = onSettled,
+            onFailure = onFailure,
+            restoreDraftOnRevert = restoreDraftOnRevert,
+        ) { cur, err ->
             ElicitationStateReducers.revertElicitationResolution(cur, requestIdJson, "Failed sending response: ${formatRedstartError(err)}")
         }
     }
 
+    @Suppress("LongParameterList")
     fun respondToPermission(
         requestId: ULong,
         option: PermissionOption?,
@@ -168,6 +237,7 @@ internal class PromptInteractiveCoordinator(
         onFailure: ((Throwable) -> Unit)? = null,
         expectedHostId: String? = null,
         expectedAgentId: String? = null,
+        restoreDraftOnRevert: String? = null,
     ) {
         val snap = rt.state.value
         if (!expectedHostId.isNullOrBlank() && snap.activeHostId != expectedHostId.trim()) {
@@ -181,16 +251,24 @@ internal class PromptInteractiveCoordinator(
         if (activeClient == null || !snap.isConnected || rt.pendingConnectActions.isConnectInFlight()) {
             onFailure?.invoke(IllegalStateException("Not connected")); onSettled?.invoke(); return
         }
+        val rawIdJson = snap.items.filterIsInstance<TimelineItem.Permission>()
+            .firstOrNull { it.requestId == requestId }?.rawRequestIdJson?.takeIf { it.isNotBlank() }
         rt.state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
         rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
-        launchInteractiveResponse(
+        launchInteractiveResponseWithDraft(
             rpc = {
-                if (answers.isNotEmpty()) activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
-                else activeClient.respondPermission(requestId, option?.optionId)
+                if (rawIdJson != null) {
+                    if (answers.isNotEmpty()) activeClient.respondPermissionRawIdWithAnswers(rawIdJson, option?.optionId, answers)
+                    else activeClient.respondPermissionRawId(rawIdJson, option?.optionId)
+                } else {
+                    if (answers.isNotEmpty()) activeClient.respondPermissionWithAnswers(requestId, option?.optionId, answers)
+                    else activeClient.respondPermission(requestId, option?.optionId)
+                }
             },
             onSettled = onSettled,
             onFailure = onFailure,
+            restoreDraftOnRevert = restoreDraftOnRevert,
         ) { cur, err ->
             ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatRedstartError(err)}")
         }
@@ -217,10 +295,17 @@ internal class PromptInteractiveCoordinator(
         if (activeClient == null || !snap.isConnected || rt.pendingConnectActions.isConnectInFlight()) {
             onSettled?.invoke(); return
         }
+        val rawIdJson = existing?.rawRequestIdJson?.takeIf { it.isNotBlank() }
         rt.state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
         rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
-        launchInteractiveResponse({ activeClient.respondPermission(requestId, optionId) }, onSettled) { cur, err ->
+        launchInteractiveResponse(
+            rpc = {
+                if (rawIdJson != null) activeClient.respondPermissionRawId(rawIdJson, optionId)
+                else activeClient.respondPermission(requestId, optionId)
+            },
+            onSettled = onSettled,
+        ) { cur, err ->
             ElicitationStateReducers.revertPermissionResolution(cur, requestId, "Failed sending permission response: ${formatRedstartError(err)}")
         }
     }
@@ -235,11 +320,12 @@ internal class PromptInteractiveCoordinator(
             if (clearComposerDraft) rt.state.update { it.withBanner("Agent is waiting for the input card above — submit or decline it first.") }
             return false
         }
-        if (rt.client == null || !rt.state.value.isConnected) {
+        if (rt.client == null || !rt.state.value.isConnected || rt.pendingConnectActions.isConnectInFlight()) {
             if (clearComposerDraft) rt.state.update { it.withBanner("Not connected — reconnect before sending response.") }
             return false
         }
         quickReply?.onClearNotification?.invoke()
+        val submittedDraft = if (clearComposerDraft) rt.state.value.composerDraft.takeIf { it.isNotBlank() } else null
         if (clearComposerDraft) {
             sessionId?.let { rt.draftStore.remove(rt.state.value.activeHostId, it) }
             rt.state.update { it.copy(composerDraft = "") }
@@ -248,8 +334,12 @@ internal class PromptInteractiveCoordinator(
         val onFail: ((Throwable) -> Unit)? = qrTracker?.let { t -> { err -> t.reportFailure(err) } }
         val onDone: (() -> Unit)? = qrTracker?.let { t -> { t.onJobCompleted(null) } }
         when (reply) {
-            is ComposerQuestionReply.ElicitationAnswer -> respondToElicitation(reply.requestIdJson, "accept", reply.contentJson, onDone, onFail)
-            is ComposerQuestionReply.PermissionAnswer -> respondToPermission(reply.requestId, reply.option, reply.answers, onDone, onFail)
+            is ComposerQuestionReply.ElicitationAnswer -> respondToElicitation(
+                reply.requestIdJson, "accept", reply.contentJson, onDone, onFail, restoreDraftOnRevert = submittedDraft,
+            )
+            is ComposerQuestionReply.PermissionAnswer -> respondToPermission(
+                reply.requestId, reply.option, reply.answers, onDone, onFail, restoreDraftOnRevert = submittedDraft,
+            )
             ComposerQuestionReply.Blocked -> Unit
         }
         return true

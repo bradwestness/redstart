@@ -437,7 +437,7 @@ async fn run_dialect_conformance(dialect: &str) {
         }) && captured.iter().any(|e| {
             matches!(
                 e,
-                RedstartEvent::ConfigOptionsUpdated { options } if !options.is_empty() && !options[0].options.is_empty()
+                RedstartEvent::ConfigOptionsUpdated { options, .. } if !options.is_empty() && !options[0].options.is_empty()
             )
         }) && captured.iter().any(|e| matches!(e, RedstartEvent::TurnFinished { .. }))
         {
@@ -461,7 +461,7 @@ async fn run_dialect_conformance(dialect: &str) {
     assert!(
         captured.iter().any(|e| matches!(
             e,
-            RedstartEvent::ConfigOptionsUpdated { options } if !options.is_empty() && !options[0].options.is_empty()
+            RedstartEvent::ConfigOptionsUpdated { options, .. } if !options.is_empty() && !options[0].options.is_empty()
         )),
         "dialect {dialect} failed to parse configOptions / legacy models"
     );
@@ -518,7 +518,7 @@ async fn run_dialect_conformance(dialect: &str) {
             assert!(
                 !captured
                     .iter()
-                    .any(|e| matches!(e, RedstartEvent::ConfigOptionsUpdated { options } if options.iter().any(|o| o.id == "workflow_mode"))),
+                    .any(|e| matches!(e, RedstartEvent::ConfigOptionsUpdated { options, .. } if options.iter().any(|o| o.id == "workflow_mode"))),
                 "unavailable workflow_mode option should be filtered"
             );
             assert!(

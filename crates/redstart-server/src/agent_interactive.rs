@@ -115,7 +115,10 @@ impl AgentInteractiveTracker {
                     MAX_PENDING_SESSION_RPCS,
                 );
             }
-            ("session/cancel", _, Some(s)) => self.pending.clear_session(&s),
+            ("session/cancel", _, Some(s)) => {
+                self.lock().bg_tools.remove_session(&s);
+                self.pending.clear_session(&s);
+            }
             ("session/close", _, Some(s)) => {
                 evict_session(&mut self.lock(), &s);
                 self.pending.clear_session(&s);
@@ -244,8 +247,18 @@ impl AgentInteractiveTracker {
                 && let Some((_, sid)) = st.pending_prompt_ids.remove(pos)
             {
                 let evicted = handle_session_rpc_result(&mut st, &sid, val, has_err);
-                let finished = extract_turn_finish_info(val).is_some()
-                    && !st.pending_prompt_ids.iter().any(|(_, s)| s == &sid);
+                let finish_info = extract_turn_finish_info(val);
+                let has_more_prompts = st.pending_prompt_ids.iter().any(|(_, s)| s == &sid);
+                let is_cancelled_or_error = has_err
+                    || finish_info.as_ref().is_some_and(|(reason, is_err)| {
+                        *is_err
+                            || reason.eq_ignore_ascii_case("cancelled")
+                            || reason.eq_ignore_ascii_case("canceled")
+                    });
+                if is_cancelled_or_error && !has_more_prompts {
+                    st.bg_tools.remove_session(&sid);
+                }
+                let finished = finish_info.is_some() && !has_more_prompts;
                 (None, (evicted || finished).then_some(sid))
             } else {
                 (None, None)
@@ -333,6 +346,18 @@ impl AgentInteractiveTracker {
 
     pub(crate) fn clear_session_pending(&self, session_id: &str) {
         self.pending.clear_session(session_id);
+    }
+
+    pub(crate) fn unregister_pending_prompt(&self, session_id: &str, id: &Value) {
+        self.lock()
+            .pending_prompt_ids
+            .retain(|(req_id, sid)| !(sid == session_id && req_id == id));
+    }
+
+    pub(crate) fn unregister_pending_load(&self, session_id: &str, id: &Value) {
+        self.lock()
+            .pending_load_ids
+            .retain(|(req_id, sid)| !(sid == session_id && req_id == id));
     }
 
     #[must_use]
@@ -457,6 +482,8 @@ fn evict_session(st: &mut InteractiveState, sid: &str) {
     st.loaded_set.remove(sid);
     st.native_new_set.remove(sid);
     st.loaded_order.retain(|s| s != sid);
+    st.pending_load_ids.retain(|(_, s)| s != sid);
+    st.pending_prompt_ids.retain(|(_, s)| s != sid);
     st.bg_tools.remove_session(sid);
 }
 

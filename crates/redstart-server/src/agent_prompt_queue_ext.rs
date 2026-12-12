@@ -324,11 +324,9 @@ fn dispatch_v1_steer(
     let Some(inflight) = try_track_drain_dispatch() else {
         return queue_error_reply(&req.req_id, "Server is shutting down.");
     };
-    if prompt_queue.spawn_send_now(db, rec, inflight).is_err() {
-        return queue_error_reply(
-            &req.req_id,
-            "Too many concurrent steer operations in progress.",
-        );
+    if let Err(err) = prompt_queue.spawn_send_now(db, rec, inflight) {
+        let (_, msg) = err.status_and_message(agent_id);
+        return queue_error_reply(&req.req_id, &msg);
     }
     let reply = json!({
         "jsonrpc": "2.0", "id": req.req_id,
@@ -419,11 +417,10 @@ async fn dispatch_queue_rpc_action(
                 .unwrap_or("");
             if let Some(rec) = take_queued_prompt(db.pool(), id).await.ok().flatten() {
                 let sid = rec.session_id.clone();
-                if let Err(_inflight) =
-                    prompt_queue.spawn_send_now(db.clone(), rec.clone(), inflight)
-                {
+                if let Err(err) = prompt_queue.spawn_send_now(db.clone(), rec.clone(), inflight) {
                     let _ = requeue_prompt(db.pool(), &rec).await;
-                    return json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32000,"message":"Too many concurrent steer operations in progress."}}).to_string();
+                    let (_, msg) = err.status_and_message(&rec.agent_id);
+                    return json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32000,"message":msg}}).to_string();
                 }
                 prompt_queue.broadcast_queue_update_with_db(&db, &sid).await;
                 json!({"jsonrpc":"2.0","id":req_id,"result":{"accepted":true,"sessionId":sid}})

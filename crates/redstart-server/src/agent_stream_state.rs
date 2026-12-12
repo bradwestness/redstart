@@ -9,11 +9,13 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Map, Value, json};
 
+use crate::agent_canonical_dispatch::CanonicalStdoutAction;
+use crate::agent_rpc_waiter::PendingRpcMap;
 use crate::agent_tool_norm::{
     MAX_SYNTHESIZED_TEXT_BYTES, has_streamable_tool_meta, has_text_or_diff_content,
     make_text_content_item, push_content_item, truncate_utf8_bytes,
 };
-use crate::agent_turn_coord::SteerTransitionGuard;
+use crate::agent_turn_coord::{SteerFinishHandle, SteerTransitionGuard};
 
 const MAX_LIVE_OUTPUT_CHUNKS: usize = 64;
 const MAX_SIGNAL_BYTES: usize = 64;
@@ -144,6 +146,109 @@ pub(crate) struct ParkedAsyncSteer {
     pub(crate) steer_guard: Option<SteerTransitionGuard>,
 }
 
+/// Evicted or cancelled steer removed while holding `canonical.inner`, settled outside the lock.
+pub(crate) struct CancelledAsyncSteer {
+    pub(crate) req_id: Value,
+    pub(crate) steer_guard: Option<SteerTransitionGuard>,
+    pub(crate) mark_cancelled: bool,
+}
+
+impl CancelledAsyncSteer {
+    pub(crate) fn cancelled(parked: ParkedAsyncSteer) -> Self {
+        Self {
+            req_id: parked.req_id,
+            steer_guard: parked.steer_guard,
+            mark_cancelled: true,
+        }
+    }
+
+    pub(crate) fn superseded(parked: ParkedAsyncSteer) -> Self {
+        Self {
+            req_id: parked.req_id,
+            steer_guard: parked.steer_guard,
+            mark_cancelled: false,
+        }
+    }
+
+    pub(crate) fn settle(self, pending_rpcs: &PendingRpcMap, broadcast: impl FnOnce(String)) {
+        if let Some(reply) = build_cancelled_steer_reply(&self.req_id) {
+            pending_rpcs.try_resolve(&reply);
+            broadcast(reply);
+        }
+        if let Some(guard) = self.steer_guard {
+            if self.mark_cancelled {
+                guard.set_suppressed_finish("cancelled", false);
+            }
+            drop(guard);
+        }
+    }
+}
+
+/// Deferred `ActiveTurnTracker` cleanup executed after releasing `canonical.inner`.
+#[derive(Default)]
+pub(crate) struct ResponseGuardCleanup {
+    pub(crate) dropped_guard: Option<SteerTransitionGuard>,
+    pub(crate) cancelled_guard: Option<SteerTransitionGuard>,
+    pub(crate) clear_suppressed_for: Option<SteerFinishHandle>,
+}
+
+impl ResponseGuardCleanup {
+    pub(crate) fn drop_only(dropped_guard: Option<SteerTransitionGuard>) -> Self {
+        Self {
+            dropped_guard,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn finish(self) {
+        if let Some(g) = self.cancelled_guard {
+            g.set_suppressed_finish("cancelled", false);
+            drop(g);
+        }
+        if let Some(h) = self.clear_suppressed_for {
+            h.clear_suppressed_finish();
+        }
+        drop(self.dropped_guard);
+    }
+}
+
+#[must_use]
+pub(crate) fn build_cancelled_steer_reply(req_id: &Value) -> Option<String> {
+    serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "result": { "stopReason": "cancelled" }
+    }))
+    .ok()
+}
+
+pub(crate) fn park_started_new_turn(
+    tracker: &mut AsyncSteerTracker,
+    sid: String,
+    req_id: Value,
+    steer_guard: Option<SteerTransitionGuard>,
+) -> (CanonicalStdoutAction, ResponseGuardCleanup) {
+    let clear_suppressed_for = steer_guard
+        .as_ref()
+        .map(SteerTransitionGuard::finish_handle);
+    let (action, cancelled_guard) = match tracker.park(sid, req_id, steer_guard) {
+        Some(old) => (
+            build_cancelled_steer_reply(&old.req_id)
+                .map_or(CanonicalStdoutAction::Drop, CanonicalStdoutAction::Forward),
+            old.steer_guard,
+        ),
+        None => (CanonicalStdoutAction::Drop, None),
+    };
+    (
+        action,
+        ResponseGuardCleanup {
+            dropped_guard: None,
+            cancelled_guard,
+            clear_suppressed_for,
+        },
+    )
+}
+
 /// Tracks parked Codex `startedNewTurn` turns so `SteerTransitionGuard` stays alive until
 /// Codex reports `threadStatus.type == "idle"` (or the session restarts/cancels).
 #[derive(Default)]
@@ -158,16 +263,16 @@ impl AsyncSteerTracker {
         session_id: String,
         req_id: Value,
         steer_guard: Option<SteerTransitionGuard>,
-    ) -> Option<SteerTransitionGuard> {
-        let mut evicted_guard = None;
+    ) -> Option<ParkedAsyncSteer> {
+        let mut evicted = None;
         if let Some(old) = self.turns.remove(&session_id) {
             self.order.retain(|s| s != &session_id);
-            evicted_guard = old.steer_guard;
+            evicted = Some(old);
         } else if self.turns.len() >= MAX_PARKED_ASYNC_TURNS
             && let Some(oldest) = self.order.pop_front()
             && let Some(old) = self.turns.remove(&oldest)
         {
-            evicted_guard = old.steer_guard;
+            evicted = Some(old);
         }
         self.order.push_back(session_id.clone());
         self.turns.insert(
@@ -177,7 +282,7 @@ impl AsyncSteerTracker {
                 steer_guard,
             },
         );
-        evicted_guard
+        evicted
     }
 
     /// Completes a parked async turn when a `session_info_update` reports Codex `threadStatus: idle`.
@@ -200,10 +305,10 @@ impl AsyncSteerTracker {
         Some((sidecar, parked.steer_guard))
     }
 
-    pub(crate) fn remove_guard(&mut self, session_id: &str) -> Option<SteerTransitionGuard> {
+    pub(crate) fn remove(&mut self, session_id: &str) -> Option<ParkedAsyncSteer> {
         let parked = self.turns.remove(session_id)?;
         self.order.retain(|s| s != session_id);
-        parked.steer_guard
+        Some(parked)
     }
 
     pub(crate) fn drain_all(&mut self) -> Vec<ParkedAsyncSteer> {

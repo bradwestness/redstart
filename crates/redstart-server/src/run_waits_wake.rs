@@ -66,7 +66,7 @@ pub(crate) async fn wait_for_parking_turn_idle(agent: &AgentHandle, sid: &str) {
     }
     let extra_deadline = tokio::time::Instant::now() + WAKE_EXTRA_IDLE_WAIT;
     while is_session_busy_for_wake(agent, sid) && tokio::time::Instant::now() < extra_deadline {
-        if *gen_rx.borrow() != start_gen || *preempt_rx.borrow() != my_preempt_gen {
+        if *gen_rx.borrow() != start_gen || preempt_rx.borrow().generation != my_preempt_gen {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -123,7 +123,8 @@ pub(crate) fn spawn_yield_safeguard_and_hibernate(
                 yield_grace,
             )
             .await;
-        if *child_gen_rx.borrow() != start_child_gen || *preempt_rx.borrow() != start_gen {
+        if *child_gen_rx.borrow() != start_child_gen || preempt_rx.borrow().generation != start_gen
+        {
             return;
         }
         if !is_wait_still_pending_for_attempt(&db, &wait.wait_id, &run.run_id, run.attempt_count)
@@ -154,7 +155,7 @@ pub(crate) fn spawn_yield_safeguard_and_hibernate(
                 )
                 .await;
             if *child_gen_rx.borrow() != start_child_gen
-                || *preempt_rx.borrow() != start_gen
+                || preempt_rx.borrow().generation != start_gen
                 || !is_wait_still_pending_for_attempt(
                     &db,
                     &wait.wait_id,

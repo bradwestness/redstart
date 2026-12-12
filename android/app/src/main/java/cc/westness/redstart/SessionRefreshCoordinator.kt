@@ -248,7 +248,9 @@ internal class SessionRefreshCoordinator<C : Any>(
         ) ?: return
         onTurnStateSynced(applied.wasGenerating, state.value.isGenerating)
         if (myEpoch == currentEpoch() && state.value.activeHostId == reqHostId) {
-            searchIndex.indexSession(sid, applied.itemsToIndex, reqHostId)
+            val cur = state.value
+            val meta = cur.sessions.firstOrNull { it.id == sid }
+            searchIndex.indexSession(sid, applied.itemsToIndex, reqHostId, title = meta?.title, cwd = snap.cwd ?: meta?.cwd ?: cur.cwd)
             if (applied.needsTelemetryRefresh) {
                 refreshTelemetryForSession(sid, expectedEpoch = myEpoch)
             }
@@ -454,12 +456,18 @@ internal class SessionRefreshCoordinator<C : Any>(
         if (targetSid.isEmpty()) return
         val hostId = state.value.activeHostId
         if (epoch != currentEpoch()) return
-        upsertLiveIntoTelemetryCache(hostId, targetSid, record)
+        val updatedTurns = upsertLiveIntoTelemetryCache(hostId, targetSid, record)
         state.update { cur ->
             if (epoch != currentEpoch() || cur.activeHostId != hostId || cur.sessionId != targetSid) {
                 cur
             } else {
-                cur.copy(items = TurnTelemetryApi.applyLiveTurnTelemetry(cur.items, record))
+                cur.copy(
+                    items = TurnTelemetryApi.mergeTurnTelemetryIntoTimeline(
+                        cur.items,
+                        updatedTurns,
+                        isGenerating = cur.isGenerating,
+                    ),
+                )
             }
         }
     }

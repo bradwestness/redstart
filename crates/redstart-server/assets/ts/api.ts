@@ -203,11 +203,23 @@ export function rejectPendingRpcs(reason: string): void {
 export function formatRpcErrorMessage(err: unknown): string {
   if (!isRecord(err)) return String(err || 'RPC error');
   const e = err as RpcErrorLike;
-  const dataStr = typeof e.data === 'string'
-    ? e.data
-    : (isRecord(e.data) && typeof e.data.details === 'string' ? e.data.details : '');
-  const d = dataStr.trim();
+  const dataObj = isRecord(e.data) ? e.data : null;
+  const detailsStr = typeof e.data === 'string'
+    ? e.data.trim()
+    : (typeof dataObj?.details === 'string'
+      ? dataObj.details.trim()
+      : (typeof dataObj?.message === 'string' ? dataObj.message.trim() : ''));
+  const reasonStr = typeof dataObj?.reason === 'string' ? dataObj.reason.trim() : '';
   const m = (typeof e.message === 'string' ? e.message : '').trim();
-  if (d && (!m || /^(internal error|server error|invalid params)$/i.test(m))) return d;
-  return m || d || JSON.stringify(err);
+  const isGeneric = !m || /^(internal error|server error|invalid params)$/i.test(m);
+  let base = detailsStr && isGeneric
+    ? detailsStr
+    : (m && detailsStr && detailsStr !== m ? `${m} (${detailsStr})` : (m || detailsStr));
+  if (reasonStr && !base.toLowerCase().includes(reasonStr.toLowerCase())) {
+    base = base ? `${base} (${reasonStr})` : reasonStr;
+  }
+  if (e.code === -32003 && !base.toLowerCase().includes('session_busy')) {
+    base = base ? `${base} (session_busy)` : 'session_busy';
+  }
+  return base || JSON.stringify(err);
 }

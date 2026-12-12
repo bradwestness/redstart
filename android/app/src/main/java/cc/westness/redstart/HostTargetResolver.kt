@@ -58,6 +58,23 @@ internal class SessionDraftStore {
         byKey[k] = prev.copy(text = NotificationQuickReply.mergeDraftText(prev.text, clean))
     }
 
+    fun mergeDraft(
+        hostId: String,
+        sessionId: String,
+        text: String,
+        images: List<PendingImageAttachment> = emptyList(),
+        resources: List<uniffi.redstart_core.PromptResourceAttachment> = emptyList(),
+    ) {
+        if (text.isBlank() && images.isEmpty() && resources.isEmpty()) return
+        val k = key(hostId, sessionId)
+        val prev = byKey[k] ?: SessionDraft("", emptyList(), emptyList())
+        byKey[k] = SessionDraft(
+            text = DraftRestoreReducers.mergeRestoredDraftText(prev.text, text),
+            images = DraftRestoreReducers.mergeRestoredImages(prev.images, images),
+            resources = DraftRestoreReducers.mergeRestoredResources(prev.resources, resources),
+        )
+    }
+
     fun stageFallback(state: MutableStateFlow<RedstartUiState>, hostId: String, sessionId: String, rawDraft: String) {
         NotificationQuickReply.stageFallbackDraft(byKey, state, sessionId, rawDraft, key(hostId, sessionId))
     }

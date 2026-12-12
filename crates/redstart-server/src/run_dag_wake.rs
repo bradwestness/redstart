@@ -179,7 +179,8 @@ pub(crate) fn spawn_dag_yield_safeguard(
                 yield_grace,
             )
             .await;
-        if *child_gen_rx.borrow() != start_child_gen || *preempt_rx.borrow() != start_gen {
+        if *child_gen_rx.borrow() != start_child_gen || preempt_rx.borrow().generation != start_gen
+        {
             return;
         }
         let still_waiting = get_agent_run(db.pool(), &run.run_id)

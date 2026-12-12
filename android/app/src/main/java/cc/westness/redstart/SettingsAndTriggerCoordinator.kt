@@ -271,7 +271,8 @@ internal class SettingsAndTriggerCoordinator(
             } else {
                 committed = true
                 val preserved = mergeSessionsPreservingActive(cur.sessions, cur.sessions, newId, targetCwd)
-                SessionHistoryReconciler.resetForFreshSession(cur, newId, targetCwd, preserved)
+                val next = SessionHistoryReconciler.resetForFreshSession(cur, newId, targetCwd, preserved)
+                rt.cachedConfigOptions(myEpoch, newId)?.let { next.copy(configOptions = it) } ?: next
             }
         }
         if (!committed) return

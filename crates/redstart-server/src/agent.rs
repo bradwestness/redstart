@@ -14,7 +14,7 @@ use crate::agent_auto_close::{AutoCloseCoordinator, AutoCloseRunningGuard};
 pub use crate::agent_auto_close::{BgSessionCreateGuard, SessionOpenGuard};
 use crate::agent_canonical::CanonicalSessionTracker;
 use crate::agent_interactive::AgentInteractiveTracker;
-use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
+use crate::agent_rpc_waiter::{PendingRpcMap, PreemptKind, PreemptRx, SessionPreemptTracker};
 use crate::agent_state::{EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache};
 #[cfg(test)]
 pub(crate) use crate::agent_supervisor::SupervisorState;
@@ -364,13 +364,20 @@ impl AgentHandle {
 
     /// Atomically bumps the preemption generation and subscribes under the same lock.
     #[must_use]
-    pub fn preempt_and_subscribe(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
+    pub fn preempt_and_subscribe(&self, session_id: &str) -> (u64, PreemptRx) {
         self.preempt.preempt_and_subscribe(session_id)
+    }
+
+    /// Atomically bumps the preemption generation with `PreemptKind::Steer` and subscribes.
+    #[must_use]
+    pub fn preempt_and_subscribe_steer(&self, session_id: &str) -> (u64, PreemptRx) {
+        self.preempt
+            .preempt_and_subscribe_with_kind(session_id, PreemptKind::Steer)
     }
 
     /// Subscribes to preemption generation updates for `session_id`.
     #[must_use]
-    pub fn subscribe_preempt(&self, session_id: &str) -> (u64, watch::Receiver<u64>) {
+    pub fn subscribe_preempt(&self, session_id: &str) -> (u64, PreemptRx) {
         self.preempt.subscribe(session_id)
     }
 
@@ -444,7 +451,7 @@ impl AgentHandle {
         session_id: &str,
         gen_rx: &mut watch::Receiver<u64>,
         start_gen: u64,
-        preempt_rx: &mut watch::Receiver<u64>,
+        preempt_rx: &mut PreemptRx,
         my_preempt_gen: u64,
         timeout: Duration,
     ) -> bool {
@@ -667,17 +674,20 @@ impl AgentHandle {
             .await
             .map_err(|_| anyhow!("ACP agent supervisor channel closed"))?;
         let line = self.canonical.rewrite_session_cwd(line);
-        Ok(self.active_turns.try_commit_load_if_idle(
+        let mut cancelled_steer = None;
+        let committed = self.active_turns.try_commit_load_if_idle(
             session_id,
             Value::String(req_id.to_owned()),
             || {
                 let line = self.canonical.rewrite_inbound_phase2(line);
                 self.live_empty.observe_stdin_line(&line);
-                self.canonical.observe_stdin_line(&line);
+                cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
                 self.interactive.observe_stdin_line(&line);
                 permit.send(line);
             },
-        ))
+        );
+        self.settle_cancelled_steer(cancelled_steer);
+        Ok(committed)
     }
 
     /// Reserves a FIFO `stdin_tx` permit and sends `line` if and only if `expected_gen` is still
@@ -736,7 +746,7 @@ impl AgentHandle {
             self.active_turns
                 .observe_stdin_and_commit(line, |l| permit.send(l));
         });
-        drop(evicted_steer);
+        self.settle_cancelled_steer(evicted_steer);
         drop(steer_ctx);
         if sent {
             Ok(())
@@ -756,6 +766,17 @@ impl AgentHandle {
         }
     }
 
+    fn settle_cancelled_steer(
+        &self,
+        cancelled: Option<crate::agent_stream_state::CancelledAsyncSteer>,
+    ) {
+        if let Some(parked) = cancelled {
+            parked.settle(&self.pending_rpcs, |line| {
+                self.broadcast_synthetic_frame(line);
+            });
+        }
+    }
+
     fn commit_stdin_permit(&self, permit: mpsc::Permit<'_, String>, line: String) {
         // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
         // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
@@ -766,10 +787,11 @@ impl AgentHandle {
         let line = self.canonical.rewrite_session_cwd(line);
         let line = self.canonical.rewrite_inbound_phase2(line);
         self.live_empty.observe_stdin_line(&line);
-        self.canonical.observe_stdin_line(&line);
+        let cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
         self.interactive.observe_stdin_line(&line);
         self.active_turns
             .observe_stdin_and_commit(line, |l| permit.send(l));
+        self.settle_cancelled_steer(cancelled_steer);
     }
 
     /// Subscribes to JSON-RPC frames emitted by the ACP child process's stdout.
@@ -806,25 +828,26 @@ impl AgentHandle {
         self.canonical.supports_session_close()
     }
 
-    /// Pins `session_id` as the newest active session across an in-flight `/open` request so
-    /// concurrent auto-close sweeps cannot close it mid-open and stale opens cannot clobber it.
+    /// Pins `session_id` across `/open` so auto-close sweeps cannot close it mid-open.
     #[must_use]
     pub fn begin_session_open(&self, session_id: &str) -> SessionOpenGuard {
         self.auto_close
             .begin_session_open(Some(self.clone()), session_id)
     }
 
-    /// Registers an in-flight background `session/new` RPC ID (`sched-*` / `delegate-*`) so the
-    /// created session is pinned in `AutoCloseCoordinator` from the moment `stdout_task` observes
-    /// its `session/new` response until `ActiveTurnTracker` acquires its reservation.
+    /// Protects a newly created user session (`session/new`, `/create`, `/handoff`) from auto-close.
+    pub fn note_user_session_created(&self, session_id: &str) {
+        self.auto_close.note_session_created(session_id);
+    }
+
+    /// Pins a background `session/new` RPC ID until `ActiveTurnTracker` acquires its reservation.
     #[must_use]
     pub fn begin_bg_session_create(&self, req_id: &str) -> BgSessionCreateGuard {
         self.auto_close
             .begin_bg_session_create(Some(self.clone()), req_id)
     }
 
-    /// Releases an open pin acquired via [`Self::begin_session_open`] and schedules a single-flight
-    /// auto-close sweep (keeping the newest session even if a stale open finished out of order).
+    /// Releases an open pin and schedules a single-flight auto-close sweep.
     pub fn finish_session_open(
         &self,
         guard: SessionOpenGuard,
@@ -849,9 +872,7 @@ impl AgentHandle {
         }
     }
 
-    /// Schedules a single-flight background sweep that sends ACP `session/close` for previously
-    /// loaded idle sessions (other than `keep_session_id`) when the agent advertises
-    /// `sessionCapabilities.close`, releasing exclusive session locks (e.g. `omp`) and memory.
+    /// Schedules a single-flight `session/close` sweep for idle sessions other than `keep_session_id`.
     pub fn schedule_close_idle_sessions(
         &self,
         keep_session_id: &str,
@@ -951,6 +972,7 @@ impl AgentHandle {
         })
         .to_string();
         let rpc_rx = self.register_internal_rpc(&req_id);
+        let mut cancelled_steer = None;
         let committed =
             self.active_turns
                 .try_commit_close_if_idle(expected_turn_gen, session_id, || {
@@ -965,11 +987,12 @@ impl AgentHandle {
                         return false;
                     }
                     self.live_empty.observe_stdin_line(&close_req);
-                    self.canonical.observe_stdin_line(&close_req);
+                    cancelled_steer = self.canonical.observe_stdin_line_returning(&close_req);
                     self.interactive.observe_stdin_line(&close_req);
                     permit.send(close_req);
                     true
                 });
+        self.settle_cancelled_steer(cancelled_steer);
         if !committed {
             self.remove_internal_rpc(&req_id);
             return false;

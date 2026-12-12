@@ -403,8 +403,14 @@ private fun SessionLifecycleSheetsHost(
             onHandoffSuccess = { res ->
                 modals.handoffTarget = null
                 val via = res.remoteHostName?.let { " (via $it)" }.orEmpty()
-                vm.showBannerNotice("Handed off session to ${res.agentLabel}$via")
-                vm.selectAgentAndSession(res.agentId, res.sessionId, res.cwd)
+                val fallbackDraft = if (!res.seeded) res.seedPrompt.takeIf { it.isNotBlank() } else null
+                vm.selectAgentAndSession(res.agentId, res.sessionId, res.cwd, prefillDraft = fallbackDraft)
+                val notice = when {
+                    res.seeded -> "Handed off session to ${res.agentLabel}$via"
+                    fallbackDraft != null -> "Handed off to ${res.agentLabel}$via — auto-send failed; handoff prompt placed in composer"
+                    else -> "Handed off to ${res.agentLabel}$via — auto-send failed"
+                }
+                vm.showBannerNotice(notice)
             },
             onDismiss = { modals.handoffTarget = null },
         )

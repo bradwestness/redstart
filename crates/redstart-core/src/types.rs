@@ -305,9 +305,11 @@ pub enum RedstartEvent {
         commands: Vec<SlashCommandInfo>,
     },
     ConfigOptionsUpdated {
+        session_id: Option<String>,
         options: Vec<ConfigOptionInfo>,
     },
     UsageUpdated {
+        session_id: Option<String>,
         used_tokens: u64,
         max_tokens: u64,
         input_tokens: Option<u64>,
@@ -336,6 +338,7 @@ pub enum RedstartEvent {
     },
     PermissionRequest {
         request_id: u64,
+        request_id_json: String,
         session_id: String,
         title: String,
         options: Vec<PermissionOption>,
@@ -353,6 +356,13 @@ pub enum RedstartEvent {
     ElicitationCompleted {
         session_id: String,
         elicitation_id: String,
+    },
+    InteractiveResolved {
+        session_id: String,
+        kind: String,
+        request_id: Option<u64>,
+        request_id_json: String,
+        elicitation_id: Option<String>,
     },
     PromptQueueUpdated {
         session_id: String,

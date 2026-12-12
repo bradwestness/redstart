@@ -104,11 +104,11 @@ struct RateLimitFields {
     resets_at: Option<String>,
 }
 
-fn normalize_utilization(raw: f64) -> Option<f64> {
+fn normalize_utilization(raw: f64, is_percent: bool) -> Option<f64> {
     if !raw.is_finite() || raw < 0.0 {
         return None;
     }
-    let normalized = if raw > 1.0 && raw <= 100.0 {
+    let normalized = if is_percent || (raw > 1.0 && raw <= 100.0) {
         raw / 100.0
     } else {
         raw
@@ -147,10 +147,14 @@ fn parse_rate_limit_obj(obj: &Value) -> RateLimitFields {
         .map(ToOwned::to_owned);
     let utilization = obj
         .get("utilization")
-        .or_else(|| obj.get("usedPercent"))
-        .or_else(|| obj.get("used_percent"))
         .and_then(Value::as_f64)
-        .and_then(normalize_utilization);
+        .and_then(|v| normalize_utilization(v, false))
+        .or_else(|| {
+            obj.get("usedPercent")
+                .or_else(|| obj.get("used_percent"))
+                .and_then(Value::as_f64)
+                .and_then(|v| normalize_utilization(v, true))
+        });
     let resets_at = obj
         .get("resetsAt")
         .or_else(|| obj.get("resets_at"))
@@ -181,37 +185,55 @@ fn extract_rate_limit_from_meta(meta: &Value) -> RateLimitFields {
     RateLimitFields::default()
 }
 
-fn parse_token_breakdown(usage: &Value, cost_fallback: Option<&Value>) -> Option<ContextUsage> {
-    let input_tokens = usage.get("inputTokens").and_then(Value::as_u64);
-    let output_tokens = usage.get("outputTokens").and_then(Value::as_u64);
-    let thought_tokens = usage
+fn parse_usage_fields(
+    obj: &Value,
+    cost_fallback: Option<&Value>,
+    rl: RateLimitFields,
+    allow_partial: bool,
+) -> Option<ContextUsage> {
+    let input_tokens = obj.get("inputTokens").and_then(Value::as_u64);
+    let output_tokens = obj.get("outputTokens").and_then(Value::as_u64);
+    let thought_tokens = obj
         .get("thoughtTokens")
-        .or_else(|| usage.get("reasoningTokens"))
+        .or_else(|| obj.get("reasoningTokens"))
         .and_then(Value::as_u64);
-    let cached_read_tokens = usage.get("cachedReadTokens").and_then(Value::as_u64);
-    let cached_write_tokens = usage.get("cachedWriteTokens").and_then(Value::as_u64);
-    let used = usage
-        .get("totalTokens")
+    let cached_read_tokens = obj.get("cachedReadTokens").and_then(Value::as_u64);
+    let cached_write_tokens = obj.get("cachedWriteTokens").and_then(Value::as_u64);
+    let used_opt = obj
+        .get("used")
+        .or_else(|| obj.get("totalTokens"))
         .and_then(Value::as_u64)
-        .or(input_tokens)?;
-    let max = usage
+        .or(input_tokens);
+    let max_tokens = obj
         .get("contextWindow")
         .and_then(Value::as_u64)
-        .or_else(|| usage.get("size").and_then(Value::as_u64))
+        .or_else(|| obj.get("size").and_then(Value::as_u64))
         .unwrap_or(0);
     let (cost_amount, cost_currency) = {
-        let from_usage = extract_cost_fields(usage);
-        if from_usage.0.is_some() {
-            from_usage
+        let from_obj = extract_cost_fields(obj);
+        if from_obj.0.is_some() {
+            from_obj
         } else if let Some(fb) = cost_fallback {
             extract_cost_fields(fb)
         } else {
             (None, None)
         }
     };
+    let has_rl = rl.utilization.is_some() || rl.status.is_some() || rl.resets_at.is_some();
+    let has_breakdown = input_tokens.is_some()
+        || output_tokens.is_some()
+        || thought_tokens.is_some()
+        || cached_read_tokens.is_some()
+        || cached_write_tokens.is_some();
+    if !allow_partial && used_opt.is_none() {
+        return None;
+    }
+    if used_opt.is_none() && max_tokens == 0 && !has_breakdown && cost_amount.is_none() && !has_rl {
+        return None;
+    }
     Some(ContextUsage {
-        used_tokens: used,
-        max_tokens: max,
+        used_tokens: used_opt.unwrap_or(0),
+        max_tokens,
         input_tokens,
         output_tokens,
         thought_tokens,
@@ -219,8 +241,15 @@ fn parse_token_breakdown(usage: &Value, cost_fallback: Option<&Value>) -> Option
         cached_write_tokens,
         cost_amount,
         cost_currency,
-        ..ContextUsage::default()
+        rate_limit_label: rl.label,
+        rate_limit_status: rl.status,
+        rate_limit_utilization: rl.utilization,
+        rate_limit_resets_at: rl.resets_at,
     })
+}
+
+fn parse_token_breakdown(usage: &Value, cost_fallback: Option<&Value>) -> Option<ContextUsage> {
+    parse_usage_fields(usage, cost_fallback, RateLimitFields::default(), false)
 }
 
 /// Extracts context token usage, per-turn breakdown, optional cumulative cost, and optional
@@ -232,24 +261,11 @@ pub fn parse_context_usage(payload: &Value) -> Option<ContextUsage> {
     if let Some(update) = payload.get("params").and_then(|p| p.get("update")) {
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
         if kind == Some("usage_update") {
-            let used = update.get("used").and_then(Value::as_u64)?;
-            let size = update.get("size").and_then(Value::as_u64)?;
-            if size > 0 {
-                let (cost_amount, cost_currency) = extract_cost_fields(update);
-                let rl = update
-                    .get("_meta")
-                    .map_or_default(extract_rate_limit_from_meta);
-                return Some(ContextUsage {
-                    used_tokens: used,
-                    max_tokens: size,
-                    cost_amount,
-                    cost_currency,
-                    rate_limit_label: rl.label,
-                    rate_limit_status: rl.status,
-                    rate_limit_utilization: rl.utilization,
-                    rate_limit_resets_at: rl.resets_at,
-                    ..ContextUsage::default()
-                });
+            let rl = update
+                .get("_meta")
+                .map_or_default(extract_rate_limit_from_meta);
+            if let Some(parsed) = parse_usage_fields(update, None, rl, true) {
+                return Some(parsed);
             }
         }
         // `qwen --acp` emits per-turn token breakdown on `agent_message_chunk._meta.usage`
@@ -406,5 +422,68 @@ mod tests {
         assert_eq!(codex_rl.rate_limit_label.as_deref(), Some("5h window"));
         assert_eq!(codex_rl.rate_limit_utilization, Some(0.42));
         assert_eq!(codex_rl.rate_limit_resets_at.as_deref(), Some("1796400000"));
+    }
+
+    #[test]
+    fn codex_used_percent_in_unit_interval_and_sizeless_usage_update() {
+        let one_pct = parse_context_usage(&json!({
+            "method": "account/rateLimits/updated",
+            "params": { "rateLimits": { "primary": { "usedPercent": 1 } } }
+        }))
+        .expect("1% codex limit");
+        assert_eq!(one_pct.rate_limit_utilization, Some(0.01));
+
+        let half_pct = parse_context_usage(&json!({
+            "method": "account/rateLimits/updated",
+            "params": { "rateLimits": { "primary": { "used_percent": 0.5 } } }
+        }))
+        .expect("0.5% codex limit");
+        assert_eq!(half_pct.rate_limit_utilization, Some(0.005));
+
+        let sizeless = parse_context_usage(&json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-nosize",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 1200, "inputTokens": 900, "outputTokens": 300,
+                    "thoughtTokens": 50, "cachedReadTokens": 400, "cachedWriteTokens": 10,
+                    "cost": { "amount": 0.012, "currency": "USD" },
+                    "_meta": { "_claude/rateLimit": { "status": "allowed", "utilization": 0.25 } }
+                }
+            }
+        }))
+        .expect("sizeless usage_update");
+        assert_eq!((sizeless.used_tokens, sizeless.max_tokens), (1200, 0));
+        assert_eq!(
+            (
+                sizeless.input_tokens,
+                sizeless.output_tokens,
+                sizeless.thought_tokens
+            ),
+            (Some(900), Some(300), Some(50))
+        );
+        assert_eq!(
+            (sizeless.cached_read_tokens, sizeless.cached_write_tokens),
+            (Some(400), Some(10))
+        );
+        assert_eq!(
+            (sizeless.cost_amount, sizeless.rate_limit_utilization),
+            (Some(0.012), Some(0.25))
+        );
+
+        let meta_only = parse_context_usage(&json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-meta",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "_meta": { "rateLimit": { "usedPercent": 1, "status": "allowed" } }
+                }
+            }
+        }))
+        .expect("meta-only usage_update");
+        assert_eq!(meta_only.rate_limit_utilization, Some(0.01));
+        assert_eq!(meta_only.rate_limit_status.as_deref(), Some("allowed"));
     }
 }

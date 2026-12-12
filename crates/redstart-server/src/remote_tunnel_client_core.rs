@@ -37,6 +37,7 @@ struct InFlightClientRpc {
 }
 
 struct ClientTunnelInner {
+    epoch: u64,
     last_received_seq: u64,
     outbound_tx: Option<mpsc::Sender<TunnelFrame>>,
     completed_mutating: HashMap<String, TunnelFrame>,
@@ -56,6 +57,7 @@ impl ClientTunnelCore {
     pub fn new(handler: Arc<dyn WsRpcHandler>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ClientTunnelInner {
+                epoch: 0,
                 last_received_seq: 0,
                 outbound_tx: None,
                 completed_mutating: HashMap::new(),
@@ -107,6 +109,7 @@ impl ClientTunnelCore {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.epoch = guard.epoch.wrapping_add(1);
             guard.last_received_seq = 0;
             guard.completed_mutating.clear();
             guard.completed_order.clear();
@@ -129,6 +132,15 @@ impl ClientTunnelCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if seq <= guard.last_received_seq {
             return None;
+        }
+        let expected = guard.last_received_seq.saturating_add(1);
+        if seq > expected {
+            tracing::warn!(
+                expected_seq = expected,
+                received_seq = seq,
+                skipped = seq - expected,
+                "Remote tunnel client observed AcpOut sequence gap"
+            );
         }
         guard.last_received_seq = seq;
         Some(line)
@@ -163,7 +175,10 @@ impl ClientTunnelCore {
         if let Some(cached) = guard.completed_mutating.get(rpc_id).cloned() {
             ClientWsRpcPlan::SendImmediate(cached, guard.outbound_tx.clone())
         } else if let Some(existing) = guard.in_flight.get(rpc_id) {
-            ClientWsRpcPlan::AttachExisting(existing.result_rx.clone())
+            ClientWsRpcPlan::AttachExisting {
+                epoch: guard.epoch,
+                result_rx: existing.result_rx.clone(),
+            }
         } else if replay && !idempotent {
             let err_frame = TunnelFrame::WsRpcRes {
                 rpc_id: rpc_id.to_owned(),
@@ -191,6 +206,7 @@ impl ClientTunnelCore {
                 },
             );
             ClientWsRpcPlan::Execute {
+                epoch: guard.epoch,
                 handler: Arc::clone(&self.handler),
                 cancel_rx,
                 result_tx,
@@ -204,6 +220,7 @@ impl ClientTunnelCore {
         &self,
         rpc_id: String,
         idempotent: bool,
+        task_epoch: u64,
         outcome: WsRpcOutcome,
         result_tx: &watch::Sender<Option<TunnelFrame>>,
     ) -> (Option<mpsc::Sender<TunnelFrame>>, TunnelFrame) {
@@ -218,6 +235,9 @@ impl ClientTunnelCore {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.epoch != task_epoch {
+                return (None, frame);
+            }
             guard.in_flight.remove(&rpc_id);
             if !idempotent {
                 if guard.completed_mutating.len() >= MAX_COMPLETED_MUTATING_CACHE
@@ -244,6 +264,21 @@ impl ClientTunnelCore {
             .clone()
     }
 
+    /// Returns the attached outbound frame sender only when `expected_epoch` still matches.
+    #[must_use]
+    pub fn current_outbound_for_epoch(
+        &self,
+        expected_epoch: u64,
+    ) -> Option<mpsc::Sender<TunnelFrame>> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (guard.epoch == expected_epoch)
+            .then(|| guard.outbound_tx.clone())
+            .flatten()
+    }
+
     /// Handles an inbound `WsRpcReq` from Host B, enforcing at-most-once execution for
     /// mutating tools across reconnects and forwarding the result on the active outbound link.
     pub fn handle_ws_rpc_req(
@@ -262,7 +297,10 @@ impl ClientTunnelCore {
                 });
             }
             ClientWsRpcPlan::SendImmediate(_, None) => {}
-            ClientWsRpcPlan::AttachExisting(mut rx) => {
+            ClientWsRpcPlan::AttachExisting {
+                epoch,
+                result_rx: mut rx,
+            } => {
                 let this = self.clone();
                 tokio::spawn(async move {
                     let frame = loop {
@@ -273,12 +311,13 @@ impl ClientTunnelCore {
                             return;
                         }
                     };
-                    if let Some(out) = this.current_outbound() {
+                    if let Some(out) = this.current_outbound_for_epoch(epoch) {
                         let _ = out.send(frame).await;
                     }
                 });
             }
             ClientWsRpcPlan::Execute {
+                epoch,
                 handler,
                 cancel_rx,
                 result_tx,
@@ -287,7 +326,7 @@ impl ClientTunnelCore {
                 tokio::spawn(async move {
                     let outcome = handler.execute(session_id, tool, args, cancel_rx).await;
                     let (out, frame) =
-                        this.finish_ws_rpc_req(rpc_id, idempotent, outcome, &result_tx);
+                        this.finish_ws_rpc_req(rpc_id, idempotent, epoch, outcome, &result_tx);
                     if let Some(out) = out {
                         let _ = out.send(frame).await;
                     }
@@ -300,8 +339,12 @@ impl ClientTunnelCore {
 /// Executor-agnostic action produced by [`ClientTunnelCore::plan_ws_rpc_req`].
 pub enum ClientWsRpcPlan {
     SendImmediate(TunnelFrame, Option<mpsc::Sender<TunnelFrame>>),
-    AttachExisting(watch::Receiver<Option<TunnelFrame>>),
+    AttachExisting {
+        epoch: u64,
+        result_rx: watch::Receiver<Option<TunnelFrame>>,
+    },
     Execute {
+        epoch: u64,
         handler: Arc<dyn WsRpcHandler>,
         cancel_rx: watch::Receiver<bool>,
         result_tx: watch::Sender<Option<TunnelFrame>>,
