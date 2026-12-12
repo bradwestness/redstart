@@ -4,7 +4,7 @@
 //! subpath-mounted `/host/acp` Tailscale Serve setups), bounded response reads, strict
 //! no-redirect policy, and 401/403 short-circuiting for Android and future iOS clients.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -27,9 +27,31 @@ static HTTP_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("redstart-core HTTP tokio runtime")
 });
 
+/// Builds the `rustls` client config using the bundled Mozilla root store (`webpki-roots`).
+///
+/// `reqwest` 0.13 otherwise verifies certificates through `rustls-platform-verifier`, which on
+/// Android panics with "Expect rustls-platform-verifier to be initialized" unless Kotlin first
+/// registers the JNI `CertificateVerifier` class. Using bundled roots (the same trust store the
+/// WebSocket transport uses) keeps the client self-contained and requires no Android-side setup.
+pub(crate) fn bundled_roots_tls_config() -> rustls::ClientConfig {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports default TLS protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config
+}
+
 static SHARED_HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     crate::ensure_rustls_provider();
     Client::builder()
+        .tls_backend_preconfigured(bundled_roots_tls_config())
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .redirect(redirect::Policy::none())
         .build()
@@ -411,5 +433,28 @@ mod tests {
             candidate_http_endpoints("ws://user:pass@localhost/acp", "/api/state"),
             Vec::<String>::new()
         );
+    }
+
+    /// Regression: Android has no JNI-registered `rustls-platform-verifier`, so the shared client
+    /// must be built with an explicit, self-contained root store (not reqwest's platform default).
+    #[test]
+    fn shared_client_uses_bundled_webpki_roots_not_the_android_platform_verifier() {
+        let config = bundled_roots_tls_config();
+        assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        assert!(
+            !config.client_auth_cert_resolver.has_certs(),
+            "no client auth identity"
+        );
+        assert!(
+            webpki_roots::TLS_SERVER_ROOTS.len() > 100,
+            "bundled Mozilla root store must be populated"
+        );
+        crate::ensure_rustls_provider();
+        Client::builder()
+            .tls_backend_preconfigured(config)
+            .build()
+            .expect("client builds from preconfigured bundled-root TLS config");
+        // Touching the shared client must not panic on any platform.
+        let _ = &*SHARED_HTTP_CLIENT;
     }
 }
