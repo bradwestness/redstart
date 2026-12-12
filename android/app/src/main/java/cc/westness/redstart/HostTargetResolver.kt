@@ -212,6 +212,7 @@ internal object HostTargetResolver {
             hostName = nextName,
             preferredSessionId = if (sameHost) snap.sessionId else matched?.lastSessionId,
             targetHostId = matched?.id,
+            openEditorOnFailure = true,
         )
     }
 
@@ -233,6 +234,7 @@ internal object HostTargetResolver {
             preferredSessionId = matched?.lastSessionId,
             targetHostId = matched?.id,
             serverHostId = host.serverHostId,
+            openEditorOnFailure = true,
         )
     }
 

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -150,7 +150,7 @@ pub struct AgentRegistry {
     auto_discover: bool,
     pub(crate) default_cwd: Option<PathBuf>,
     specs: Arc<Mutex<Vec<AgentSpec>>>,
-    remote_specs: crate::remote_agent_catalog::RemoteAgentStore,
+    pub(crate) remote_specs: crate::remote_agent_catalog::RemoteAgentStore,
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
     hooks: Arc<Mutex<RegistryHooks>>,
@@ -412,14 +412,16 @@ impl AgentRegistry {
     }
 
     pub fn sync_remote_agents(&self, specs: Vec<crate::remote_agent_catalog::RemoteAgentSpec>) {
-        let mut keep: HashSet<String> = specs.iter().map(|s| s.id.clone()).collect();
-        keep.extend(self.lock_specs().iter().map(|s| s.id.clone()));
         self.remote_specs.replace(specs);
+        self.prune_removed_remote_handles();
+    }
+
+    pub(crate) fn prune_removed_remote_handles(&self) {
+        let mut keep = self.remote_specs.ids();
+        keep.extend(self.lock_specs().iter().map(|s| s.id.clone()));
         let mut removed = Vec::new();
         self.lock_handles().retain(|k, h| {
-            if keep.contains(k) {
-                true
-            } else {
+            keep.contains(k) || {
                 removed.push(h.clone());
                 false
             }

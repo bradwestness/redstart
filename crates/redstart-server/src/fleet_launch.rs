@@ -1,16 +1,17 @@
 //! Smart host-agnostic `+ New` session launcher (`GET /api/fleet/launch-targets` &
 //! `POST /api/fleet/launch`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json};
+use futures_util::stream::{self, StreamExt};
 use serde_json::json;
 
 use crate::auth::{CapabilitySet, RequestAuth};
-use crate::fleet_aggregate::{effective_self_identity, enabled_peers};
+use crate::fleet_aggregate::{MAX_FLEET_CONCURRENCY, effective_self_identity, enabled_peers};
 use crate::fleet_client::{peer_endpoint_url, peer_headers, peer_http_client, read_bounded_bytes};
 pub use crate::fleet_sessions_types::{
     CreateSessionRequest, CreateSessionResponse, FleetLaunchRequest, FleetLaunchResponse,
@@ -91,6 +92,85 @@ fn add_repos_from_host(
     }
 }
 
+async fn resolve_peer_launch_host(
+    peer: &FleetPeerRecord,
+    host_id: String,
+    mesh: &[VerifiedMeshPeer],
+    self_host_id: &str,
+) -> (LaunchHostInfo, Vec<ManifestRepoSummary>, Option<String>) {
+    let mm = match_mesh_for_peer(peer, mesh);
+    let probed = match mm {
+        None => crate::fleet_matrix::probe_peer_manifest(peer, self_host_id).await,
+        Some(_) => None,
+    };
+    let mf = mm.and_then(|m| m.manifest.as_ref()).or(probed.as_ref());
+    let canonical_id = mf
+        .map(|m| m.host_id.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let pick = |a: Option<&str>, b: Option<&str>, fb: &str| a.or(b).unwrap_or(fb).to_owned();
+    let info = LaunchHostInfo {
+        host_id,
+        host_name: peer.name.clone(),
+        is_self: false,
+        role: peer.role.clone().unwrap_or_else(|| {
+            pick(
+                mm.map(|m| m.role.as_str()),
+                mf.map(|m| m.role.as_str()),
+                "host",
+            )
+        }),
+        os: pick(mm.map(|m| m.os.as_str()), mf.map(|m| m.os.as_str()), ""),
+        arch: pick(mm.map(|m| m.arch.as_str()), mf.map(|m| m.arch.as_str()), ""),
+        online: mm.is_some() || probed.is_some(),
+        can_wake: peer.mac_address.is_some(),
+        web_url: peer.web_url.clone(),
+        ws_url: peer.ws_url.clone(),
+        default_cwd: mf.and_then(|m| m.repos.first().map(|r| r.path.clone())),
+        agents: mf.map_or_else(Vec::new, |m| m.agents.clone()),
+    };
+    (
+        info,
+        mf.map_or_else(Vec::new, |m| m.repos.clone()),
+        canonical_id,
+    )
+}
+
+async fn collect_peer_launch_hosts(
+    peers: &[FleetPeerRecord],
+    mesh: &[VerifiedMeshPeer],
+    self_host_id: &str,
+) -> Vec<(LaunchHostInfo, Vec<ManifestRepoSummary>)> {
+    let mut seen_host_ids: HashSet<String> = HashSet::from([self_host_id.to_ascii_lowercase()]);
+    let mut candidates = Vec::new();
+    for peer in peers {
+        let host_id = peer.host_id.clone().unwrap_or_else(|| peer.id.clone());
+        if seen_host_ids.insert(host_id.to_ascii_lowercase()) {
+            candidates.push((candidates.len(), peer.clone(), host_id));
+        }
+    }
+    let mut resolved: Vec<_> = stream::iter(candidates)
+        .map(|(idx, peer, host_id)| async move {
+            (
+                idx,
+                resolve_peer_launch_host(&peer, host_id, mesh, self_host_id).await,
+            )
+        })
+        .buffer_unordered(MAX_FLEET_CONCURRENCY)
+        .collect()
+        .await;
+    resolved.sort_by_key(|(idx, _)| *idx);
+    let mut out = Vec::with_capacity(resolved.len());
+    for (_, (info, repos, canonical_id)) in resolved {
+        if let Some(cid) = canonical_id {
+            let lower = cid.to_ascii_lowercase();
+            if lower != info.host_id.to_ascii_lowercase() && !seen_host_ids.insert(lower) {
+                continue;
+            }
+        }
+        out.push((info, repos));
+    }
+    out
+}
 /// `GET /api/fleet/launch-targets` — returns hosts, agents, and deduplicated cross-host repos.
 pub(crate) async fn launch_targets_handler(
     State(state): State<RouterState>,
@@ -126,42 +206,20 @@ pub(crate) async fn launch_targets_handler(
 
     let peers = enabled_peers(&state).await;
     let mesh = state.mesh.cached_peers().await;
-    let mut seen_host_ids: HashMap<String, bool> = HashMap::new();
-    seen_host_ids.insert(self_host.host_id.to_ascii_lowercase(), true);
-
-    for peer in &peers {
-        let host_id = peer.host_id.clone().unwrap_or_else(|| peer.id.clone());
-        if seen_host_ids.contains_key(&host_id.to_ascii_lowercase()) {
-            continue;
-        }
-        seen_host_ids.insert(host_id.to_ascii_lowercase(), true);
-        let mesh_match = match_mesh_for_peer(peer, &mesh);
-        let manifest = mesh_match.and_then(|m| m.manifest.as_ref());
-        let info = LaunchHostInfo {
-            host_id: host_id.clone(),
-            host_name: peer.name.clone(),
-            is_self: false,
-            role: peer
-                .role
-                .clone()
-                .or_else(|| mesh_match.map(|m| m.role.clone()))
-                .unwrap_or_else(|| "host".to_owned()),
-            os: mesh_match.map_or_else(String::new, |m| m.os.clone()),
-            arch: mesh_match.map_or_else(String::new, |m| m.arch.clone()),
-            online: mesh_match.is_some(),
-            can_wake: peer.mac_address.is_some(),
-            web_url: peer.web_url.clone(),
-            ws_url: peer.ws_url.clone(),
-            default_cwd: manifest.and_then(|m| m.repos.first().map(|r| r.path.clone())),
-            agents: manifest.map_or_else(Vec::new, |m| m.agents.clone()),
-        };
-        if let Some(m) = manifest {
-            add_repos_from_host(&mut repo_buckets, &info, &m.repos);
-        }
+    for (info, repos) in collect_peer_launch_hosts(&peers, &mesh, &self_host.host_id).await {
+        add_repos_from_host(&mut repo_buckets, &info, &repos);
         hosts.push(info);
     }
 
-    sync_remote_agents_from_launch_hosts(&state, &auth, &peers, &self_host, &mut hosts).await;
+    if crate::remote_agent_catalog::sync_remote_agents_from_launch_hosts(
+        &state.app.registry,
+        &peers,
+        &self_host,
+        &hosts,
+    ) && let Some(self_entry) = hosts.first_mut()
+    {
+        self_entry.agents = build_host_manifest(&state, &auth).await.agents;
+    }
 
     let mut repos: Vec<UnifiedLaunchRepo> = repo_buckets
         .into_iter()
@@ -197,53 +255,6 @@ pub(crate) async fn launch_targets_handler(
         repos,
     })
     .into_response()
-}
-
-async fn sync_remote_agents_from_launch_hosts(
-    state: &RouterState,
-    auth: &crate::auth::AuthPrincipal,
-    peers: &[FleetPeerRecord],
-    self_host: &LaunchHostInfo,
-    hosts: &mut [LaunchHostInfo],
-) {
-    let default_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let mut synced = Vec::new();
-    for h in hosts.iter().filter(|h| !h.is_self && h.online) {
-        let Some(peer_rec) = peers.iter().find(|p| {
-            p.host_id
-                .as_deref()
-                .unwrap_or(&p.id)
-                .eq_ignore_ascii_case(&h.host_id)
-        }) else {
-            continue;
-        };
-        for a in &h.agents {
-            if a.remote_host_id.is_some() || a.id.trim().is_empty() {
-                continue;
-            }
-            synced.push(crate::remote_agent_catalog::RemoteAgentSpec {
-                id: crate::remote_tunnel_proto::build_remote_agent_id(
-                    &h.host_id,
-                    &h.host_name,
-                    &a.id,
-                ),
-                label: a.name.clone(),
-                peer: peer_rec.clone(),
-                remote_host_id: h.host_id.clone(),
-                remote_host_name: h.host_name.clone(),
-                remote_agent_id: a.id.clone(),
-                self_host_id: self_host.host_id.clone(),
-                self_host_name: self_host.host_name.clone(),
-                default_cwd: default_cwd.clone(),
-            });
-        }
-    }
-    if !synced.is_empty() {
-        state.app.registry.sync_remote_agents(synced);
-        if let Some(self_entry) = hosts.first_mut() {
-            self_entry.agents = build_host_manifest(state, auth).await.agents;
-        }
-    }
 }
 
 /// `POST /api/fleet/launch` — creates a session on self or a verified enabled sibling host.

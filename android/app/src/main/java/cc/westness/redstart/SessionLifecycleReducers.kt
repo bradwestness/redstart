@@ -295,6 +295,7 @@ internal object SessionLifecycleReducers {
         },
     )
 
+    @Suppress("LongParameterList")
     fun applyConnectError(
         current: RedstartUiState,
         vpnActive: Boolean,
@@ -302,26 +303,31 @@ internal object SessionLifecycleReducers {
         isAutoReconnect: Boolean,
         errorText: String,
         restoredDraftText: String? = null,
-    ): RedstartUiState = current.copy(
-        isVpnActive = vpnActive,
-        needsTailscaleReminder = missingTailscale,
-        connectionState = when {
-            missingTailscale -> "Waiting for Tailscale"
-            isAutoReconnect -> "Disconnected"
-            else -> "Connection failed"
-        },
-        isConnected = false,
-        isLoadingSession = false,
-        isGenerating = false,
-        activityLabel = null,
-        composerDraft = if (!restoredDraftText.isNullOrBlank()) {
-            current.composerDraft.ifBlank { restoredDraftText }
-        } else {
-            current.composerDraft
-        },
-        showConnectionEditor = if (isAutoReconnect || missingTailscale) current.showConnectionEditor else true,
-        errorDialogMessage = if (isAutoReconnect || missingTailscale) current.errorDialogMessage else errorText,
-    )
+        openEditorOnFailure: Boolean = false,
+        quietFailure: Boolean = false,
+    ): RedstartUiState {
+        val suppressInterrupts = isAutoReconnect || missingTailscale || quietFailure
+        return current.copy(
+            isVpnActive = vpnActive,
+            needsTailscaleReminder = missingTailscale,
+            connectionState = when {
+                missingTailscale -> "Waiting for Tailscale"
+                isAutoReconnect || quietFailure -> "Disconnected"
+                else -> "Connection failed"
+            },
+            isConnected = false,
+            isLoadingSession = false,
+            isGenerating = false,
+            activityLabel = null,
+            composerDraft = if (!restoredDraftText.isNullOrBlank()) {
+                current.composerDraft.ifBlank { restoredDraftText }
+            } else {
+                current.composerDraft
+            },
+            showConnectionEditor = if (openEditorOnFailure && !suppressInterrupts) true else current.showConnectionEditor,
+            errorDialogMessage = if (suppressInterrupts) null else errorText,
+        )
+    }
 
     fun applyUsageEvent(
         current: RedstartUiState,

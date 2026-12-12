@@ -194,14 +194,21 @@ function buildChromeHtml({ hasAndroid }) {
       ${baseCss()}
       body { background: transparent; position: relative; }
       .lbl {
-        position: absolute; top: 20px; left: 120px;
+        position: absolute; top: 24px; left: 244px;
         display: flex; align-items: center; gap: 10px;
         font-size: 14px; font-weight: 650; letter-spacing: 0.14em; text-transform: uppercase;
-        color: #9aa6be;
+        color: #a3afc7;
       }
       .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+      .frame-web {
+        position: absolute; left: 238px; top: 54px; width: 1444px; height: 904px;
+        border-radius: 12px; border: 1.5px solid rgba(255,255,255,0.14);
+        box-shadow: 0 28px 70px rgba(0,0,0,0.58);
+        pointer-events: none;
+      }
     </style></head><body>
-      <div class="lbl"><span class="dot"></span><span>Desktop Web UI · Tailnet</span></div>
+      <div class="lbl"><span class="dot"></span><span>Desktop Web · workstation &amp; gpu-box</span></div>
+      <div class="frame-web"></div>
     </body></html>`;
   }
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -235,14 +242,16 @@ function buildChromeHtml({ hasAndroid }) {
   </body></html>`;
 }
 
-function buildCalloutHtml({ step, title, subtitle, accent }, compact = false) {
+function buildCalloutHtml({ step, title, subtitle, accent }, compact = false, hasAndroid = true) {
   const safeAccent = /^#[0-9a-fA-F]{6}$/.test(accent || '') ? accent : '#f05a28';
-  const maxW = compact ? '650px' : '1356px';
+  const maxW = compact ? '650px' : (hasAndroid ? '1356px' : '1440px');
+  const leftPx = hasAndroid ? 44 : 240;
+  const bottomPx = hasAndroid ? 26 : 22;
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     ${baseCss()}
     body { background: transparent; position: relative; }
     .card {
-      position: absolute; left: 44px; bottom: 26px;
+      position: absolute; left: ${leftPx}px; bottom: ${bottomPx}px;
       display: flex; align-items: center; gap: 16px;
       padding: 14px 22px 14px 16px;
       border-radius: 16px;
@@ -378,7 +387,7 @@ export async function renderMotionAssets({
     const calloutPngs = [];
     for (let i = 0; i < cues.length; i += 1) {
       const p = path.join(assetsDir, `callout-${i}.png`);
-      await renderTransparentPng(browser, buildCalloutHtml(cues[i], compactCallouts), p);
+      await renderTransparentPng(browser, buildCalloutHtml(cues[i], compactCallouts, hasAndroid), p);
       calloutPngs.push(p);
     }
 

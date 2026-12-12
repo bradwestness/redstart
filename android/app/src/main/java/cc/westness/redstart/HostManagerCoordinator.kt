@@ -38,6 +38,8 @@ internal data class HostConnectParams(
     val targetHostId: String? = null,
     val serverHostId: String? = null,
     val explicitSessionTarget: Boolean = false,
+    val openEditorOnFailure: Boolean = false,
+    val quietFailure: Boolean = false,
 )
 
 /**

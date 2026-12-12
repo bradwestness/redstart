@@ -44,6 +44,7 @@ function extractFrame(mp4Path, sec, outPng) {
 function buildThumbnailHtml({
   iconUri,
   webUri,
+  web2Uri = '',
   androidUri,
   line1,
   line2,
@@ -132,6 +133,17 @@ function buildThumbnailHtml({
       transform: rotate(2.2deg);
     }
     .phone-shot img { display: block; width: 100%; height: auto; }
+    .web2-shot {
+      position: absolute; right: 18px; bottom: 26px; width: 590px;
+      border-radius: 16px; overflow: hidden;
+      border: 2.5px solid rgba(192, 132, 252, 0.78);
+      box-shadow: 0 32px 86px rgba(0, 0, 0, 0.88), 0 0 48px rgba(168, 85, 247, 0.38);
+      z-index: 5;
+      transform: perspective(1200px) rotateY(-4deg) rotateX(1.5deg);
+    }
+    .web2-shot img { display: block; width: 100%; height: auto; }
+    .web-shot.dual-back { left: 0px; top: 24px; width: 615px; }
+    .web-shot.solo { left: 10px; top: 132px; width: 696px; }
   </style></head><body>
     <div class="grid"></div>
     <div class="left">
@@ -144,7 +156,8 @@ function buildThumbnailHtml({
       <div class="badges">${badgesHtml}</div>
     </div>
     <div class="stage">
-      ${webUri ? `<div class="web-shot"><img src="${webUri}" alt="Desktop Web UI"></div>` : ''}
+      ${webUri ? `<div class="web-shot${web2Uri ? ' dual-back' : (!androidUri ? ' solo' : '')}"><img src="${webUri}" alt="Desktop Web UI"></div>` : ''}
+      ${web2Uri ? `<div class="web2-shot"><img src="${web2Uri}" alt="Desktop Web UI Secondary"></div>` : ''}
       ${androidUri ? `<div class="phone-shot"><img src="${androidUri}" alt="Android App"></div>` : ''}
     </div>
   </body></html>`;
@@ -156,6 +169,7 @@ export async function renderYouTubeThumbnail({
   androidMp4 = null,
   outPng,
   webSec = null,
+  web2Sec = null,
   androidSec = null,
   line1 = 'Local AI Agents.',
   line2 = 'Any Device.',
@@ -170,8 +184,15 @@ export async function renderYouTubeThumbnail({
     const wDur = probeDurationSec(webMp4);
     extractFrame(webMp4, webSec ?? Math.min(wDur - 2, Math.max(1, wDur * 0.30)), webFrame);
 
+    let web2Uri = '';
+    if (web2Sec != null) {
+      const web2Frame = path.join(tmpDir, 'web2.png');
+      extractFrame(webMp4, Math.min(wDur - 0.5, Math.max(0.5, web2Sec)), web2Frame);
+      web2Uri = fileToDataUri(web2Frame);
+    }
+
     let androidUri = '';
-    if (androidMp4 && fs.existsSync(androidMp4)) {
+    if (!web2Uri && androidMp4 && fs.existsSync(androidMp4)) {
       const andFrame = path.join(tmpDir, 'android.png');
       const aDur = probeDurationSec(androidMp4);
       extractFrame(androidMp4, androidSec ?? Math.min(aDur - 1.5, Math.max(1, aDur * 0.85)), andFrame);
@@ -181,6 +202,7 @@ export async function renderYouTubeThumbnail({
     const html = buildThumbnailHtml({
       iconUri: fileToDataUri(path.join(repoRoot, 'assets', 'icon.png')),
       webUri: fileToDataUri(webFrame),
+      web2Uri,
       androidUri,
       line1,
       line2,
