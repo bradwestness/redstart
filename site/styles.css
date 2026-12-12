@@ -1273,16 +1273,16 @@ code {
     display: none;
   }
 
-  .driving-phones {
+  .hands-free-phones {
     gap: 12px;
   }
 
-  .driving-phone-card .phone-frame {
+  .hands-free-phone-card .phone-frame {
     padding: 5px;
     border-radius: 18px;
   }
 
-  .driving-phone-card .phone-frame img {
+  .hands-free-phone-card .phone-frame img {
     max-height: 320px;
     border-radius: 13px;
   }

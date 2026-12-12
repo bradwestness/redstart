@@ -99,7 +99,7 @@
         <p class="subtitle">
           A Tailscale-native host server and installable Web PWA in <strong>Rust</strong> paired with a native <strong>Android</strong>
           Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Connect directly to any
-          <strong>Agent Client Protocol (ACP)</strong> coding agent across your tailnet fleet over private <code>wss://</code>.
+          <strong>Agent Client Protocol (ACP)</strong> coding agent across your tailnet hosts over private <code>wss://</code>.
         </p>
 
         <div class="install-card" role="region" aria-label="Quick install commands">
@@ -137,8 +137,8 @@
           <div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
-              Full feature parity between the Obsidian &amp; Alabaster Studio Web PWA and the native Android Jetpack Compose app—with
-              a flatter, borderless chat timeline, Live-first unified multi-host menu, cross-host remote agents, Mermaid diagrams, and multi-branch Git graphs.
+              Full feature parity between the built-in dark &amp; light Web PWA and the native Android Jetpack Compose app—with
+              a clean, borderless chat timeline, Live-first unified multi-host menu, cross-host remote agents, Mermaid diagrams, and multi-branch Git graphs.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
@@ -153,7 +153,7 @@
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Git Graph</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Light</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Driving</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Hands-Free</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Menu</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Git Graph</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Chat</button>
@@ -165,8 +165,8 @@
             <div id="carousel-track" class="coverflow-track">
               <article class="carousel-slide"
                        data-index="0"
-                       data-title="Web UI · 3-Pane Obsidian Studio Workspace"
-                       data-desc="Live-first unified multi-host sidebar, flatter borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix."
+                       data-title="Web UI · 3-Pane Workspace"
+                       data-desc="Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix."
                        aria-label="1 of 9: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
@@ -177,7 +177,7 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
-                       alt="Redstart Web UI showing the Obsidian Studio 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Teleport, and Matrix" />
+                       alt="Redstart Web UI showing the 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Teleport, and Matrix" />
                 </figure>
               </article>
 
@@ -245,20 +245,20 @@
 
               <article class="carousel-slide"
                        data-index="4"
-                       data-title="Android · Eyes-Free Driving Mode"
+                       data-title="Android · Hands-Free Mode"
                        data-desc="Minimalist, stillness-first hands-free voice cockpit with acoustic-echo-cancelled barge-in, subtle audio earcons, spoken permissions &amp; elicitations, and a calm OLED ribbon."
-                       aria-label="5 of 9: Android Eyes-Free Driving Mode">
+                       aria-label="5 of 9: Android Hands-Free Mode">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-driving.png"
-                         alt="Redstart Android Driving Mode showing a calm obsidian OLED screen, restrained flame-orange silk waveform while speaking, quiet inline Speaking label, and low-glare hands-free controls" />
+                         alt="Redstart Android Hands-Free Mode showing a calm obsidian OLED screen, restrained flame-orange silk waveform while speaking, quiet inline Speaking label, and low-glare voice controls" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">Android · Zero-Tap Voice</span>
-                    <h3>Eyes-Free Driving Mode</h3>
+                    <h3>Hands-Free Mode</h3>
                     <p>
-                      Swipe up from the mic button for a quiet, stillness-first hands-free cockpit—no chat transcripts, harsh glare, or restless motion to pull your eyes off the road.
+                      Swipe up from the mic button for a quiet, stillness-first voice cockpit—no chat transcripts, harsh glare, or restless motion.
                     </p>
                     <ul class="spotlight-list">
                       <li><strong>Acoustic-echo-cancelled barge-in</strong> lets you speak over replies to immediately pause TTS, cancel streaming turns, and steer mid-flight.</li>
@@ -372,8 +372,8 @@
 
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
-              <strong id="coverflow-title">Web UI · 3-Pane Obsidian Studio Workspace</strong>
-              <span id="coverflow-desc">Live-first unified multi-host sidebar, flatter borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix.</span>
+              <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
+              <span id="coverflow-desc">Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix.</span>
             </div>
             <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
@@ -384,8 +384,8 @@
     <section id="highlights" class="section">
       <div class="container">
         <div class="highlights-head">
-          <span class="spotlight-badge">New in v0.5 &middot; Tailnet Fleet &amp; Obsidian Studio</span>
-          <h2>Built for Multi-Host Fleets &amp; Homelabs</h2>
+          <span class="spotlight-badge">Multi-Host &middot; Tailscale Mesh</span>
+          <h2>Built for Multi-Host Setups &amp; Homelabs</h2>
           <p class="section-lead">
             Go beyond a single machine—run any sibling host&rsquo;s agents directly against local repos with mid-session handoff,
             teleport worktrees, verify builds across OSes, and share OAuth MCP servers automatically across your tailnet.
@@ -454,9 +454,9 @@
               </span>
               <span class="highlight-tag">Web PWA &amp; Android</span>
             </div>
-            <h3>Obsidian Studio UI &amp; Live-First Menu</h3>
+            <h3>Unified Dark &amp; Light UI &amp; Live-First Menu</h3>
             <p>
-              Flatter Obsidian &amp; Alabaster Studio surfaces with borderless chat rhythm, floating composer dock, consolidated
+              Clean dark and light surfaces with a borderless chat timeline, floating composer dock, consolidated
               Hosts control with post-update health polling, <code>Live / All / Pinned</code> filters, and quick Git actions.
             </p>
           </article>
@@ -478,38 +478,38 @@
       </div>
     </section>
 
-    <section id="driving-mode" class="section section-alt">
+    <section id="hands-free-mode" class="section section-alt">
       <div class="container">
-        <div class="driving-showcase">
-          <div class="driving-copy">
-            <span class="spotlight-badge">Android · Zero-Tap Hands-Free</span>
-            <h2>Eyes-Free Driving Mode</h2>
+        <div class="hands-free-showcase">
+          <div class="hands-free-copy">
+            <span class="spotlight-badge">Android · Zero-Tap Voice</span>
+            <h2>Hands-Free Mode</h2>
             <p class="section-lead">
-              Keep brainstorming, kicking off builds, or reviewing status updates on your commute without ever reading a
+              Keep brainstorming, kicking off builds, or reviewing status updates hands-free without reading a
               paragraph or tapping between turns. Swipe up from the mic button to enter a full-screen OLED voice cockpit
               tinted to your active agent&rsquo;s brand palette.
             </p>
             <ul class="spotlight-list">
               <li><strong>Acoustic-echo-cancelled voice barge-in:</strong> just start talking while the agent is speaking or streaming to immediately pause TTS, cancel the active turn, and capture your new prompt.</li>
-              <li><strong>Subtle synthesized audio earcons:</strong> click-free cues distinguish listening, sent, thinking, interrupted, needs-input, and confirmed states without startling car speakers.</li>
+              <li><strong>Subtle synthesized audio earcons:</strong> click-free cues distinguish listening, sent, thinking, interrupted, needs-input, and confirmed states without startling speakers or headphones.</li>
               <li><strong>Stillness-first OLED horizon &amp; calm ribbon:</strong> rests completely flat and motionless during quiet listening, ready, and paused states (0 fps idle), glides softly while <code>Thinking&hellip;</code>, and flows gently only while speaking or hearing your voice—with zero chat transcripts on screen.</li>
               <li><strong>Hands-free spoken permissions &amp; elicitations:</strong> reads approve/deny and single-choice prompts aloud to resolve by voice, while safely announcing and pausing for URL, multi-field, or sensitive credential forms.</li>
             </ul>
           </div>
-          <div class="driving-phones">
-            <figure class="driving-phone-card">
+          <div class="hands-free-phones">
+            <figure class="hands-free-phone-card">
               <div class="phone-frame">
                 <img class="zoomable"
                      src="assets/screenshots/android-driving.png"
-                     alt="Redstart Driving Mode in Speaking state with a calm flame-orange edge-faded ribbon on an obsidian OLED canvas" />
+                     alt="Redstart Hands-Free Mode in Speaking state with a calm flame-orange edge-faded ribbon on a dark OLED canvas" />
               </div>
               <figcaption>Speaking &middot; Calm flowing ribbon</figcaption>
             </figure>
-            <figure class="driving-phone-card">
+            <figure class="hands-free-phone-card">
               <div class="phone-frame">
                 <img class="zoomable"
                      src="assets/screenshots/android-driving-listening.png"
-                     alt="Redstart Driving Mode in quiet Listening state themed to Qwen Code violet with a motionless horizon line" />
+                     alt="Redstart Hands-Free Mode in quiet Listening state themed to Qwen Code violet with a motionless horizon line" />
               </div>
               <figcaption>Listening &middot; Still horizon (Qwen Code)</figcaption>
             </figure>
@@ -598,9 +598,9 @@
           </article>
 
           <article class="card">
-            <h3>Push-to-Talk, Spoken Replies &amp; Driving Mode</h3>
+            <h3>Push-to-Talk, Spoken Replies &amp; Hands-Free Mode</h3>
             <p>
-              Tap to latch dictation, hold to talk, or swipe up into zero-tap <strong>Eyes-Free Driving Mode</strong>
+              Tap to latch dictation, hold to talk, or swipe up into zero-tap <strong>Hands-Free Mode</strong>
               with acoustic-echo-cancelled voice barge-in, subtle earcons, streaming TTS, and spoken permission prompts.
             </p>
           </article>
@@ -987,7 +987,7 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode, omp, goose
         });
       });
 
-      document.querySelectorAll(".driving-showcase .zoomable").forEach(function (img) {
+      document.querySelectorAll(".hands-free-showcase .zoomable").forEach(function (img) {
         img.addEventListener("click", function () { openLightbox(img); });
       });
 
