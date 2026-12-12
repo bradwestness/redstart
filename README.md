@@ -25,13 +25,13 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 | :---: | :---: | :---: |
 | ![Android Chat](assets/screenshots/android-chat.png) | ![Android Drawer](assets/screenshots/android-drawer.png) | ![Android Git History](assets/screenshots/android-history.png) |
 
-### Eyes-Free Driving Mode (Android)
+### Hands-Free Mode (Android)
 
-Swipe up from the mic button for a zero-tap hands-free voice cockpit with acoustic-echo-cancelled voice barge-in, subtle audio earcons, glanceable 1–2 word state cues, spoken permissions & elicitations, and a 60fps phosphor oscilloscope tinted to your active agent's brand palette:
+Swipe up from the mic button for a zero-tap, full-screen OLED voice cockpit with acoustic-echo-cancelled voice barge-in, subtle audio earcons, glanceable 1–2 word state cues, spoken permissions & elicitations, and a 60fps phosphor oscilloscope tinted to your active agent's brand palette:
 
 | Speaking · Barge-In Armed (Antigravity) | Listening · Agent-Branded Cockpit (Qwen Code) |
 | :---: | :---: |
-| ![Android Driving Mode Speaking](assets/screenshots/android-driving.png) | ![Android Driving Mode Listening](assets/screenshots/android-driving-listening.png) |
+| ![Android Hands-Free Mode Speaking](assets/screenshots/android-driving.png) | ![Android Hands-Free Mode Listening](assets/screenshots/android-driving-listening.png) |
 
 > **Join the Android Closed Beta (Google Play):**
 > 1. Join the open tester group: **[redstart-testers@googlegroups.com](https://groups.google.com/g/redstart-testers)**
