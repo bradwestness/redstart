@@ -162,6 +162,7 @@ pub mod remote_tunnel_host_mcp;
 pub mod remote_tunnel_host_registry;
 pub mod remote_tunnel_proto;
 pub mod remote_ws_exec;
+pub mod remote_ws_permission;
 pub mod remote_ws_search;
 pub mod render_math_parse;
 pub mod render_math_svg;
