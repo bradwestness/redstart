@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-12
+
 ### Fixed
 - **Android Cold-Start `Connection Settings` Popup & Gesture-Bar Overlap (`android/`):** Prevented transient cold-start or saved-host reconnect failures from auto-opening the **Connection Settings** bottom sheet on top of a live session (splitting `openEditorOnFailure` and `quietFailure` on `HostConnectParams` so only explicit Settings / LAN-host submissions re-open the editor on error while startup failures silently schedule auto-reconnect), and added `navigationBarsPadding().imePadding()` to [SessionAndConnectionSheets.kt](android/app/src/main/java/cc/westness/redstart/SessionAndConnectionSheets.kt) so the Android navigation bar no longer overlaps the **Connect** button ([HostManagerCoordinator.kt](android/app/src/main/java/cc/westness/redstart/HostManagerCoordinator.kt), [HostTargetResolver.kt](android/app/src/main/java/cc/westness/redstart/HostTargetResolver.kt), [RedstartViewModel.kt](android/app/src/main/java/cc/westness/redstart/RedstartViewModel.kt), [ConnectionCoordinator.kt](android/app/src/main/java/cc/westness/redstart/ConnectionCoordinator.kt), [SessionLifecycleReducers.kt](android/app/src/main/java/cc/westness/redstart/SessionLifecycleReducers.kt)).
 - **Manual-Peer Remote Agents in `Switch agent` (`redstart-server`):** Added a `/api/host/manifest` probe fallback (`resolve_peer_launch_host`) in [fleet_launch.rs](crates/redstart-server/src/fleet_launch.rs) and [fleet_matrix.rs](crates/redstart-server/src/fleet_matrix.rs) so manually added peers (without Tailscale mesh discovery) expose their remote tunneled agents in `/api/fleet/launch-targets` and the **Switch agent** modal.
@@ -763,7 +765,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/bradwestness/redstart/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/bradwestness/redstart/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/bradwestness/redstart/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/bradwestness/redstart/compare/v0.6.2...v0.6.3
