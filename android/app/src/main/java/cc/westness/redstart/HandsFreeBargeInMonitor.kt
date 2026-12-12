@@ -93,7 +93,7 @@ internal class SpeechBandHighPassFilter(
  * Pure, deterministic voice-activity detector for acoustic-echo-cancelled barge-in.
  * Suppresses TTS onset transients and road/cabin noise while triggering reliably on sustained speech.
  */
-internal class DrivingBargeInDetector(
+internal class HandsFreeBargeInDetector(
     private val config: BargeInConfig = BargeInConfig.HARDWARE_AEC,
 ) {
     private var armedAtMs: Long = -1L
@@ -206,7 +206,7 @@ internal class DrivingBargeInDetector(
     }
 }
 
-internal interface DrivingBargeInController {
+internal interface HandsFreeBargeInController {
     val isMonitoring: Boolean
     fun start(onBargeInDetected: () -> Unit)
     fun startWithOnsetGrace(initialGraceMs: Long?, onBargeInDetected: () -> Unit) = start(onBargeInDetected)
@@ -222,9 +222,9 @@ internal interface DrivingBargeInController {
  * Strictly mutually exclusive with [android.speech.SpeechRecognizer]: [stop] synchronously closes
  * [AudioRecord] and releases audio effects before returning so mic handoff never contends.
  */
-internal class DrivingBargeInMonitor(
+internal class HandsFreeBargeInMonitor(
     private val context: Context,
-) : DrivingBargeInController {
+) : HandsFreeBargeInController {
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val active = AtomicBoolean(false)
@@ -257,7 +257,7 @@ internal class DrivingBargeInMonitor(
             val safeInitialGrace = initialGraceMs?.coerceAtLeast(1L)
             val thread = Thread(
                 { runCaptureLoop(gen, safeInitialGrace, onBargeInDetected) },
-                "redstart-driving-bargein-$gen",
+                "redstart-hands-free-bargein-$gen",
             ).apply {
                 isDaemon = true
             }
@@ -348,7 +348,7 @@ internal class DrivingBargeInMonitor(
 
     private fun streamFramesUntilBargeIn(
         record: AudioRecord,
-        detector: DrivingBargeInDetector,
+        detector: HandsFreeBargeInDetector,
         gen: Long,
         initialGraceMs: Long?,
     ): Boolean {
@@ -395,7 +395,7 @@ internal class DrivingBargeInMonitor(
                 aec = attachEchoCanceler(record.audioSessionId)
                 ns = attachNoiseSuppressor(record.audioSessionId)
                 if (installActiveRecord(record, gen)) {
-                    val detector = DrivingBargeInDetector(
+                    val detector = HandsFreeBargeInDetector(
                         if (aec != null) BargeInConfig.HARDWARE_AEC else BargeInConfig.SOFTWARE_FALLBACK,
                     )
                     triggered = streamFramesUntilBargeIn(record, detector, gen, initialGraceMs)

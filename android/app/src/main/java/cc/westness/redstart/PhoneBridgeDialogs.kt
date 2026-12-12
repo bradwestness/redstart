@@ -118,7 +118,7 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
     is PhoneBridgeEvent.OpenUrl -> current.copy(pendingPhoneUrl = ev.url, hapticEventSeq = current.hapticEventSeq + 1)
     is PhoneBridgeEvent.Speak -> current.withBanner(ev.text)
     is PhoneBridgeEvent.CopyClipboard -> current.copy(pendingPhoneClipboard = ev.clip, hapticEventSeq = current.hapticEventSeq + 1)
-    is PhoneBridgeEvent.ReceiveFile -> current.copy(pendingPhoneFile = ev.file, hapticEventSeq = current.hapticEventSeq + 1)
+    is PhoneBridgeEvent.ReceiveFile -> applyReceiveFilePhoneEvent(current, ev.file)
     is PhoneBridgeEvent.HumanOpRequested -> {
         if (ev.op.id in current.resolvedHumanOpIds || current.pendingHumanOps.any { it.id == ev.op.id }) {
             current
@@ -134,6 +134,46 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
         pendingMcpReconnect = ev.req,
         hapticEventSeq = current.hapticEventSeq + 1,
     )
+}
+
+internal fun resolveInlineSharedMediaForState(current: RedstartUiState, file: PendingPhoneFile): TimelineItem.SharedMedia? {
+    if (current.sessionId.isNullOrBlank()) return null
+    val mediaTarget = resolveWorkspaceMediaFile(file.path, file.cwd) ?: return null
+    val curCwd = normalizeMediaCwdKey(current.cwd)
+    if (curCwd.isNotEmpty() && normalizeMediaCwdKey(mediaTarget.fetchCwd) != curCwd) return null
+    return TimelineItem.SharedMedia(
+        id = "media:${mediaTarget.fetchCwd}:${mediaTarget.fetchPath}:${current.items.size}",
+        cwd = mediaTarget.fetchCwd,
+        path = mediaTarget.fetchPath,
+        filename = file.filename,
+        label = file.label,
+    )
+}
+
+private fun applyReceiveFilePhoneEvent(current: RedstartUiState, file: PendingPhoneFile): RedstartUiState {
+    val item = resolveInlineSharedMediaForState(current, file)
+        ?: return current.copy(pendingPhoneFile = file, hapticEventSeq = current.hapticEventSeq + 1)
+    if (hasSharedOrEmbeddedMedia(current.items, item.cwd, item.path, current.cwd)) return current
+    return current.copy(items = current.items + item, hapticEventSeq = current.hapticEventSeq + 1)
+}
+
+internal fun hasSharedOrEmbeddedMedia(
+    items: List<TimelineItem>,
+    cwd: String,
+    path: String,
+    sessionCwd: String = cwd,
+): Boolean {
+    val wantCwd = normalizeMediaCwdKey(cwd)
+    val normPath = normalizePosixPath(path).trimStart('/')
+    return items.any { item ->
+        when (item) {
+            is TimelineItem.SharedMedia ->
+                normalizeMediaCwdKey(item.cwd) == wantCwd && normalizePosixPath(item.path).trimStart('/') == normPath
+            is TimelineItem.Chat ->
+                item.sender == "Agent" && markdownBodyEmbedsWorkspaceMedia(item.body, cwd, normPath, sessionCwd)
+            else -> false
+        }
+    }
 }
 
 fun copySnippetToClipboard(context: Context, clip: PendingPhoneClipboard) {

@@ -34,7 +34,6 @@ export interface AgentDescriptor {
   remote_host_name?: string;
   remote_agent_id?: string;
 }
-
 export interface SessionRecord {
   sessionId: string;
   id?: string;
@@ -60,13 +59,11 @@ export interface ConfigOptionChoice {
   name: string;
   description?: string;
 }
-
 export interface ConfigOptionGroup {
   group: string;
   name?: string;
   options: ConfigOptionChoice[];
 }
-
 export interface ConfigOption {
   id: string;
   configId?: string;
@@ -110,26 +107,22 @@ export interface PermissionOption {
   name: string;
   kind?: string;
 }
-
 export interface AskQuestionOption {
   label: string;
   description?: string;
 }
-
 export interface AskQuestionItem {
   question: string;
   header?: string;
   multiSelect?: boolean;
   options: AskQuestionOption[];
 }
-
 export interface ElicitationOption {
   value: string;
   rawValue: unknown;
   label: string;
   description: string;
 }
-
 export interface ElicitationField {
   name: string;
   title: string;
@@ -231,11 +224,15 @@ export interface AuthRequiredTimelineItem {
   resolved?: string | null;
 }
 
-export interface DividerTimelineItem {
-  type: 'divider';
+export type DividerTimelineItem = { type: 'divider'; label: string };
+export type SharedMediaTimelineItem = {
+  type: 'shared_media';
+  id: string;
+  cwd: string;
+  path: string;
+  filename: string;
   label: string;
-}
-
+};
 export type TimelineItem =
   | UserTimelineItem
   | AgentTimelineItem
@@ -244,7 +241,8 @@ export type TimelineItem =
   | PermissionTimelineItem
   | ElicitationTimelineItem
   | AuthRequiredTimelineItem
-  | DividerTimelineItem;
+  | DividerTimelineItem
+  | SharedMediaTimelineItem;
 
 export interface PendingImage {
   name: string;

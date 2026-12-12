@@ -165,6 +165,7 @@ class VoiceController(
         }
 
         engine.language = Locale.getDefault()
+        engine.setAudioAttributes(buildAssistantSpeechAudioAttributes())
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 if (activeUtterances.contains(utteranceId)) {

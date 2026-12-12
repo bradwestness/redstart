@@ -45,7 +45,7 @@ pub fn extra_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_file_to_phone",
-            "description": "Pushes a workspace file (APK, screenshot, PDF, log bundle) to the user's connected Redstart phone/browser via an authenticated download prompt, or optionally directly via Taildrop (`tailscale file cp`).",
+            "description": "Shares a workspace file with the user's connected Redstart phone/browser: previewable images, SVGs, audio, and video render inline in chat history with tap-to-zoom and optional download; other files (APK, PDF, archives) show an authenticated download prompt, or optionally transfer directly via Taildrop (`tailscale file cp`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

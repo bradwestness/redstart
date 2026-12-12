@@ -124,7 +124,7 @@ class PushNotificationsRound3RegressionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val wsUrl = "ws://127.0.0.1:${server.port}/acp"
-            val baseState = RedstartUiState(activeHostId = hostId, isDrivingMode = false)
+            val baseState = RedstartUiState(activeHostId = hostId, isHandsFreeMode = false)
 
             // Host initially has an enabled ntfy/webhook push target.
             UnifiedPushManager.setHasEnabledPushForHost(app, hostId, true)

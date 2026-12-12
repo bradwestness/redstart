@@ -120,6 +120,8 @@ sealed interface TimelineItem {
         val summary: String? = null,
         val toolCount: Int = 0,
     ) : TimelineItem
+
+    data class SharedMedia(override val id: String, val cwd: String, val path: String, val filename: String, val label: String) : TimelineItem
 }
 
 data class ServerAgentInfo(
@@ -131,12 +133,7 @@ data class ServerAgentInfo(
     val remoteHostId: String? = null, val remoteHostName: String? = null, val remoteAgentId: String? = null,
 )
 
-enum class SessionFilter {
-    RECENT,
-    PINNED,
-    ARCHIVED,
-    ALL,
-}
+enum class SessionFilter { RECENT, PINNED, ARCHIVED, ALL }
 
 enum class BusySendMode(val wireValue: String, val label: String) {
     QUEUE("queue", "Queue"),

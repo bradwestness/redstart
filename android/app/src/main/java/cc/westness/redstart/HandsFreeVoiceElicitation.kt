@@ -38,21 +38,21 @@ internal data class SpokenChoiceOption(
     val value: String,
 )
 
-internal sealed interface DrivingChoiceTarget {
+internal sealed interface HandsFreeChoiceTarget {
     data class PermissionQuestion(
         val requestId: ULong,
         val approveOption: PermissionOption?,
         val denyOption: PermissionOption?,
-    ) : DrivingChoiceTarget
+    ) : HandsFreeChoiceTarget
 
     data class ElicitationField(
         val requestIdJson: String,
         val fieldName: String,
         val isBoolean: Boolean,
-    ) : DrivingChoiceTarget
+    ) : HandsFreeChoiceTarget
 }
 
-internal sealed interface DrivingInteractivePlan {
+internal sealed interface HandsFreeInteractivePlan {
     val itemKey: String
 
     data class PermissionApproval(
@@ -62,45 +62,45 @@ internal sealed interface DrivingInteractivePlan {
         val allowOnceOption: PermissionOption?,
         val allowAlwaysOption: PermissionOption?,
         val denyOption: PermissionOption?,
-    ) : DrivingInteractivePlan
+    ) : HandsFreeInteractivePlan
 
     data class SingleChoiceQuestion(
         override val itemKey: String,
-        val target: DrivingChoiceTarget,
+        val target: HandsFreeChoiceTarget,
         val promptText: String,
         val options: List<SpokenChoiceOption>,
-    ) : DrivingInteractivePlan
+    ) : HandsFreeInteractivePlan
 
     data class ScreenOnly(
         override val itemKey: String,
         val reason: String,
-    ) : DrivingInteractivePlan
+    ) : HandsFreeInteractivePlan
 }
 
-internal sealed interface DrivingVoiceAnswer {
+internal sealed interface HandsFreeVoiceAnswer {
     data class ResolvePermission(
         val requestId: ULong,
         val option: PermissionOption?,
         val answers: Map<String, String> = emptyMap(),
         val spokenConfirmation: String,
-    ) : DrivingVoiceAnswer
+    ) : HandsFreeVoiceAnswer
 
     data class ResolveElicitation(
         val requestIdJson: String,
         val action: String,
         val contentJson: String?,
         val spokenConfirmation: String,
-    ) : DrivingVoiceAnswer
+    ) : HandsFreeVoiceAnswer
 
-    data object RepeatPrompt : DrivingVoiceAnswer
-    data object Unrecognized : DrivingVoiceAnswer
+    data object RepeatPrompt : HandsFreeVoiceAnswer
+    data object Unrecognized : HandsFreeVoiceAnswer
 }
 
 /**
- * Pure hands-free classifier, prompt formatter, and voice-answer parser for Driving Mode
+ * Pure voice classifier, prompt formatter, and answer parser for Hands-Free Mode
  * permissions and elicitations. Keeps sensitive, URL, and multi-field inputs screen-only.
  */
-internal object DrivingVoiceElicitation {
+internal object HandsFreeVoiceElicitation {
     fun interactiveItemKey(item: TimelineItem): String? = when (item) {
         is TimelineItem.Permission -> "p:${item.rawRequestIdJson}"
         is TimelineItem.Elicitation -> "e:${item.requestIdJson}"
@@ -116,16 +116,16 @@ internal object DrivingVoiceElicitation {
             }
         }
 
-    fun classify(item: TimelineItem): DrivingInteractivePlan? = when (item) {
+    fun classify(item: TimelineItem): HandsFreeInteractivePlan? = when (item) {
         is TimelineItem.Permission -> if (item.resolvedLabel != null) null else classifyPermission(item)
         is TimelineItem.Elicitation -> if (item.resolvedLabel != null) null else classifyElicitation(item)
         else -> null
     }
 
-    fun formatSpokenPrompt(plan: DrivingInteractivePlan): String = when (plan) {
-        is DrivingInteractivePlan.ScreenOnly ->
+    fun formatSpokenPrompt(plan: HandsFreeInteractivePlan): String = when (plan) {
+        is HandsFreeInteractivePlan.ScreenOnly ->
             "This needs your screen when it's safe to pull over."
-        is DrivingInteractivePlan.PermissionApproval -> {
+        is HandsFreeInteractivePlan.PermissionApproval -> {
             val title = cleanSpokenSegment(plan.title, MAX_SPOKEN_PROMPT_CHARS).ifEmpty { "an action" }
             val choices = buildList {
                 if (plan.allowOnceOption != null) add("allow")
@@ -135,9 +135,9 @@ internal object DrivingVoiceElicitation {
             val cue = formatChoiceList(choices.ifEmpty { listOf("allow", "deny") })
             "Permission requested: $title. Say $cue."
         }
-        is DrivingInteractivePlan.SingleChoiceQuestion -> {
+        is HandsFreeInteractivePlan.SingleChoiceQuestion -> {
             val q = cleanSpokenSegment(plan.promptText, MAX_SPOKEN_PROMPT_CHARS).ifEmpty { "Choose an option" }
-            val isBool = plan.target is DrivingChoiceTarget.ElicitationField && plan.target.isBoolean
+            val isBool = plan.target is HandsFreeChoiceTarget.ElicitationField && plan.target.isBoolean
             if (isBool) {
                 "$q. Say yes, no, or cancel."
             } else {
@@ -149,53 +149,53 @@ internal object DrivingVoiceElicitation {
         }
     }
 
-    fun formatRetryHint(plan: DrivingInteractivePlan): String = when (plan) {
-        is DrivingInteractivePlan.PermissionApproval ->
+    fun formatRetryHint(plan: HandsFreeInteractivePlan): String = when (plan) {
+        is HandsFreeInteractivePlan.PermissionApproval ->
             if (plan.allowAlwaysOption != null) {
                 "Didn't catch that. Say allow, allow always, or deny."
             } else {
                 "Didn't catch that. Say allow or deny."
             }
-        is DrivingInteractivePlan.SingleChoiceQuestion -> {
-            val isBool = plan.target is DrivingChoiceTarget.ElicitationField && plan.target.isBoolean
+        is HandsFreeInteractivePlan.SingleChoiceQuestion -> {
+            val isBool = plan.target is HandsFreeChoiceTarget.ElicitationField && plan.target.isBoolean
             if (isBool) {
                 "Didn't catch that. Say yes, no, or cancel."
             } else {
                 "Didn't catch that. Say a number from 1 to ${plan.options.size}, or say cancel."
             }
         }
-        is DrivingInteractivePlan.ScreenOnly ->
+        is HandsFreeInteractivePlan.ScreenOnly ->
             "Handle this on screen when it's safe to pull over."
     }
 
-    fun parseVoiceAnswer(plan: DrivingInteractivePlan, rawTranscript: String): DrivingVoiceAnswer {
-        val norm = DrivingVoiceSafety.normalizeSpoken(rawTranscript)
-        if (norm.isEmpty()) return DrivingVoiceAnswer.Unrecognized
-        if (norm in REPEAT_PHRASES) return DrivingVoiceAnswer.RepeatPrompt
+    fun parseVoiceAnswer(plan: HandsFreeInteractivePlan, rawTranscript: String): HandsFreeVoiceAnswer {
+        val norm = HandsFreeVoiceSafety.normalizeSpoken(rawTranscript)
+        if (norm.isEmpty()) return HandsFreeVoiceAnswer.Unrecognized
+        if (norm in REPEAT_PHRASES) return HandsFreeVoiceAnswer.RepeatPrompt
         return when (plan) {
-            is DrivingInteractivePlan.ScreenOnly -> DrivingVoiceAnswer.Unrecognized
-            is DrivingInteractivePlan.PermissionApproval -> parsePermissionApproval(plan, norm)
-            is DrivingInteractivePlan.SingleChoiceQuestion -> parseSingleChoiceAnswer(plan, norm)
+            is HandsFreeInteractivePlan.ScreenOnly -> HandsFreeVoiceAnswer.Unrecognized
+            is HandsFreeInteractivePlan.PermissionApproval -> parsePermissionApproval(plan, norm)
+            is HandsFreeInteractivePlan.SingleChoiceQuestion -> parseSingleChoiceAnswer(plan, norm)
         }
     }
 
-    private fun classifyPermission(item: TimelineItem.Permission): DrivingInteractivePlan {
+    private fun classifyPermission(item: TimelineItem.Permission): HandsFreeInteractivePlan {
         val key = "p:${item.rawRequestIdJson}"
-        if (DrivingVoiceSafety.containsSensitiveText(item.title) ||
-            item.options.any { DrivingVoiceSafety.containsSensitiveText(it.name) }
+        if (HandsFreeVoiceSafety.containsSensitiveText(item.title) ||
+            item.options.any { HandsFreeVoiceSafety.containsSensitiveText(it.name) }
         ) {
-            return DrivingInteractivePlan.ScreenOnly(key, "sensitive permission")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "sensitive permission")
         }
         if (item.questions.isNotEmpty()) {
             return classifyPermissionQuestions(item, key)
         }
-        val allowOnce = DrivingVoiceSafety.findAllowOnceOption(item.options)
-        val allowAlways = DrivingVoiceSafety.findAllowAlwaysOption(item.options)
-        val deny = DrivingVoiceSafety.findDenyOption(item.options)
+        val allowOnce = HandsFreeVoiceSafety.findAllowOnceOption(item.options)
+        val allowAlways = HandsFreeVoiceSafety.findAllowAlwaysOption(item.options)
+        val deny = HandsFreeVoiceSafety.findDenyOption(item.options)
         if (allowOnce == null && allowAlways == null && deny == null) {
-            return DrivingInteractivePlan.ScreenOnly(key, "unrecognized permission options")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "unrecognized permission options")
         }
-        return DrivingInteractivePlan.PermissionApproval(
+        return HandsFreeInteractivePlan.PermissionApproval(
             itemKey = key,
             requestId = item.requestId,
             title = item.title,
@@ -208,32 +208,32 @@ internal object DrivingVoiceElicitation {
     private fun classifyPermissionQuestions(
         item: TimelineItem.Permission,
         key: String,
-    ): DrivingInteractivePlan {
+    ): HandsFreeInteractivePlan {
         if (item.questions.size != 1) {
-            return DrivingInteractivePlan.ScreenOnly(key, "multi-question prompt")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "multi-question prompt")
         }
         val q = item.questions[0]
         if (q.multiSelect || q.options.isEmpty() || q.options.size > MAX_VOICE_CHOICES) {
-            return DrivingInteractivePlan.ScreenOnly(key, "complex question")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "complex question")
         }
-        if (DrivingVoiceSafety.containsSensitiveText(q.question) ||
-            DrivingVoiceSafety.containsSensitiveText(q.header.orEmpty()) ||
+        if (HandsFreeVoiceSafety.containsSensitiveText(q.question) ||
+            HandsFreeVoiceSafety.containsSensitiveText(q.header.orEmpty()) ||
             q.options.any {
-                DrivingVoiceSafety.containsSensitiveText(it.label) ||
-                    DrivingVoiceSafety.containsSensitiveText(it.description.orEmpty())
+                HandsFreeVoiceSafety.containsSensitiveText(it.label) ||
+                    HandsFreeVoiceSafety.containsSensitiveText(it.description.orEmpty())
             }
         ) {
-            return DrivingInteractivePlan.ScreenOnly(key, "sensitive question")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "sensitive question")
         }
-        val approveOpt = DrivingVoiceSafety.findAllowOnceOption(item.options)
-            ?: return DrivingInteractivePlan.ScreenOnly(key, "no safe single-use approve option")
-        val denyOpt = DrivingVoiceSafety.findDenyOption(item.options)
+        val approveOpt = HandsFreeVoiceSafety.findAllowOnceOption(item.options)
+            ?: return HandsFreeInteractivePlan.ScreenOnly(key, "no safe single-use approve option")
+        val denyOpt = HandsFreeVoiceSafety.findDenyOption(item.options)
         val choices = q.options.mapIndexed { idx, opt ->
             SpokenChoiceOption(index = idx + 1, label = opt.label, value = opt.label)
         }
-        return DrivingInteractivePlan.SingleChoiceQuestion(
+        return HandsFreeInteractivePlan.SingleChoiceQuestion(
             itemKey = key,
-            target = DrivingChoiceTarget.PermissionQuestion(
+            target = HandsFreeChoiceTarget.PermissionQuestion(
                 requestId = item.requestId,
                 approveOption = approveOpt,
                 denyOption = denyOpt,
@@ -243,24 +243,24 @@ internal object DrivingVoiceElicitation {
         )
     }
 
-    private fun classifyElicitation(item: TimelineItem.Elicitation): DrivingInteractivePlan {
+    private fun classifyElicitation(item: TimelineItem.Elicitation): HandsFreeInteractivePlan {
         val key = "e:${item.requestIdJson}"
         if (!item.mode.equals("form", ignoreCase = true) || !item.url.isNullOrBlank()) {
-            return DrivingInteractivePlan.ScreenOnly(key, "non-form elicitation")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "non-form elicitation")
         }
-        if (DrivingVoiceSafety.containsSensitiveText(item.message) || item.fields.any(::isSensitiveField)) {
-            return DrivingInteractivePlan.ScreenOnly(key, "sensitive elicitation")
+        if (HandsFreeVoiceSafety.containsSensitiveText(item.message) || item.fields.any(::isSensitiveField)) {
+            return HandsFreeInteractivePlan.ScreenOnly(key, "sensitive elicitation")
         }
         val (primaryFields, companionFields) = partitionPrimaryFields(item.fields)
         if (primaryFields.size != 1 || companionFields.any { it.required }) {
-            return DrivingInteractivePlan.ScreenOnly(key, "multi-field form")
+            return HandsFreeInteractivePlan.ScreenOnly(key, "multi-field form")
         }
         val field = primaryFields[0]
         val prompt = item.message.ifBlank { field.title }
         return when (field.fieldType) {
-            "boolean" -> DrivingInteractivePlan.SingleChoiceQuestion(
+            "boolean" -> HandsFreeInteractivePlan.SingleChoiceQuestion(
                 itemKey = key,
-                target = DrivingChoiceTarget.ElicitationField(
+                target = HandsFreeChoiceTarget.ElicitationField(
                     requestIdJson = item.requestIdJson,
                     fieldName = field.name,
                     isBoolean = true,
@@ -273,11 +273,11 @@ internal object DrivingVoiceElicitation {
             )
             "enum" -> {
                 if (field.options.isEmpty() || field.options.size > MAX_VOICE_CHOICES) {
-                    return DrivingInteractivePlan.ScreenOnly(key, "too many options")
+                    return HandsFreeInteractivePlan.ScreenOnly(key, "too many options")
                 }
-                DrivingInteractivePlan.SingleChoiceQuestion(
+                HandsFreeInteractivePlan.SingleChoiceQuestion(
                     itemKey = key,
-                    target = DrivingChoiceTarget.ElicitationField(
+                    target = HandsFreeChoiceTarget.ElicitationField(
                         requestIdJson = item.requestIdJson,
                         fieldName = field.name,
                         isBoolean = false,
@@ -288,59 +288,59 @@ internal object DrivingVoiceElicitation {
                     },
                 )
             }
-            else -> DrivingInteractivePlan.ScreenOnly(key, "free-form input")
+            else -> HandsFreeInteractivePlan.ScreenOnly(key, "free-form input")
         }
     }
 
     private fun parsePermissionApproval(
-        plan: DrivingInteractivePlan.PermissionApproval,
+        plan: HandsFreeInteractivePlan.PermissionApproval,
         norm: String,
-    ): DrivingVoiceAnswer {
-        if (DrivingVoiceSafety.isDenyUtterance(norm)) {
-            return DrivingVoiceAnswer.ResolvePermission(
+    ): HandsFreeVoiceAnswer {
+        if (HandsFreeVoiceSafety.isDenyUtterance(norm)) {
+            return HandsFreeVoiceAnswer.ResolvePermission(
                 requestId = plan.requestId,
                 option = plan.denyOption,
                 spokenConfirmation = "Denied.",
             )
         }
-        if (DrivingVoiceSafety.isAllowAlwaysUtterance(norm)) {
+        if (HandsFreeVoiceSafety.isAllowAlwaysUtterance(norm)) {
             val opt = plan.allowAlwaysOption ?: plan.allowOnceOption
-                ?: return DrivingVoiceAnswer.Unrecognized
+                ?: return HandsFreeVoiceAnswer.Unrecognized
             val confirmation = if (opt == plan.allowAlwaysOption) "Allowed always." else "Allowed."
-            return DrivingVoiceAnswer.ResolvePermission(
+            return HandsFreeVoiceAnswer.ResolvePermission(
                 requestId = plan.requestId,
                 option = opt,
                 spokenConfirmation = confirmation,
             )
         }
-        if (DrivingVoiceSafety.isAllowOnceUtterance(norm)) {
+        if (HandsFreeVoiceSafety.isAllowOnceUtterance(norm)) {
             // Safety: ambiguous "yes" or "allow" never escalates to allow_always when allow_once exists.
-            val opt = plan.allowOnceOption ?: return DrivingVoiceAnswer.Unrecognized
-            return DrivingVoiceAnswer.ResolvePermission(
+            val opt = plan.allowOnceOption ?: return HandsFreeVoiceAnswer.Unrecognized
+            return HandsFreeVoiceAnswer.ResolvePermission(
                 requestId = plan.requestId,
                 option = opt,
                 spokenConfirmation = "Allowed.",
             )
         }
-        return DrivingVoiceAnswer.Unrecognized
+        return HandsFreeVoiceAnswer.Unrecognized
     }
 
     private fun parseSingleChoiceAnswer(
-        plan: DrivingInteractivePlan.SingleChoiceQuestion,
+        plan: HandsFreeInteractivePlan.SingleChoiceQuestion,
         norm: String,
-    ): DrivingVoiceAnswer {
+    ): HandsFreeVoiceAnswer {
         if (isCancelChoiceUtterance(norm)) {
             return buildCancelChoiceAnswer(plan.target)
         }
-        val matched = matchChoiceOption(plan, norm) ?: return DrivingVoiceAnswer.Unrecognized
+        val matched = matchChoiceOption(plan, norm) ?: return HandsFreeVoiceAnswer.Unrecognized
         return when (val target = plan.target) {
-            is DrivingChoiceTarget.PermissionQuestion -> DrivingVoiceAnswer.ResolvePermission(
+            is HandsFreeChoiceTarget.PermissionQuestion -> HandsFreeVoiceAnswer.ResolvePermission(
                 requestId = target.requestId,
                 option = target.approveOption,
                 answers = mapOf("0" to matched.value),
                 spokenConfirmation = "Selected ${cleanSpokenSegment(matched.label, MAX_SPOKEN_OPTION_CHARS)}.",
             )
-            is DrivingChoiceTarget.ElicitationField -> {
+            is HandsFreeChoiceTarget.ElicitationField -> {
                 val payload = JSONObject().apply {
                     if (target.isBoolean) {
                         put(target.fieldName, matched.value == "true")
@@ -348,7 +348,7 @@ internal object DrivingVoiceElicitation {
                         put(target.fieldName, matched.value)
                     }
                 }
-                DrivingVoiceAnswer.ResolveElicitation(
+                HandsFreeVoiceAnswer.ResolveElicitation(
                     requestIdJson = target.requestIdJson,
                     action = "accept",
                     contentJson = payload.toString(),
@@ -358,13 +358,13 @@ internal object DrivingVoiceElicitation {
         }
     }
 
-    private fun buildCancelChoiceAnswer(target: DrivingChoiceTarget): DrivingVoiceAnswer = when (target) {
-        is DrivingChoiceTarget.PermissionQuestion -> DrivingVoiceAnswer.ResolvePermission(
+    private fun buildCancelChoiceAnswer(target: HandsFreeChoiceTarget): HandsFreeVoiceAnswer = when (target) {
+        is HandsFreeChoiceTarget.PermissionQuestion -> HandsFreeVoiceAnswer.ResolvePermission(
             requestId = target.requestId,
             option = target.denyOption,
             spokenConfirmation = "Cancelled.",
         )
-        is DrivingChoiceTarget.ElicitationField -> DrivingVoiceAnswer.ResolveElicitation(
+        is HandsFreeChoiceTarget.ElicitationField -> HandsFreeVoiceAnswer.ResolveElicitation(
             requestIdJson = target.requestIdJson,
             action = "cancel",
             contentJson = null,
@@ -373,12 +373,12 @@ internal object DrivingVoiceElicitation {
     }
 
     private fun matchChoiceOption(
-        plan: DrivingInteractivePlan.SingleChoiceQuestion,
+        plan: HandsFreeInteractivePlan.SingleChoiceQuestion,
         norm: String,
     ): SpokenChoiceOption? {
-        if (plan.target is DrivingChoiceTarget.ElicitationField && plan.target.isBoolean) {
-            if (DrivingVoiceSafety.isBooleanFalseUtterance(norm)) return plan.options.firstOrNull { it.value == "false" }
-            if (DrivingVoiceSafety.isBooleanTrueUtterance(norm)) return plan.options.firstOrNull { it.value == "true" }
+        if (plan.target is HandsFreeChoiceTarget.ElicitationField && plan.target.isBoolean) {
+            if (HandsFreeVoiceSafety.isBooleanFalseUtterance(norm)) return plan.options.firstOrNull { it.value == "false" }
+            if (HandsFreeVoiceSafety.isBooleanTrueUtterance(norm)) return plan.options.firstOrNull { it.value == "true" }
         }
         ORDINAL_WORDS[norm]?.let { idx ->
             return plan.options.firstOrNull { it.index == idx }
@@ -393,11 +393,11 @@ internal object DrivingVoiceElicitation {
         if (norm == "recommended" || norm == "use recommended") {
             options.firstOrNull { it.label.contains("recommended", ignoreCase = true) }?.let { return it }
         }
-        options.firstOrNull { DrivingVoiceSafety.normalizeSpoken(it.label) == norm }?.let { return it }
+        options.firstOrNull { HandsFreeVoiceSafety.normalizeSpoken(it.label) == norm }?.let { return it }
         if (norm.length < 3) return null
-        return options.filter { DrivingVoiceSafety.normalizeSpoken(it.label).startsWith(norm) }.singleOrNull()
+        return options.filter { HandsFreeVoiceSafety.normalizeSpoken(it.label).startsWith(norm) }.singleOrNull()
             ?: options.filter { opt ->
-                DrivingVoiceSafety.normalizeSpoken(opt.label).split(' ').any { it == norm }
+                HandsFreeVoiceSafety.normalizeSpoken(opt.label).split(' ').any { it == norm }
             }.singleOrNull()
     }
 
@@ -420,13 +420,13 @@ internal object DrivingVoiceElicitation {
     }
 
     private fun isSensitiveField(field: ElicitationFieldInfo): Boolean =
-        DrivingVoiceSafety.containsSensitiveText(field.name) ||
-            DrivingVoiceSafety.containsSensitiveText(field.title) ||
-            DrivingVoiceSafety.containsSensitiveText(field.description.orEmpty()) ||
+        HandsFreeVoiceSafety.containsSensitiveText(field.name) ||
+            HandsFreeVoiceSafety.containsSensitiveText(field.title) ||
+            HandsFreeVoiceSafety.containsSensitiveText(field.description.orEmpty()) ||
             field.options.any {
-                DrivingVoiceSafety.containsSensitiveText(it.label) ||
-                    DrivingVoiceSafety.containsSensitiveText(it.value) ||
-                    DrivingVoiceSafety.containsSensitiveText(it.description.orEmpty())
+                HandsFreeVoiceSafety.containsSensitiveText(it.label) ||
+                    HandsFreeVoiceSafety.containsSensitiveText(it.value) ||
+                    HandsFreeVoiceSafety.containsSensitiveText(it.description.orEmpty())
             }
 
     private fun cleanSpokenSegment(raw: String, maxChars: Int): String =

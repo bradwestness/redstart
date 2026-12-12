@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Owns Android [SpeechRecognizer] capture, continuous PTT restarts, Driving Mode always-listening
+ * Owns Android [SpeechRecognizer] capture, continuous PTT restarts, Hands-Free Mode always-listening
  * backoff, and post-segment utterance pause-grace commit timing.
  */
 internal class SpeechInputController(
@@ -231,7 +231,7 @@ internal class SpeechInputController(
                 if (!isActiveRecognizer(recognizer)) return
                 if (utteranceCommitRunnable == null) return
                 val now = SystemClock.uptimeMillis()
-                val extendedDeadline = now + DRIVING_UTTERANCE_SPEECH_BEGIN_EXTEND_MS
+                val extendedDeadline = now + HANDS_FREE_UTTERANCE_SPEECH_BEGIN_EXTEND_MS
                 if (extendedDeadline > utteranceCommitDeadlineMs && speechAcc.shouldExtendCommitOnSpeechBegin()) {
                     scheduleUtteranceCommit(extendedDeadline - now)
                 }

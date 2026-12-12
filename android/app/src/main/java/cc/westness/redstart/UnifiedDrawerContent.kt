@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
@@ -48,7 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -59,73 +61,6 @@ import androidx.compose.ui.unit.dp
 import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
-internal fun UnifiedDrawerHeader(
-    onClose: () -> Unit,
-    onNewSession: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Close menu")
-        }
-        Text(
-            text = "Redstart",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
-        )
-        if (BuildConfig.DEBUG) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
-            ) {
-                Text(
-                    text = "DEV",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(onClick = onNewSession),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "New session",
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "New",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 internal fun UnifiedSearchAndFilterBar(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -134,17 +69,25 @@ internal fun UnifiedSearchAndFilterBar(
     hosts: List<FleetSessionHostUi>,
     agents: List<FleetSessionAgentUi>,
     drawerOpen: Boolean = true,
+    keyboardDismissState: ComposerKeyboardDismissState? = null,
 ) {
     var filterOpen by remember { mutableStateOf(false) }
-    var wasDrawerOpen by remember { mutableStateOf(drawerOpen) }
+    var searchArmed by remember { mutableStateOf(false) }
+    var wasSearchFocused by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(drawerOpen) {
-        if (wasDrawerOpen && !drawerOpen) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+        searchArmed = false
+        wasSearchFocused = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    LaunchedEffect(drawerOpen, searchArmed) {
+        if (drawerOpen && searchArmed) {
+            searchFocusRequester.requestFocus()
+            keyboardController?.show()
         }
-        wasDrawerOpen = drawerOpen
     }
 
     Column(
@@ -153,28 +96,41 @@ internal fun UnifiedSearchAndFilterBar(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth()) {
+        val searchBoxModifier = if (keyboardDismissState != null) {
+            Modifier.fillMaxWidth().trackComposerKeyboardBounds(keyboardDismissState)
+        } else {
+            Modifier.fillMaxWidth()
+        }
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = searchBoxModifier) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                TextField(
-                    value = searchQuery,
-                    onValueChange = { if (drawerOpen) onSearchChange(it) },
-                    enabled = drawerOpen,
-                    singleLine = true,
-                    placeholder = { Text("Search sessions, repos, hosts…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)) },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusProperties { canFocus = drawerOpen },
-                )
+                Box(modifier = Modifier.weight(1f).armFocusOnTap(enabled = drawerOpen, armed = searchArmed) { searchArmed = true }) {
+                    TextField(
+                        value = searchQuery,
+                        onValueChange = { if (drawerOpen) onSearchChange(it) },
+                        enabled = drawerOpen,
+                        singleLine = true,
+                        placeholder = { Text("Search sessions, repos, hosts…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .focusProperties { canFocus = drawerOpen && searchArmed }
+                            .onFocusChanged { focus ->
+                                keyboardDismissState?.isComposerFocused = focus.hasFocus
+                                if (wasSearchFocused && !focus.hasFocus) searchArmed = false
+                                wasSearchFocused = focus.hasFocus
+                            },
+                    )
+                }
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchChange("") }, enabled = drawerOpen, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))

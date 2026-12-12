@@ -33,7 +33,7 @@ internal class RedstartEventCoordinator(
         if (accepted) rt.hostManager.applyHandshakeIdentity(epoch, connHostId, handshake)
         if (hardIncompatible) {
             rt.reconnectCoordinator.cancel(resetAttempts = true)
-            rt.voiceCoordinator.exitDrivingMode()
+            rt.voiceCoordinator.exitHandsFreeMode()
             rt.voiceCoordinator.stopActiveVoice()
         }
     }

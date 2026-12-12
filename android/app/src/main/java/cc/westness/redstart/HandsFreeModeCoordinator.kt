@@ -33,7 +33,7 @@ internal fun parsePromptStopReason(rawJson: String): String? {
 internal fun isNonRelistenStopReason(stopReason: String?): Boolean =
     stopReason?.trim()?.lowercase() in setOf("cancelled", "canceled", "error")
 
-internal enum class DrivingPhase {
+internal enum class HandsFreePhase {
     DISCONNECTED,
     LISTENING,
     SPEAKING,
@@ -43,7 +43,7 @@ internal enum class DrivingPhase {
     READY,
 }
 
-internal enum class DrivingTapAction {
+internal enum class HandsFreeTapAction {
     NO_OP,
     START_LISTENING,
     STOP_AND_SEND_LISTENING,
@@ -51,7 +51,7 @@ internal enum class DrivingTapAction {
     CANCEL_TURN,
 }
 
-internal data class DrivingModePriorVoicePrefs(
+internal data class HandsFreeModePriorVoicePrefs(
     val voiceRepliesEnabled: Boolean,
     val handsFreeEnabled: Boolean,
     val pttAutoSendEnabled: Boolean,
@@ -66,7 +66,7 @@ internal fun hasUnresolvedInteractiveItem(items: List<TimelineItem>): Boolean =
         }
     }
 
-internal fun resolveDrivingPhase(
+internal fun resolveHandsFreePhase(
     isConnected: Boolean,
     hasSession: Boolean,
     isListening: Boolean,
@@ -74,46 +74,46 @@ internal fun resolveDrivingPhase(
     isGenerating: Boolean,
     hasPendingInput: Boolean,
     isPaused: Boolean,
-): DrivingPhase = when {
-    !isConnected || !hasSession -> DrivingPhase.DISCONNECTED
-    isListening -> DrivingPhase.LISTENING
-    isSpeaking -> DrivingPhase.SPEAKING
-    hasPendingInput -> DrivingPhase.NEEDS_INPUT
-    isGenerating -> DrivingPhase.THINKING
-    isPaused -> DrivingPhase.PAUSED
-    else -> DrivingPhase.READY
+): HandsFreePhase = when {
+    !isConnected || !hasSession -> HandsFreePhase.DISCONNECTED
+    isListening -> HandsFreePhase.LISTENING
+    isSpeaking -> HandsFreePhase.SPEAKING
+    hasPendingInput -> HandsFreePhase.NEEDS_INPUT
+    isGenerating -> HandsFreePhase.THINKING
+    isPaused -> HandsFreePhase.PAUSED
+    else -> HandsFreePhase.READY
 }
 
-internal fun resolveDrivingPhase(state: RedstartUiState): DrivingPhase = resolveDrivingPhase(
+internal fun resolveHandsFreePhase(state: RedstartUiState): HandsFreePhase = resolveHandsFreePhase(
     isConnected = state.isConnected,
     hasSession = state.sessionId != null,
     isListening = state.isListening || state.isRecordingAudioClip,
     isSpeaking = state.isSpeaking,
     isGenerating = state.isGenerating,
     hasPendingInput = hasUnresolvedInteractiveItem(state.items),
-    isPaused = state.drivingModePaused,
+    isPaused = state.handsFreeModePaused,
 )
 
-internal fun resolveDrivingTapAction(
-    phase: DrivingPhase,
+internal fun resolveHandsFreeTapAction(
+    phase: HandsFreePhase,
     allowCancelTurn: Boolean,
-): DrivingTapAction = when (phase) {
-    DrivingPhase.DISCONNECTED -> DrivingTapAction.NO_OP
-    DrivingPhase.LISTENING -> DrivingTapAction.STOP_AND_SEND_LISTENING
-    DrivingPhase.SPEAKING -> DrivingTapAction.INTERRUPT_SPEAKING_AND_LISTEN
-    DrivingPhase.THINKING -> if (allowCancelTurn) DrivingTapAction.CANCEL_TURN else DrivingTapAction.NO_OP
-    DrivingPhase.NEEDS_INPUT,
-    DrivingPhase.PAUSED,
-    DrivingPhase.READY,
-    -> DrivingTapAction.START_LISTENING
+): HandsFreeTapAction = when (phase) {
+    HandsFreePhase.DISCONNECTED -> HandsFreeTapAction.NO_OP
+    HandsFreePhase.LISTENING -> HandsFreeTapAction.STOP_AND_SEND_LISTENING
+    HandsFreePhase.SPEAKING -> HandsFreeTapAction.INTERRUPT_SPEAKING_AND_LISTEN
+    HandsFreePhase.THINKING -> if (allowCancelTurn) HandsFreeTapAction.CANCEL_TURN else HandsFreeTapAction.NO_OP
+    HandsFreePhase.NEEDS_INPUT,
+    HandsFreePhase.PAUSED,
+    HandsFreePhase.READY,
+    -> HandsFreeTapAction.START_LISTENING
 }
 
-internal fun drivingUtterancePauseGraceMs(state: RedstartUiState): Long =
-    if (state.isDrivingMode && !hasUnresolvedInteractiveItem(state.items)) DRIVING_UTTERANCE_PAUSE_GRACE_MS else 0L
+internal fun handsFreeUtterancePauseGraceMs(state: RedstartUiState): Long =
+    if (state.isHandsFreeMode && !hasUnresolvedInteractiveItem(state.items)) HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS else 0L
 
-internal fun isDrivingSessionReady(cur: RedstartUiState, isAppInForeground: Boolean): Boolean =
-    cur.isDrivingMode &&
-        !cur.drivingModePaused &&
+internal fun isHandsFreeSessionReady(cur: RedstartUiState, isAppInForeground: Boolean): Boolean =
+    cur.isHandsFreeMode &&
+        !cur.handsFreeModePaused &&
         isAppInForeground &&
         cur.isConnected &&
         cur.sessionId != null &&
@@ -137,9 +137,9 @@ internal fun canAutoRelistenAfterSpeech(
         !state.isRecordingAudioClip &&
         !state.isSpeaking &&
         (allowForVoiceElicitation || !hasUnresolvedInteractiveItem(state.items)) &&
-        !(state.isDrivingMode && state.drivingModePaused)
+        !(state.isHandsFreeMode && state.handsFreeModePaused)
 
-internal data class DrivingModeCallbacks(
+internal data class HandsFreeModeCallbacks(
     val onStartListening: () -> Unit,
     val onStopListening: () -> Unit,
     val onCancelListening: () -> Unit,
@@ -148,7 +148,7 @@ internal data class DrivingModeCallbacks(
     val onInterruptSpeakingAndListen: (() -> Unit)? = null,
 )
 
-internal data class DrivingModeV2Callbacks(
+internal data class HandsFreeModeV2Callbacks(
     val isAppInForeground: () -> Boolean,
     val hasRecordAudioPermission: () -> Boolean,
     val hasActiveSpeech: () -> Boolean,
@@ -164,17 +164,29 @@ internal data class DrivingModeV2Callbacks(
     val onScheduleRelistenForElicitation: () -> Unit,
 )
 
+internal data class VoiceSessionCallbacks(
+    val currentEpoch: () -> Long,
+    val currentSelectGen: () -> Long,
+    val currentTurnGen: () -> Long = { 0L },
+    val onSendPrompt: (String, RecordedAudioClip?) -> Unit,
+    val onUpdateDraft: (String) -> Unit,
+    val onCancelActiveTurn: () -> Unit,
+    val onResolvePermission: (ULong, PermissionOption?, Map<String, String>) -> Unit = { _, _, _ -> },
+    val onResolveElicitation: (String, String, String?) -> Unit = { _, _, _ -> },
+    val onHandsFreeModeExited: () -> Unit = {},
+)
+
 /**
- * Coordinates Android Eyes-Free Driving Mode lifecycle: snapshots and temporarily activates
+ * Coordinates Android Eyes-Free Hands-Free Mode lifecycle: snapshots and temporarily activates
  * hands-free spoken-reply mode on entry, restores the user's prior preferences on exit, and
  * maps eyes-free canvas/dock gestures to safe voice transitions.
  */
-internal class DrivingModeCoordinator(
+internal class HandsFreeModeCoordinator(
     private val state: MutableStateFlow<RedstartUiState>,
-    private val callbacks: DrivingModeCallbacks,
+    private val callbacks: HandsFreeModeCallbacks,
 ) {
     private val lock = Any()
-    private var priorVoicePrefs: DrivingModePriorVoicePrefs? = null
+    private var priorVoicePrefs: HandsFreeModePriorVoicePrefs? = null
 
     fun enter(): Boolean {
         var shouldCancelPriorCapture = false
@@ -185,13 +197,13 @@ internal class DrivingModeCoordinator(
                 return@synchronized false
             }
             if (!cur.isConnected || cur.sessionId == null) {
-                state.update { it.withBanner("Connect to a host first to enter Driving Mode.") }
+                state.update { it.withBanner("Connect to a host first to enter Hands-Free Mode.") }
                 return@synchronized false
             }
-            if (cur.isDrivingMode) {
+            if (cur.isHandsFreeMode) {
                 return@synchronized true
             }
-            priorVoicePrefs = DrivingModePriorVoicePrefs(
+            priorVoicePrefs = HandsFreeModePriorVoicePrefs(
                 voiceRepliesEnabled = cur.voiceRepliesEnabled,
                 handsFreeEnabled = cur.handsFreeEnabled,
                 pttAutoSendEnabled = cur.pttAutoSendEnabled,
@@ -200,8 +212,8 @@ internal class DrivingModeCoordinator(
             shouldStartListening = !cur.isGenerating && !cur.isSpeaking && !hasUnresolvedInteractiveItem(cur.items)
             state.update {
                 it.clearBanner().copy(
-                    isDrivingMode = true,
-                    drivingModePaused = false,
+                    isHandsFreeMode = true,
+                    handsFreeModePaused = false,
                     voiceRepliesEnabled = true,
                     handsFreeEnabled = true,
                     pttAutoSendEnabled = true,
@@ -225,22 +237,22 @@ internal class DrivingModeCoordinator(
             val cur = state.value
             val saved = priorVoicePrefs
             priorVoicePrefs = null
-            if (!cur.isDrivingMode && saved == null) {
+            if (!cur.isHandsFreeMode && saved == null) {
                 return@synchronized false
             }
             state.update { latest ->
                 if (saved != null) {
                     latest.copy(
-                        isDrivingMode = false,
-                        drivingModePaused = false,
+                        isHandsFreeMode = false,
+                        handsFreeModePaused = false,
                         voiceRepliesEnabled = saved.voiceRepliesEnabled,
                         handsFreeEnabled = saved.handsFreeEnabled,
                         pttAutoSendEnabled = saved.pttAutoSendEnabled,
                     )
                 } else {
                     latest.copy(
-                        isDrivingMode = false,
-                        drivingModePaused = false,
+                        isHandsFreeMode = false,
+                        handsFreeModePaused = false,
                     )
                 }
             }
@@ -256,8 +268,8 @@ internal class DrivingModeCoordinator(
         var shouldStartListening = false
         synchronized(lock) {
             val cur = state.value
-            if (!cur.isDrivingMode) return
-            val nextPaused = !cur.drivingModePaused
+            if (!cur.isHandsFreeMode) return
+            val nextPaused = !cur.handsFreeModePaused
             if (nextPaused) {
                 shouldCancelListening = cur.isListening || cur.isRecordingAudioClip
             } else {
@@ -270,7 +282,7 @@ internal class DrivingModeCoordinator(
                     !cur.isRecordingAudioClip &&
                     !hasUnresolvedInteractiveItem(cur.items)
             }
-            state.update { it.copy(drivingModePaused = nextPaused) }
+            state.update { it.copy(handsFreeModePaused = nextPaused) }
         }
         if (shouldCancelListening) {
             callbacks.onCancelListening()
@@ -281,28 +293,28 @@ internal class DrivingModeCoordinator(
 
     fun handleTap(allowCancelTurn: Boolean) {
         val cur = state.value
-        if (!cur.isDrivingMode || cur.serverHandshake?.isHardIncompatible() == true) return
-        val phase = resolveDrivingPhase(
+        if (!cur.isHandsFreeMode || cur.serverHandshake?.isHardIncompatible() == true) return
+        val phase = resolveHandsFreePhase(
             isConnected = cur.isConnected,
             hasSession = cur.sessionId != null,
             isListening = cur.isListening || cur.isRecordingAudioClip,
             isSpeaking = cur.isSpeaking,
             isGenerating = cur.isGenerating,
             hasPendingInput = hasUnresolvedInteractiveItem(cur.items),
-            isPaused = cur.drivingModePaused,
+            isPaused = cur.handsFreeModePaused,
         )
-        when (resolveDrivingTapAction(phase, allowCancelTurn)) {
-            DrivingTapAction.NO_OP -> Unit
-            DrivingTapAction.STOP_AND_SEND_LISTENING -> callbacks.onStopListening()
-            DrivingTapAction.INTERRUPT_SPEAKING_AND_LISTEN -> {
-                state.update { if (it.isDrivingMode && it.drivingModePaused) it.copy(drivingModePaused = false) else it }
+        when (resolveHandsFreeTapAction(phase, allowCancelTurn)) {
+            HandsFreeTapAction.NO_OP -> Unit
+            HandsFreeTapAction.STOP_AND_SEND_LISTENING -> callbacks.onStopListening()
+            HandsFreeTapAction.INTERRUPT_SPEAKING_AND_LISTEN -> {
+                state.update { if (it.isHandsFreeMode && it.handsFreeModePaused) it.copy(handsFreeModePaused = false) else it }
                 callbacks.onInterruptSpeakingAndListen?.invoke() ?: run {
                     callbacks.onStopSpeaking()
                     callbacks.onStartListening()
                 }
             }
-            DrivingTapAction.START_LISTENING -> unpauseAndListen()
-            DrivingTapAction.CANCEL_TURN -> callbacks.onCancelTurn()
+            HandsFreeTapAction.START_LISTENING -> unpauseAndListen()
+            HandsFreeTapAction.CANCEL_TURN -> callbacks.onCancelTurn()
         }
     }
 
@@ -313,7 +325,7 @@ internal class DrivingModeCoordinator(
     }
 
     private fun unpauseAndListen() {
-        state.update { if (it.isDrivingMode && it.drivingModePaused) it.copy(drivingModePaused = false) else it }
+        state.update { if (it.isHandsFreeMode && it.handsFreeModePaused) it.copy(handsFreeModePaused = false) else it }
         callbacks.onStartListening()
     }
 }

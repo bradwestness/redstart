@@ -267,7 +267,7 @@ class ServerCompatibilityTest {
     }
 
     @Test
-    fun drivingModeAndAutoRelistenBlockedWhenHardIncompatible() {
+    fun handsFreeModeAndAutoRelistenBlockedWhenHardIncompatible() {
         val hardHs = sampleHandshake(ServerCompatibilityKind.SERVER_TOO_OLD)
         val state = MutableStateFlow(
             RedstartUiState(
@@ -278,9 +278,9 @@ class ServerCompatibilityTest {
             ),
         )
         var started = 0
-        val coordinator = DrivingModeCoordinator(
+        val coordinator = HandsFreeModeCoordinator(
             state = state,
-            callbacks = DrivingModeCallbacks(
+            callbacks = HandsFreeModeCallbacks(
                 onStartListening = { started++ },
                 onStopListening = {},
                 onCancelListening = {},
@@ -289,13 +289,13 @@ class ServerCompatibilityTest {
             ),
         )
         assertFalse(coordinator.enter())
-        assertFalse(state.value.isDrivingMode)
+        assertFalse(state.value.isHandsFreeMode)
         assertEquals(0, started)
         assertFalse(canAutoRelistenAfterSpeech(state.value, isAppInForeground = true))
     }
 
     @Test
-    fun softBannerDetailsDialogIsSuppressedAndDismissedDuringDrivingMode() {
+    fun softBannerDetailsDialogIsSuppressedAndDismissedDuringHandsFreeMode() {
         val hs = sampleHandshake(
             compatibility = ServerCompatibilityKind.SERVER_UPDATE_RECOMMENDED,
             message = "Host server v0.1.0 is older than recommended.",
@@ -317,12 +317,12 @@ class ServerCompatibilityTest {
         composeRule.onNodeWithText("Details").performClick()
         composeRule.onNodeWithText("Host server update").assertIsDisplayed()
 
-        // Entering Driving Mode suppresses and resets the dialog.
+        // Entering Hands-Free Mode suppresses and resets the dialog.
         suppress.value = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Host server update").assertDoesNotExist()
 
-        // Exiting Driving Mode keeps it dismissed until tapped again.
+        // Exiting Hands-Free Mode keeps it dismissed until tapped again.
         suppress.value = false
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Host server update").assertDoesNotExist()

@@ -355,7 +355,7 @@ internal class SettingsAndTriggerCoordinator(
         RedstartNotifications.clearHostNotifications(rt.application, hostId)
         rt.cleanupTracker.launchDetached(detachedClient, null)
         if (!wasActive) return
-        rt.voiceCoordinator.exitDrivingMode()
+        rt.voiceCoordinator.exitHandsFreeMode()
         rt.voiceCoordinator.stopActiveVoice()
         val nextHost = fallback
         if (nextHost != null) {

@@ -200,6 +200,7 @@ private fun timelineItemTailSignature(last: TimelineItem?): Int = when (last) {
     is TimelineItem.Elicitation -> (last.resolvedLabel?.length ?: 0) + last.fields.size
     is TimelineItem.Permission -> last.resolvedLabel?.length ?: 0
     is TimelineItem.SystemDivider -> last.label.length
+    is TimelineItem.SharedMedia -> last.path.length + last.label.length
     null -> 0
 }
 
@@ -346,9 +347,21 @@ private fun TimelineEntryRow(
                 )
                 is TimelineItem.SystemDivider -> SystemDividerRow(label = item.label)
                 is TimelineItem.Subagent -> SubagentActivityCard(item = item)
+                is TimelineItem.SharedMedia -> SharedMediaTimelineCard(item = item)
             }
         }
     }
+}
+
+@Composable
+private fun SharedMediaTimelineCard(item: TimelineItem.SharedMedia) {
+    val target = remember(item.path, item.cwd) { resolveWorkspaceMediaFile(item.path, item.cwd) } ?: return
+    val mediaCtx = LocalWorkspaceMediaContext.current ?: return
+    MarkdownWorkspaceMediaCard(
+        alt = item.label,
+        target = target,
+        mediaCtx = mediaCtx.copy(cwd = item.cwd),
+    )
 }
 
 @Composable

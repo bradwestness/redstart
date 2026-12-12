@@ -236,7 +236,7 @@ internal fun HostAndFleetSheets(
     val context = LocalContext.current
     val reconnectScope = rememberCoroutineScope()
 
-    if (!state.isDrivingMode && state.showHostManager) {
+    if (!state.isHandsFreeMode && state.showHostManager) {
         UnifiedHostsBottomSheet(
             state = state,
             vm = vm,
@@ -244,7 +244,7 @@ internal fun HostAndFleetSheets(
         )
     }
 
-    if (!state.isDrivingMode && showMcpHub) {
+    if (!state.isHandsFreeMode && showMcpHub) {
         McpHubBottomSheet(
             wsUrl = state.url,
             token = state.token,

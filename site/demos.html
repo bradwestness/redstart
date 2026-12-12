@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Demos &amp; Feature Walkthroughs — Redstart</title>
+  <meta name="description" content="Watch live demos of Redstart: multi-host Web UI &amp; Android sync over Tailscale, voice-driven Hands-Free Mode, live Git diffs, and zero cloud relays." />
+  <meta name="author" content="Brad Westness" />
+  <link rel="canonical" href="https://redstart.westness.cc/demos.html" />
+  <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Redstart" />
+  <meta property="og:title" content="Demos &amp; Feature Walkthroughs — Redstart" />
+  <meta property="og:description" content="Short, live screen recordings of Redstart across desktop Web UI and Android over Tailscale." />
+  <meta property="og:url" content="https://redstart.westness.cc/demos.html" />
+  <meta property="og:image" content="https://redstart.westness.cc/og-image.png" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Demos &amp; Feature Walkthroughs — Redstart" />
+  <meta name="twitter:description" content="Short, live screen recordings of Redstart across desktop Web UI and Android over Tailscale." />
+  <meta name="twitter:image" content="https://redstart.westness.cc/og-image.png" />
+
+  <link rel="icon" href="assets/icon.png" type="image/png" />
+  <link rel="apple-touch-icon" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="./">
+        <img src="assets/icon.png" alt="Redstart" width="28" height="28" />
+        <span>Redstart</span>
+      </a>
+      <nav class="nav">
+        <a href="./#highlights">Features</a>
+        <a href="demos.html" class="nav-active" aria-current="page">Demos</a>
+        <a href="api/">Rust Docs</a>
+        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
+        <a href="./#android-beta">Android Beta</a>
+        <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a>
+        <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/bradwestness/redstart">GitHub</a>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="demos-hero">
+      <div class="container demos-hero-inner">
+        <a class="demos-back" href="./">
+          <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+          <span>Back to Redstart</span>
+        </a>
+        <h1>Demos &amp; Feature Walkthroughs</h1>
+        <p class="demos-lead">
+          Short, live screen recordings of Redstart running against local ACP coding agents across desktop Web UI and native Android over Tailscale—with zero cloud relays.
+        </p>
+
+        <div class="demos-player-shell">
+          <div class="demos-player-frame">
+            <iframe
+              src="https://www.youtube-nocookie.com/embed/videoseries?list=PLalnOgFd3P9A&amp;rel=0"
+              title="Redstart — Demos &amp; Feature Walkthroughs playlist"
+              loading="lazy"
+              referrerpolicy="strict-origin-when-cross-origin"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowfullscreen
+            ></iframe>
+          </div>
+          <div class="demos-player-bar">
+            <span class="demos-player-note">
+              <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/></svg>
+              Use the playlist menu in the top-right corner of the player to switch walkthroughs.
+            </span>
+            <a class="btn btn-secondary demos-yt-link" href="https://www.youtube.com/playlist?list=PLalnOgFd3P9A" target="_blank" rel="noopener noreferrer">
+              <span>Open Playlist on YouTube</span>
+              <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <h2>What&rsquo;s Covered in the Playlist</h2>
+        <div class="demos-grid">
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="10" x="2" y="3" rx="2"/><path d="M8 21h4"/><path d="M10 13v8"/><rect width="7" height="12" x="15" y="9" rx="1.5"/></svg>
+              </span>
+              <span class="highlight-tag">Web &harr; Android</span>
+            </div>
+            <h3>Cross-Device &amp; Multi-Host Continuity</h3>
+            <p>Kick off a turn on desktop, approve tool permissions from your phone, and jump between tailnet hosts from the unified session sidebar.</p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+              </span>
+              <span class="highlight-tag">Voice Loop</span>
+            </div>
+            <h3>Hands-Free OLED Voice Mode</h3>
+            <p>Swipe up on the mic for glanceable voice controls, spoken permission approvals, Bluetooth audio auto-pause, and live desktop sync.</p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+              </span>
+              <span class="highlight-tag">Git &amp; Workspace</span>
+            </div>
+            <h3>Live Diffs &amp; Multi-Branch Commit Graphs</h3>
+            <p>Review syntax-highlighted diffs, stage or discard hunks, and browse branch history across Dark and Light studio themes.</p>
+          </article>
+        </div>
+
+        <div class="cta-row demos-cta">
+          <a class="btn btn-primary" href="https://github.com/bradwestness/redstart/wiki/Getting-Started">
+            <span>Get Started</span>
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </a>
+          <a class="btn btn-secondary" href="./#android-beta">Join Android Beta</a>
+          <a class="btn btn-secondary" href="https://github.com/bradwestness/redstart">View on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>MIT Licensed &middot; Built with Rust, UniFFI &amp; Jetpack Compose &middot; by <a href="https://brad.westness.cc">Brad Westness</a></span>
+      <span>
+        <a href="demos.html">Demos</a> &middot;
+        <a href="api/">Rust Docs</a> &middot;
+        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a> &middot;
+        <a href="./#android-beta">Android Beta</a> &middot;
+        <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a> &middot;
+        <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a> &middot;
+        <a href="privacy.html">Privacy</a> &middot;
+        <a href="https://github.com/bradwestness/redstart">GitHub</a>
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById("theme-toggle");
+      var root = document.documentElement;
+      var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+      function getSystem() { return mq && mq.matches ? "light" : "dark"; }
+      function getCurrent() { return root.getAttribute("data-theme") || getSystem(); }
+      function save(val) {
+        try {
+          if (val) localStorage.setItem("theme", val);
+          else localStorage.removeItem("theme");
+        } catch (e) {}
+      }
+      if (btn) {
+        btn.addEventListener("click", function () {
+          var next = getCurrent() === "dark" ? "light" : "dark";
+          root.setAttribute("data-theme", next);
+          save(next);
+        });
+      }
+      if (mq && mq.addEventListener) {
+        mq.addEventListener("change", function () {
+          if (!root.getAttribute("data-theme")) return;
+          if (root.getAttribute("data-theme") === getSystem()) {
+            root.removeAttribute("data-theme");
+            save(null);
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

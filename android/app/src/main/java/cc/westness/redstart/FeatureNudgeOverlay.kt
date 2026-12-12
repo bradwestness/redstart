@@ -117,8 +117,8 @@ private fun TrackDiscoveredNudgeUsage(
     state: RedstartUiState,
     controller: FeatureNudgeController,
 ) {
-    LaunchedEffect(state.isDrivingMode) {
-        if (state.isDrivingMode) controller.markUsed(NudgeId.DRIVING_MODE)
+    LaunchedEffect(state.isHandsFreeMode) {
+        if (state.isHandsFreeMode) controller.markUsed(NudgeId.HANDS_FREE_MODE)
     }
     LaunchedEffect(state.queuedPrompts.isNotEmpty()) {
         if (state.queuedPrompts.isNotEmpty()) controller.markUsed(NudgeId.PROMPT_QUEUE)
@@ -163,7 +163,7 @@ internal fun RedstartNudgeOverlayHost(
     val evalCtx = NudgeEvaluationContext(
         isConnected = state.isConnected,
         isGenerating = state.isGenerating,
-        isDrivingMode = state.isDrivingMode,
+        isHandsFreeMode = state.isHandsFreeMode,
         isListening = state.isListening || state.isRecordingAudioClip,
         hasActiveOverlay = hasActiveOverlay ||
             hasBlockingUiStateOverlay(state) ||

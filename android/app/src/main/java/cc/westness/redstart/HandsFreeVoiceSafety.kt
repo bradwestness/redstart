@@ -92,10 +92,10 @@ private val BOOLEAN_FALSE_PHRASES = setOf(
 )
 
 /**
- * Pure security and intent-classification helpers for Driving Mode voice permissions/elicitations.
+ * Pure security and intent-classification helpers for Hands-Free Mode voice permissions/elicitations.
  * Prevents identifier-boundary regex bypasses, option kind inversions, and negated-phrase escalation.
  */
-internal object DrivingVoiceSafety {
+internal object HandsFreeVoiceSafety {
     fun normalizeSpoken(raw: String): String =
         raw.lowercase()
             .replace("'", "")

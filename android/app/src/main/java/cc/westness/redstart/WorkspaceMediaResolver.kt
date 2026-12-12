@@ -65,8 +65,8 @@ internal object WorkspaceMediaBitmapCache {
     }
 }
 
-internal fun workspaceMediaMimeFromPath(rawPath: String): String? {
-    val clean = rawPath.substringBefore('#').substringBefore('?').trim()
+internal fun workspaceMediaMimeFromPath(rawPath: String, stripQueryFragment: Boolean = true): String? {
+    val clean = if (stripQueryFragment) rawPath.substringBefore('#').substringBefore('?').trim() else rawPath.trim()
     val name = clean.substringAfterLast('/').substringAfterLast('\\')
     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
     return when (ext) {
@@ -127,16 +127,10 @@ private fun decodeWorkspaceMediaUrl(rawUrl: String): Pair<String, Boolean>? {
     return decoded to decoded.startsWith("/")
 }
 
-internal fun resolveMarkdownWorkspaceMedia(
-    rawUrl: String,
-    sessionCwd: String,
-): WorkspaceMediaTarget? {
-    val (decoded, isAbsolute) = decodeWorkspaceMediaUrl(rawUrl) ?: return null
-    val mimeType = workspaceMediaMimeFromPath(decoded) ?: return null
-    val baseCwd = sessionCwd.trim()
-    if (baseCwd.isEmpty()) return null
+internal fun normalizeMediaCwdKey(cwd: String): String =
+    normalizeHomeAliasForMedia(cwd.trim().replace('\\', '/'))
 
-    val fetchPath = resolveContainedMediaFetchPath(decoded, isAbsolute, baseCwd) ?: return null
+private fun buildWorkspaceMediaTarget(baseCwd: String, fetchPath: String, mimeType: String): WorkspaceMediaTarget {
     val fileName = fetchPath.substringAfterLast('/')
     val ext = fileName.substringAfterLast('.', "").uppercase(Locale.US)
     val badge = when {
@@ -150,14 +144,53 @@ internal fun resolveMarkdownWorkspaceMedia(
         mimeType.startsWith("video/") -> WorkspaceMediaKind.VIDEO
         else -> WorkspaceMediaKind.IMAGE
     }
-    return WorkspaceMediaTarget(
-        fetchCwd = baseCwd,
-        fetchPath = fetchPath,
-        fileName = fileName,
-        mimeType = mimeType,
-        kind = kind,
-        badgeLabel = badge,
-    )
+    return WorkspaceMediaTarget(baseCwd, fetchPath, fileName, mimeType, kind, badge)
+}
+
+internal fun resolveMarkdownWorkspaceMedia(rawUrl: String, sessionCwd: String): WorkspaceMediaTarget? {
+    val (decoded, isAbsolute) = decodeWorkspaceMediaUrl(rawUrl) ?: return null
+    val mimeType = workspaceMediaMimeFromPath(decoded, stripQueryFragment = false) ?: return null
+    val baseCwd = sessionCwd.trim()
+    if (baseCwd.isEmpty()) return null
+    val fetchPath = resolveContainedMediaFetchPath(decoded, isAbsolute, baseCwd) ?: return null
+    return buildWorkspaceMediaTarget(baseCwd, fetchPath, mimeType)
+}
+
+internal fun resolveWorkspaceMediaFile(rawPath: String, sessionCwd: String): WorkspaceMediaTarget? {
+    val trimmed = rawPath.trim()
+    val baseCwd = sessionCwd.trim()
+    if (trimmed.isEmpty() || baseCwd.isEmpty() || trimmed.any { it.code < 0x20 }) return null
+    val mimeType = workspaceMediaMimeFromPath(trimmed, stripQueryFragment = false) ?: return null
+    val slashPath = trimmed.replace('\\', '/')
+    val isWinAbs = slashPath.length >= 3 && slashPath[0].isLetter() && slashPath[1] == ':' && slashPath[2] == '/'
+    val isAbs = slashPath.startsWith("/") || isWinAbs
+    val fetchPath = if (isWinAbs) {
+        val normAbs = "${slashPath.substring(0, 2)}${normalizePosixPath(slashPath.substring(2))}"
+        if (normAbs.split('/').any { it == ".." }) return null
+        val normCwd = normalizeMediaCwdKey(baseCwd)
+        val normTarget = normalizeMediaCwdKey(normAbs)
+        if (normCwd.isNotEmpty() && normTarget.startsWith("$normCwd/")) normTarget.removePrefix("$normCwd/") else normAbs
+    } else {
+        resolveContainedMediaFetchPath(slashPath, isAbs, baseCwd) ?: return null
+    }
+    return buildWorkspaceMediaTarget(baseCwd, fetchPath, mimeType)
+}
+
+internal fun markdownBodyEmbedsWorkspaceMedia(
+    body: String,
+    targetCwd: String,
+    targetPath: String,
+    sessionCwd: String,
+): Boolean {
+    if (!body.contains("![")) return false
+    val wantCwd = normalizeMediaCwdKey(targetCwd)
+    val wantPath = normalizePosixPath(targetPath).trimStart('/')
+    return parseMarkdownBlocks(body).any { block ->
+        block is MdBlock.ImageBlock && resolveMarkdownWorkspaceMedia(block.url, sessionCwd)?.let { res ->
+            normalizeMediaCwdKey(res.fetchCwd) == wantCwd &&
+                normalizePosixPath(res.fetchPath).trimStart('/') == wantPath
+        } == true
+    }
 }
 
 private fun resolveContainedMediaFetchPath(

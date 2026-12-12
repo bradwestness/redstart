@@ -1,19 +1,38 @@
 package cc.westness.redstart
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -139,11 +159,17 @@ fun WorkspaceInspectorBottomSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    WorkspaceInspectorHeaderActions(cwd, onOpenTeleport, onOpenMatrix, onOpenHandoff) {
+                    WorkspaceInspectorRefreshButton {
                         hostRefreshTick += 1
                         onRefresh()
                     }
                 }
+                WorkspaceInspectorActionBar(
+                    cwd = cwd,
+                    onOpenHandoff = onOpenHandoff,
+                    onOpenTeleport = onOpenTeleport,
+                    onOpenMatrix = onOpenMatrix,
+                )
 
                 if (isLoading) {
                     LinearProgressIndicator(
@@ -219,6 +245,107 @@ fun WorkspaceInspectorBottomSheet(
                         onPollHostStats = onPollHostStats,
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceInspectorRefreshButton(onRefresh: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text("Refresh workspace") } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh workspace")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun WorkspaceInspectorActionBar(
+    cwd: String,
+    onOpenHandoff: (() -> Unit)?,
+    onOpenTeleport: (() -> Unit)?,
+    onOpenMatrix: (() -> Unit)?,
+) {
+    if (cwd.isBlank() || (onOpenHandoff == null && onOpenTeleport == null && onOpenMatrix == null)) {
+        return
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 12.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onOpenHandoff != null) {
+            WorkspaceActionChip(
+                icon = Icons.Default.SmartToy,
+                label = "Switch agent",
+                tooltip = "Continue this session with another agent in this workspace",
+                onClick = onOpenHandoff,
+            )
+        }
+        if (onOpenTeleport != null) {
+            WorkspaceActionChip(
+                icon = Icons.Default.Devices,
+                label = "Move to host",
+                tooltip = "Copy worktree and continue on another host",
+                onClick = onOpenTeleport,
+            )
+        }
+        if (onOpenMatrix != null) {
+            WorkspaceActionChip(
+                icon = Icons.Default.Layers,
+                label = "Cross-OS verify",
+                tooltip = "Run build and test checks across hosts",
+                onClick = onOpenMatrix,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceActionChip(
+    icon: ImageVector,
+    label: String,
+    tooltip: String,
+    onClick: () -> Unit,
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState(),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.clickable(onClick = onClick),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
             }
         }
     }

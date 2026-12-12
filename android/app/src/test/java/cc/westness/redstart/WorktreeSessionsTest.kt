@@ -359,7 +359,7 @@ class WorktreeSessionsTest {
         composeRule.onNodeWithText("Removing…").assertIsDisplayed().assertIsNotEnabled()
         assertEquals(listOf(wt1.path), calls)
 
-        // 2. Host switch / Driving Mode clears dialog, then user opens wt2 and starts its cleanup.
+        // 2. Host switch / Hands-Free Mode clears dialog, then user opens wt2 and starts its cleanup.
         composeRule.runOnUiThread { currentTarget = null }
         composeRule.waitForIdle()
         composeRule.runOnUiThread { currentTarget = target2 }

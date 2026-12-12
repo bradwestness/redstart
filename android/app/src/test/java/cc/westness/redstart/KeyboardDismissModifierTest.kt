@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.getValue
@@ -15,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -242,10 +244,50 @@ class KeyboardDismissModifierTest {
         )
         assertEquals(listOf("s-live"), matched.map { it.sessionId })
 
-        // Verify drawerOpen toggles cleanly without throwing.
+        // Opening the drawer must NOT auto-focus the search box or pop up the keyboard;
+        // an explicit tap inside the search box arms and focuses it on a single tap.
+        val searchPlaceholder = "Search sessions, repos, hosts…"
         composeRule.runOnIdle { drawerOpen = true }
         composeRule.waitForIdle()
+        composeRule.onNodeWithText(searchPlaceholder).assertIsNotFocused()
+        composeRule.onNodeWithText(searchPlaceholder).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(searchPlaceholder).assertIsFocused()
+
         composeRule.runOnIdle { drawerOpen = false }
         composeRule.waitForIdle()
+        composeRule.onNodeWithText(searchPlaceholder).assertIsNotEnabled()
+
+        // Re-opening the drawer after closing must remain unfocused until explicitly tapped again.
+        composeRule.runOnIdle { drawerOpen = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(searchPlaceholder).assertIsNotFocused()
+    }
+
+    @Test
+    fun workspaceInspectorActionBarShowsClearLabelsAndTriggersCallbacks() {
+        var handoffClicks = 0
+        var teleportClicks = 0
+        var matrixClicks = 0
+
+        composeRule.setContent {
+            MaterialTheme {
+                WorkspaceInspectorActionBar(
+                    cwd = "/Users/dev/redstart",
+                    onOpenHandoff = { handoffClicks += 1 },
+                    onOpenTeleport = { teleportClicks += 1 },
+                    onOpenMatrix = { matrixClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Switch agent").performClick()
+        composeRule.onNodeWithText("Move to host").performClick()
+        composeRule.onNodeWithText("Cross-OS verify").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, handoffClicks)
+        assertEquals(1, teleportClicks)
+        assertEquals(1, matrixClicks)
     }
 }

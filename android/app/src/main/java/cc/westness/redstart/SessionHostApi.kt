@@ -282,6 +282,7 @@ object SessionHostApi {
             is TimelineItem.Permission -> mergeLivePermission(out, d)
             is TimelineItem.Elicitation -> mergeLiveElicitation(out, d)
             is TimelineItem.SystemDivider -> out.add(d)
+            is TimelineItem.SharedMedia -> if (!hasSharedOrEmbeddedMedia(out, d.cwd, d.path)) out.add(d)
             is TimelineItem.Chat -> Unit
         }
     }

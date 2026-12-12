@@ -288,10 +288,10 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     const miniBtn = (act: string, title: string, icon: string, cls = ''): string =>
       `<button type="button" class="rs-mini-icon-btn${cls}" data-action="${act}" title="${title}" aria-label="${title}">${icon}</button>`;
     const handoffBtn = (showAgent || showHost)
-      ? miniBtn('handoff', 'Continue with another agent', lucideSvg('sparkles', 13))
+      ? miniBtn('handoff', 'Switch agent — continue in this workspace', lucideSvg('bot', 13))
       : '';
     const teleportBtn = showHost && item.cwd
-      ? miniBtn('teleport', 'Continue on another host', lucideSvg('send', 13))
+      ? miniBtn('teleport', 'Move to host — copy worktree', lucideSvg('monitorUp', 13))
       : '';
     const pinLabel = item.pinned ? 'Unpin session' : 'Pin session';
     const archLabel = item.archived ? 'Restore session' : 'Archive session';

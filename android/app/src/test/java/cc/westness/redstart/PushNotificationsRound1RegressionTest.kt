@@ -135,7 +135,7 @@ class PushNotificationsRound1RegressionTest {
             assertTrue(
                 UnifiedPushManager.shouldStartTurnService(
                     app,
-                    RedstartUiState(activeHostId = "local-h1", isDrivingMode = false),
+                    RedstartUiState(activeHostId = "local-h1", isHandsFreeMode = false),
                 ),
             )
 

@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeVoiceTuningTest {
+class HandsFreeModeVoiceTuningTest {
     private fun registerFakeRecognitionService(app: Application) {
         val component = ComponentName("com.example.speech", "com.example.speech.FakeRecognitionService")
         val pm = shadowOf(app.packageManager)
@@ -60,7 +60,7 @@ class DrivingModeVoiceTuningTest {
             val samples = sineWaveFrame(freqHz = 60.0, amplitude = 0.5, phaseOffset = frame * 320)
             rumbleRms = rumbleFilter.computeNormalizedRms(samples, samples.size)
         }
-        val rawRumbleRms = DrivingBargeInDetector.computeNormalizedRms(
+        val rawRumbleRms = HandsFreeBargeInDetector.computeNormalizedRms(
             sineWaveFrame(freqHz = 60.0, amplitude = 0.5),
             320,
         )
@@ -75,7 +75,7 @@ class DrivingModeVoiceTuningTest {
             val samples = sineWaveFrame(freqHz = 1_000.0, amplitude = 0.5, phaseOffset = frame * 320)
             voiceRms = voiceFilter.computeNormalizedRms(samples, samples.size)
         }
-        val rawVoiceRms = DrivingBargeInDetector.computeNormalizedRms(
+        val rawVoiceRms = HandsFreeBargeInDetector.computeNormalizedRms(
             sineWaveFrame(freqHz = 1_000.0, amplitude = 0.5),
             320,
         )
@@ -87,7 +87,7 @@ class DrivingModeVoiceTuningTest {
 
     @Test
     fun bargeInDetectorRejectsRhythmicClicksGcStallsAndInterSentenceFloorCollapse() {
-        val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
+        val detector = HandsFreeBargeInDetector(BargeInConfig.HARDWARE_AEC)
         detector.reset(nowMs = 0L)
         for (t in 0L..900L step 20L) {
             assertFalse(detector.onRmsFrame(0.05f, t))
@@ -121,7 +121,7 @@ class DrivingModeVoiceTuningTest {
     }
 
     @Test
-    fun drivingModeUtterancePauseGraceStitchesMidSentencePausesAndSupportsImmediateTapSend() {
+    fun handsFreeModeUtterancePauseGraceStitchesMidSentencePausesAndSupportsImmediateTapSend() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         registerFakeRecognitionService(app)
         val voice = VoiceController(app)
@@ -135,7 +135,7 @@ class DrivingModeVoiceTuningTest {
                 onError = { errors += it },
                 continuousUntilStopped = false,
                 keepListeningOnSilence = true,
-                utterancePauseGraceMs = DRIVING_UTTERANCE_PAUSE_GRACE_MS,
+                utterancePauseGraceMs = HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS,
             )
             ShadowLooper.idleMainLooper()
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
@@ -173,7 +173,7 @@ class DrivingModeVoiceTuningTest {
             assertTrue("Must wait out pause grace after Segment 2 as well", finals.isEmpty())
 
             // Wait for remaining pause grace -> commits the full stitched sentence once!
-            ShadowLooper.idleMainLooper(DRIVING_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
+            ShadowLooper.idleMainLooper(HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
             assertEquals(listOf("how can I learn oh my pi coming from Claude and Codex"), finals)
             assertFalse(voice.state.value.isListening)
             assertTrue(errors.isEmpty())
@@ -184,7 +184,7 @@ class DrivingModeVoiceTuningTest {
                 onError = { errors += it },
                 continuousUntilStopped = false,
                 keepListeningOnSilence = true,
-                utterancePauseGraceMs = DRIVING_UTTERANCE_PAUSE_GRACE_MS,
+                utterancePauseGraceMs = HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS,
             )
             ShadowLooper.idleMainLooper()
             val shadowRec2 = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
@@ -206,7 +206,7 @@ class DrivingModeVoiceTuningTest {
                 onError = { errors += it },
                 continuousUntilStopped = false,
                 keepListeningOnSilence = true,
-                utterancePauseGraceMs = DRIVING_UTTERANCE_PAUSE_GRACE_MS,
+                utterancePauseGraceMs = HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS,
             )
             ShadowLooper.idleMainLooper()
             val shadowRec3 = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
@@ -215,7 +215,7 @@ class DrivingModeVoiceTuningTest {
                 Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("never mind")) },
             )
             voice.cancelListening()
-            ShadowLooper.idleMainLooper(DRIVING_UTTERANCE_PAUSE_GRACE_MS + 500L, TimeUnit.MILLISECONDS)
+            ShadowLooper.idleMainLooper(HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS + 500L, TimeUnit.MILLISECONDS)
             assertEquals("Cancelled pause-grace utterance must never dispatch", 2, finals.size)
         } finally {
             voice.release()
@@ -225,7 +225,7 @@ class DrivingModeVoiceTuningTest {
     @Test
     fun speechBeginExtendsPauseGraceOnceAndAdaptiveDelayAvoidsDoubleWaiting() {
         val acc = ContinuousSpeechAccumulator()
-        acc.reset(continuous = false, keepListeningOnSilence = true, utterancePauseGraceMs = DRIVING_UTTERANCE_PAUSE_GRACE_MS)
+        acc.reset(continuous = false, keepListeningOnSilence = true, utterancePauseGraceMs = HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS)
 
         // When recognizer already waited 2.5s after last partial, remaining grace clamps to 800ms instead of 2.8s.
         acc.updatePartial("run cargo test", nowMs = 1_000L)
@@ -238,23 +238,23 @@ class DrivingModeVoiceTuningTest {
 
         // Mid-utterance restart uses fast 80ms delay (vs 350ms idle silence delay).
         assertEquals(null, acc.onSegmentResult("run cargo test"))
-        assertEquals(DRIVING_MID_UTTERANCE_RESTART_DELAY_MS, acc.silenceRestartDelayMs())
+        assertEquals(HANDS_FREE_MID_UTTERANCE_RESTART_DELAY_MS, acc.silenceRestartDelayMs())
         // onBeginningOfSpeech can defer commit at most once per silence window so road noise can't stall forever.
         assertTrue(acc.shouldExtendCommitOnSpeechBegin())
         assertFalse(acc.shouldExtendCommitOnSpeechBegin())
 
-        // Driving coordinator enables pause grace for normal chat dictation, disables it (0L) for short elicitation answers.
-        val normalDriving = RedstartUiState(isConnected = true, sessionId = "s1", isDrivingMode = true)
-        assertEquals(DRIVING_UTTERANCE_PAUSE_GRACE_MS, drivingUtterancePauseGraceMs(normalDriving))
-        val elicitationDriving = normalDriving.copy(
+        // HandsFree coordinator enables pause grace for normal chat dictation, disables it (0L) for short elicitation answers.
+        val normalHandsFree = RedstartUiState(isConnected = true, sessionId = "s1", isHandsFreeMode = true)
+        assertEquals(HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS, handsFreeUtterancePauseGraceMs(normalHandsFree))
+        val elicitationHandsFree = normalHandsFree.copy(
             items = listOf(TimelineItem.Permission("p1", 1uL, "Approve?", emptyList())),
         )
-        assertEquals(0L, drivingUtterancePauseGraceMs(elicitationDriving))
-        assertEquals(0L, drivingUtterancePauseGraceMs(normalDriving.copy(isDrivingMode = false)))
+        assertEquals(0L, handsFreeUtterancePauseGraceMs(elicitationHandsFree))
+        assertEquals(0L, handsFreeUtterancePauseGraceMs(normalHandsFree.copy(isHandsFreeMode = false)))
     }
 
     @Test
-    fun drivingModeCoordinatorStitchesTwoSegmentsEndToEndAndSendsOnce() {
+    fun handsFreeModeCoordinatorStitchesTwoSegmentsEndToEndAndSendsOnce() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         registerFakeRecognitionService(app)
@@ -267,7 +267,7 @@ class DrivingModeVoiceTuningTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = false,
+                isHandsFreeMode = false,
             ),
         )
         val voice = VoiceController(app)
@@ -288,14 +288,14 @@ class DrivingModeVoiceTuningTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            assertTrue(coordinator.enterDrivingMode())
+            assertTrue(coordinator.enterHandsFreeMode())
             ShadowLooper.idleMainLooper()
             assertTrue(state.value.isListening)
 
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             shadowRec.triggerOnReadyForSpeech(Bundle())
             shadowRec.triggerOnResults(
-                Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("tweak driving mode")) },
+                Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("tweak hands-free mode")) },
             )
             // Short pause, then user continues speaking.
             ShadowLooper.idleMainLooper(900, TimeUnit.MILLISECONDS)
@@ -305,9 +305,9 @@ class DrivingModeVoiceTuningTest {
             shadowRec.triggerOnResults(
                 Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("so it stops cutting me off")) },
             )
-            ShadowLooper.idleMainLooper(DRIVING_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
+            ShadowLooper.idleMainLooper(HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
 
-            assertEquals(listOf("tweak driving mode so it stops cutting me off"), sentPrompts)
+            assertEquals(listOf("tweak hands-free mode so it stops cutting me off"), sentPrompts)
             assertFalse(state.value.isListening)
         } finally {
             coordinator.release()
@@ -318,32 +318,32 @@ class DrivingModeVoiceTuningTest {
 
     @Test
     fun phaseEarconTrackerPlaysDistinctStatusCuesAndDebouncesOptimisticTurnStart() {
-        val tracker = DrivingPhaseEarconTracker()
-        val base = RedstartUiState(isConnected = true, sessionId = "s1", isDrivingMode = true)
+        val tracker = HandsFreePhaseEarconTracker()
+        val base = RedstartUiState(isConnected = true, sessionId = "s1", isHandsFreeMode = true)
 
         // Optimistic onTurnStarted plays THINKING once; immediate sync while isGenerating is still false does NOT reset/double-play.
-        assertEquals(DrivingEarcon.THINKING, tracker.onTurnStarted(nowMs = 1_000L))
-        assertEquals(DrivingPhase.THINKING to null, tracker.onStateSynced(base.copy(isGenerating = false), true, nowMs = 1_050L))
-        assertEquals(DrivingPhase.THINKING to null, tracker.onStateSynced(base.copy(isGenerating = true), true, nowMs = 1_080L))
+        assertEquals(HandsFreeEarcon.THINKING, tracker.onTurnStarted(nowMs = 1_000L))
+        assertEquals(HandsFreePhase.THINKING to null, tracker.onStateSynced(base.copy(isGenerating = false), true, nowMs = 1_050L))
+        assertEquals(HandsFreePhase.THINKING to null, tracker.onStateSynced(base.copy(isGenerating = true), true, nowMs = 1_080L))
 
         // Transitioning to PAUSED plays PAUSED; staying PAUSED does not repeat.
-        assertEquals(DrivingPhase.PAUSED to DrivingEarcon.PAUSED, tracker.onStateSynced(base.copy(drivingModePaused = true), true, nowMs = 2_000L))
-        assertEquals(DrivingPhase.PAUSED to null, tracker.onStateSynced(base.copy(drivingModePaused = true), true, nowMs = 2_200L))
+        assertEquals(HandsFreePhase.PAUSED to HandsFreeEarcon.PAUSED, tracker.onStateSynced(base.copy(handsFreeModePaused = true), true, nowMs = 2_000L))
+        assertEquals(HandsFreePhase.PAUSED to null, tracker.onStateSynced(base.copy(handsFreeModePaused = true), true, nowMs = 2_200L))
 
         // Dropping connection plays OFFLINE; backgrounding resets tracker cleanly.
-        assertEquals(DrivingPhase.DISCONNECTED to DrivingEarcon.OFFLINE, tracker.onStateSynced(base.copy(isConnected = false), true, nowMs = 3_000L))
+        assertEquals(HandsFreePhase.DISCONNECTED to HandsFreeEarcon.OFFLINE, tracker.onStateSynced(base.copy(isConnected = false), true, nowMs = 3_000L))
         assertEquals(null to null, tracker.onStateSynced(base.copy(isConnected = false), false, nowMs = 3_100L))
         // Entering while already disconnected does not spuriously play OFFLINE.
-        assertEquals(DrivingPhase.DISCONNECTED to null, tracker.onStateSynced(base.copy(isConnected = false), true, nowMs = 3_200L))
+        assertEquals(HandsFreePhase.DISCONNECTED to null, tracker.onStateSynced(base.copy(isConnected = false), true, nowMs = 3_200L))
     }
 
     @Test
     fun thinkingPulseArmsDuringActiveThinkingAndRearmsBargeInGraceBeforePlaying() {
-        val played = mutableListOf<DrivingEarcon>()
+        val played = mutableListOf<HandsFreeEarcon>()
         var pulseActive = false
         var pulseCallback: (() -> Unit)? = null
-        val earcons = object : DrivingEarconSink {
-            override fun play(earcon: DrivingEarcon) {
+        val earcons = object : HandsFreeEarconSink {
+            override fun play(earcon: HandsFreeEarcon) {
                 played += earcon
             }
             override fun setThinkingPulseActive(active: Boolean, onBeforePulse: (() -> Unit)?) {
@@ -353,7 +353,7 @@ class DrivingModeVoiceTuningTest {
             override fun release() = Unit
         }
         var rearmCalls = 0
-        val bargeIn = object : DrivingBargeInController {
+        val bargeIn = object : HandsFreeBargeInController {
             override var isMonitoring: Boolean = false
             override fun start(onBargeInDetected: () -> Unit) {
                 isMonitoring = true
@@ -370,15 +370,15 @@ class DrivingModeVoiceTuningTest {
             RedstartUiState(
                 isConnected = true,
                 sessionId = "sess-pulse",
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isGenerating = false,
             ),
         )
-        val engine = DrivingModeV2Engine(
+        val engine = HandsFreeModeV2Engine(
             state = state,
             earcons = earcons,
             bargeIn = bargeIn,
-            callbacks = DrivingModeV2Callbacks(
+            callbacks = HandsFreeModeV2Callbacks(
                 isAppInForeground = { true },
                 hasRecordAudioPermission = { true },
                 hasActiveSpeech = { false },
@@ -395,7 +395,7 @@ class DrivingModeVoiceTuningTest {
         engine.onTurnStarted()
         state.update { it.copy(isGenerating = true) }
         engine.syncBargeInState()
-        assertEquals(listOf(DrivingEarcon.THINKING), played)
+        assertEquals(listOf(HandsFreeEarcon.THINKING), played)
         assertTrue("Thinking pulse must be active while generating silently", pulseActive)
 
         // Periodic pulse callback must rearm barge-in onset grace so the chime never self-triggers barge-in.
@@ -408,9 +408,9 @@ class DrivingModeVoiceTuningTest {
         engine.syncBargeInState()
         assertFalse("Thinking pulse must stop once TTS starts speaking", pulseActive)
 
-        state.update { it.copy(isSpeaking = false, isGenerating = false, drivingModePaused = true) }
+        state.update { it.copy(isSpeaking = false, isGenerating = false, handsFreeModePaused = true) }
         engine.onPauseChanged(paused = true)
-        assertTrue("Pausing must emit PAUSED earcon", DrivingEarcon.PAUSED in played)
+        assertTrue("Pausing must emit PAUSED earcon", HandsFreeEarcon.PAUSED in played)
         assertFalse(pulseActive)
     }
 }

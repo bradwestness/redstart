@@ -547,10 +547,10 @@ class Phase5TurnAndSessionRegressionTest {
         assertEquals("Please continue fixing the failing parser test.", res.seedPrompt)
     }
 
-    // --- P5R2-2: DrivingVoiceElicitation.classifyPermission matches interactiveItemKey for non-u64 IDs ---
+    // --- P5R2-2: HandsFreeVoiceElicitation.classifyPermission matches interactiveItemKey for non-u64 IDs ---
 
     @Test
-    fun drivingVoiceClassifyPermissionUsesRawRequestIdJsonForStringNegativeAndLargeIds() {
+    fun handsFreeVoiceClassifyPermissionUsesRawRequestIdJsonForStringNegativeAndLargeIds() {
         val opts = listOf(
             PermissionOption("allow_once", "Allow once", "allow_once"),
             PermissionOption("reject_once", "Deny", "reject_once"),
@@ -579,8 +579,8 @@ class Phase5TurnAndSessionRegressionTest {
         val sensitiveStringPerm = stringPerm.copy(id = "p-secret", title = "Read API secret token")
 
         for (perm in listOf(stringPerm, negPerm, bigPerm, sensitiveStringPerm)) {
-            val expectedKey = DrivingVoiceElicitation.interactiveItemKey(perm)
-            val plan = DrivingVoiceElicitation.classify(perm)
+            val expectedKey = HandsFreeVoiceElicitation.interactiveItemKey(perm)
+            val plan = HandsFreeVoiceElicitation.classify(perm)
             assertNotNull(plan)
             assertEquals(expectedKey, plan!!.itemKey)
             assertEquals("p:${perm.rawRequestIdJson}", plan.itemKey)

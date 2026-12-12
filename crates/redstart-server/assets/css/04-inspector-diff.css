@@ -1,4 +1,21 @@
 /* Workspace inspector (Changes, Files, History, Host), Diff/File Viewer, inline review, and Git actions */
+.rs-inspector-actions {
+  display: flex; align-items: center; gap: 0.35rem; flex-wrap: nowrap;
+  overflow-x: auto; scrollbar-width: none;
+  padding: 0.45rem 0.9rem 0.2rem;
+}
+.rs-inspector-actions::-webkit-scrollbar { display: none; }
+.rs-inspector-action-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  margin: 0; width: auto; flex-shrink: 0; white-space: nowrap;
+  padding: 0.24rem 0.54rem; border-radius: 7px;
+  border: 1px solid var(--rs-border);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--rs-text); font-size: 0.74rem; font-weight: 500; line-height: 1.25;
+  cursor: pointer;
+  transition: background-color var(--rs-dur-fast) ease, border-color var(--rs-dur-fast) ease;
+}
+.rs-inspector-action-btn:hover { background: rgba(var(--rs-accent-rgb), 0.14); border-color: var(--rs-accent); color: var(--rs-text); }
 .rs-inspector-tabs {
   display: flex; align-items: center; gap: 1.05rem;
   padding: 0 0.9rem; border-bottom: 1px solid var(--rs-border);

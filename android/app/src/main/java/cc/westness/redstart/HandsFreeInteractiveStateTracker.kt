@@ -5,7 +5,7 @@ private const val MAX_VOICE_ELICITATION_RETRIES = 2
 internal sealed interface InteractiveChangeAction {
     data object NoOp : InteractiveChangeAction
     data class Cleared(val wasSpeakingPrompt: Boolean, val wasActiveElicitation: Boolean) : InteractiveChangeAction
-    data class Announce(val plan: DrivingInteractivePlan, val planGen: Long) : InteractiveChangeAction
+    data class Announce(val plan: HandsFreeInteractivePlan, val planGen: Long) : InteractiveChangeAction
 }
 
 internal data class UnrecognizedAnswerResult(
@@ -17,23 +17,23 @@ internal sealed interface SpokenAnswerLookup {
     data object NotApplicable : SpokenAnswerLookup
     data object UnannouncedPending : SpokenAnswerLookup
     data object DropStale : SpokenAnswerLookup
-    data class Ready(val plan: DrivingInteractivePlan, val planGen: Long) : SpokenAnswerLookup
+    data class Ready(val plan: HandsFreeInteractivePlan, val planGen: Long) : SpokenAnswerLookup
 }
 
 /**
- * Thread-safe state machine tracking Driving Mode v2 spoken permissions & elicitations across
+ * Thread-safe state machine tracking Hands-Free Mode v2 spoken permissions & elicitations across
  * session switches, silent snapshot refreshes, pauses, barge-in interruptions, and retries.
  *
  * Keyed strictly by canonical protocol identity (`p:<requestId>` / `e:<requestIdJson>`) and
  * bound to `trackedSessionId` and monotonic `activePlanGen` so stale transcripts or silent
  * snapshot ID churn can never misroute or auto-approve an unheard interactive request.
  */
-internal class DrivingInteractiveStateTracker {
+internal class HandsFreeInteractiveStateTracker {
     private val lock = Any()
     private var trackedSessionId: String? = null
     private var announcedItemKey: String? = null
     private var screenOnlyItemKey: String? = null
-    private var activePlan: DrivingInteractivePlan? = null
+    private var activePlan: HandsFreeInteractivePlan? = null
     private var activePlanGen: Long = 0L
     private var listeningForPlanGen: Long = 0L
     private var retryCount: Int = 0
@@ -87,8 +87,8 @@ internal class DrivingInteractiveStateTracker {
     }
 
     fun hasAnnouncedActivePlanForLatest(items: List<TimelineItem>, sessionId: String?): Boolean = synchronized(lock) {
-        val latest = DrivingVoiceElicitation.latestUnresolvedInteractiveItem(items) ?: return@synchronized false
-        val latestKey = DrivingVoiceElicitation.interactiveItemKey(latest) ?: return@synchronized false
+        val latest = HandsFreeVoiceElicitation.latestUnresolvedInteractiveItem(items) ?: return@synchronized false
+        val latestKey = HandsFreeVoiceElicitation.interactiveItemKey(latest) ?: return@synchronized false
         val plan = activePlan
         sessionId == trackedSessionId &&
             announcedItemKey == latestKey &&
@@ -112,7 +112,7 @@ internal class DrivingInteractiveStateTracker {
         val plan = activePlan
         listeningForPlanGen = if (
             isAppInForeground &&
-            cur.isDrivingMode &&
+            cur.isHandsFreeMode &&
             plan != null &&
             awaitingVoiceAnswer &&
             cur.sessionId == trackedSessionId &&
@@ -127,8 +127,8 @@ internal class DrivingInteractiveStateTracker {
     fun onSpeechDrained(cur: RedstartUiState): Boolean = synchronized(lock) {
         speakingElicitationPrompt = false
         val plan = activePlan
-        cur.isDrivingMode &&
-            !cur.drivingModePaused &&
+        cur.isHandsFreeMode &&
+            !cur.handsFreeModePaused &&
             cur.sessionId == trackedSessionId &&
             awaitingVoiceAnswer &&
             plan != null &&
@@ -137,8 +137,8 @@ internal class DrivingInteractiveStateTracker {
 
     fun shouldAutoRelisten(cur: RedstartUiState, items: List<TimelineItem>): Boolean = synchronized(lock) {
         val plan = activePlan
-        cur.isDrivingMode &&
-            !cur.drivingModePaused &&
+        cur.isHandsFreeMode &&
+            !cur.handsFreeModePaused &&
             cur.sessionId == trackedSessionId &&
             awaitingVoiceAnswer &&
             !speakingElicitationPrompt &&
@@ -162,8 +162,8 @@ internal class DrivingInteractiveStateTracker {
             blockedKey != null && sessionId == trackedSessionId && isItemUnresolved(items, blockedKey)
         }
         if (cachedBlocking) return true
-        val latest = DrivingVoiceElicitation.latestUnresolvedInteractiveItem(items) ?: return false
-        return DrivingVoiceElicitation.classify(latest) is DrivingInteractivePlan.ScreenOnly
+        val latest = HandsFreeVoiceElicitation.latestUnresolvedInteractiveItem(items) ?: return false
+        return HandsFreeVoiceElicitation.classify(latest) is HandsFreeInteractivePlan.ScreenOnly
     }
 
     fun computeInteractiveChange(
@@ -176,7 +176,7 @@ internal class DrivingInteractiveStateTracker {
             clearLocked()
             trackedSessionId = sessionId
         }
-        val latest = DrivingVoiceElicitation.latestUnresolvedInteractiveItem(items)
+        val latest = HandsFreeVoiceElicitation.latestUnresolvedInteractiveItem(items)
         if (latest == null) {
             val wasSpeakingPrompt = speakingElicitationPrompt
             val wasActive = activePlan != null || awaitingVoiceAnswer || speakingElicitationPrompt
@@ -187,12 +187,12 @@ internal class DrivingInteractiveStateTracker {
                 InteractiveChangeAction.NoOp
             }
         }
-        val latestKey = DrivingVoiceElicitation.interactiveItemKey(latest)
+        val latestKey = HandsFreeVoiceElicitation.interactiveItemKey(latest)
             ?: return@synchronized InteractiveChangeAction.NoOp
-        if (latestKey == announcedItemKey || cur.drivingModePaused || !isAppInForeground) {
+        if (latestKey == announcedItemKey || cur.handsFreeModePaused || !isAppInForeground) {
             return@synchronized InteractiveChangeAction.NoOp
         }
-        val plan = DrivingVoiceElicitation.classify(latest)
+        val plan = HandsFreeVoiceElicitation.classify(latest)
             ?: return@synchronized InteractiveChangeAction.NoOp
         val planGen = installPlanLocked(latestKey, plan)
         InteractiveChangeAction.Announce(plan, planGen)
@@ -294,7 +294,7 @@ internal class DrivingInteractiveStateTracker {
             !speakingElicitationPrompt ||
             cur.isSpeaking ||
             hasActiveSpeech ||
-            cur.drivingModePaused ||
+            cur.handsFreeModePaused ||
             cur.isListening ||
             handoffInProgress
         ) {
@@ -302,7 +302,7 @@ internal class DrivingInteractiveStateTracker {
         }
         speakingElicitationPrompt = false
         val plan = activePlan
-        cur.isDrivingMode &&
+        cur.isHandsFreeMode &&
             cur.sessionId == trackedSessionId &&
             awaitingVoiceAnswer &&
             plan != null &&
@@ -313,8 +313,8 @@ internal class DrivingInteractiveStateTracker {
         cur: RedstartUiState,
         expectedItemKey: String,
         expectedPlanGen: Long,
-    ): Boolean = cur.isDrivingMode &&
-        !cur.drivingModePaused &&
+    ): Boolean = cur.isHandsFreeMode &&
+        !cur.handsFreeModePaused &&
         cur.sessionId == trackedSessionId &&
         activePlan?.itemKey == expectedItemKey &&
         activePlanGen == expectedPlanGen &&
@@ -327,7 +327,7 @@ internal class DrivingInteractiveStateTracker {
         planGen: Long,
         isAppInForeground: Boolean,
     ): Boolean {
-        if (!cur.isDrivingMode || cur.drivingModePaused || !isAppInForeground) return false
+        if (!cur.isHandsFreeMode || cur.handsFreeModePaused || !isAppInForeground) return false
         if (cur.sessionId != trackedSessionId || planGen != activePlanGen) return false
         val plan = activePlan
         return if (plan != null) {
@@ -338,12 +338,12 @@ internal class DrivingInteractiveStateTracker {
         }
     }
 
-    private fun installPlanLocked(latestKey: String, plan: DrivingInteractivePlan): Long {
+    private fun installPlanLocked(latestKey: String, plan: HandsFreeInteractivePlan): Long {
         announcedItemKey = latestKey
         retryCount = 0
         listeningForPlanGen = 0L
         activePlanGen += 1L
-        if (plan is DrivingInteractivePlan.ScreenOnly) {
+        if (plan is HandsFreeInteractivePlan.ScreenOnly) {
             activePlan = null
             screenOnlyItemKey = latestKey
             awaitingVoiceAnswer = false
@@ -370,7 +370,7 @@ internal class DrivingInteractiveStateTracker {
 
     private fun isItemUnresolved(items: List<TimelineItem>, itemKey: String): Boolean =
         items.any { item ->
-            DrivingVoiceElicitation.interactiveItemKey(item) == itemKey &&
+            HandsFreeVoiceElicitation.interactiveItemKey(item) == itemKey &&
                 when (item) {
                     is TimelineItem.Permission -> item.resolvedLabel == null
                     is TimelineItem.Elicitation -> item.resolvedLabel == null

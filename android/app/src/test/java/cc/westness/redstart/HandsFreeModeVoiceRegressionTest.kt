@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.ComponentName
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Bundle
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
@@ -31,7 +32,7 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeVoiceRegressionTest {
+class HandsFreeModeVoiceRegressionTest {
 
     private fun registerFakeRecognitionService(app: Application) {
         val component = ComponentName("com.example.speech", "com.example.speech.FakeRecognitionService")
@@ -49,7 +50,7 @@ class DrivingModeVoiceRegressionTest {
             val finals = mutableListOf<String>()
             val errors = mutableListOf<String>()
 
-            // Driving Mode / Hands-Free single-utterance listening (`continuousUntilStopped = false`)
+            // Hands-Free Mode single-utterance listening (`continuousUntilStopped = false`)
             voice.startListening(
                 onFinalResult = { finals += it },
                 onError = { errors += it },
@@ -62,7 +63,7 @@ class DrivingModeVoiceRegressionTest {
             val shadowRec = shadowOf(recognizer)
             assertTrue(voice.state.value.isListening)
 
-            // First ERROR_RECOGNIZER_BUSY (e.g. right after hold-to-talk cancel + Driving Mode start)
+            // First ERROR_RECOGNIZER_BUSY (e.g. right after hold-to-talk cancel + Hands-Free Mode start)
             // must NOT drop to READY; it must schedule a 250ms retry.
             shadowRec.triggerOnError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
             assertTrue("First BUSY error must stay listening while retry is scheduled", voice.state.value.isListening)
@@ -148,7 +149,7 @@ class DrivingModeVoiceRegressionTest {
     }
 
     @Test
-    fun speechSuppressionClearsOnDrivingModeEntryToggleSpeakAndRemoteTurnAfterFinalization() {
+    fun speechSuppressionClearsOnHandsFreeModeEntryToggleSpeakAndRemoteTurnAfterFinalization() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         val dispatcher = StandardTestDispatcher()
@@ -186,14 +187,14 @@ class DrivingModeVoiceRegressionTest {
             state.value.isListening || state.value.bannerMessage?.contains("speech recognition", ignoreCase = true) == true
 
         try {
-            // 1. Mid-turn stopSpeaking suppresses Turn 1, but entering Driving Mode clears suppression.
+            // 1. Mid-turn stopSpeaking suppresses Turn 1, but entering Hands-Free Mode clears suppression.
             coordinator.stopSpeaking()
-            coordinator.appendResponseChunk("Muted before driving mode. ")
+            coordinator.appendResponseChunk("Muted before hands-free mode. ")
             assertFalse("Turn 1 must be muted after stopSpeaking", voice.hasActiveSpeech())
 
-            assertTrue(coordinator.enterDrivingMode())
-            coordinator.appendResponseChunk("Resumed after entering driving mode. ")
-            assertTrue("Entering Driving Mode must clear turn speech suppression", voice.hasActiveSpeech())
+            assertTrue(coordinator.enterHandsFreeMode())
+            coordinator.appendResponseChunk("Resumed after entering hands-free mode. ")
+            assertTrue("Entering Hands-Free Mode must clear turn speech suppression", voice.hasActiveSpeech())
 
             // 2. Suppressed turn stays suppressed across late chunks AND duplicate TurnFinished/finalizePromptTurn,
             // then a subsequent remote/scheduled turn on the same turnGen clears suppression and auto-relistens.
@@ -375,7 +376,7 @@ class DrivingModeVoiceRegressionTest {
                 sessionId = "sess-1",
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isListening = true,
                 partialTranscript = "",
             ),
@@ -400,7 +401,7 @@ class DrivingModeVoiceRegressionTest {
         try {
             // 1. Incoming remote turn while passively listening cancels mic so TTS speaks.
             coordinator.onIncomingTurnActivity(wasGenerating = false)
-            assertFalse("Passive Driving Mode mic must yield to incoming turn", state.value.isListening)
+            assertFalse("Passive Hands-Free Mode mic must yield to incoming turn", state.value.isListening)
             state.update { it.copy(isGenerating = true) }
             coordinator.appendResponseChunk("Remote turn response. ")
             assertTrue("Incoming turn must speak after passive mic yields", voice.hasActiveSpeech())
@@ -425,7 +426,7 @@ class DrivingModeVoiceRegressionTest {
             scope.advanceTimeBy(400L)
             scope.runCurrent()
             ShadowLooper.idleMainLooper()
-            assertTrue("Synced turn completion must resume Driving Mode listening", state.value.isListening)
+            assertTrue("Synced turn completion must resume Hands-Free Mode listening", state.value.isListening)
         } finally {
             coordinator.release()
             voice.release()
@@ -434,7 +435,7 @@ class DrivingModeVoiceRegressionTest {
     }
 
     @Test
-    fun voiceCoordinatorExitsDrivingModeOnRevokedPermissionAndStopsMicOnPauseOrBackground() {
+    fun voiceCoordinatorExitsHandsFreeModeOnRevokedPermissionAndStopsMicOnPauseOrBackground() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         registerFakeRecognitionService(app)
         val dispatcher = StandardTestDispatcher()
@@ -445,7 +446,7 @@ class DrivingModeVoiceRegressionTest {
                 sessionId = "sess-1",
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -466,39 +467,39 @@ class DrivingModeVoiceRegressionTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            // 1. Without RECORD_AUDIO permission, resuming Driving Mode exits cleanly and shows visible banner.
-            coordinator.resumeDrivingModeListeningIfEligible()
-            assertFalse("Missing RECORD_AUDIO must exit Driving Mode", state.value.isDrivingMode)
+            // 1. Without RECORD_AUDIO permission, resuming Hands-Free Mode exits cleanly and shows visible banner.
+            coordinator.resumeHandsFreeModeListeningIfEligible()
+            assertFalse("Missing RECORD_AUDIO must exit Hands-Free Mode", state.value.isHandsFreeMode)
             assertFalse(state.value.isListening)
             assertEquals("Microphone permission required", state.value.bannerMessage)
 
-            // 2. Grant permission, re-enter Driving Mode, then pause (split-screen/call): mic must stop and stay off.
+            // 2. Grant permission, re-enter Hands-Free Mode, then pause (split-screen/call): mic must stop and stay off.
             shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
             state.update { it.copy(bannerMessage = null) }
-            assertTrue(coordinator.enterDrivingMode())
+            assertTrue(coordinator.enterHandsFreeMode())
             ShadowLooper.idleMainLooper()
             assertTrue(state.value.isListening)
 
             coordinator.onAppLifecycleChanged(paused = true, backgrounded = false)
-            assertFalse("onPause must cancel Driving Mode mic immediately", state.value.isListening)
-            coordinator.resumeDrivingModeListeningIfEligible()
+            assertFalse("onPause must cancel Hands-Free Mode mic immediately", state.value.isListening)
+            coordinator.resumeHandsFreeModeListeningIfEligible()
             scope.advanceTimeBy(400L)
             scope.runCurrent()
             assertFalse("Paused app must not auto-relisten", state.value.isListening)
 
-            // 3. Resuming clears paused state so Driving Mode listening resumes cleanly.
+            // 3. Resuming clears paused state so Hands-Free Mode listening resumes cleanly.
             coordinator.onAppLifecycleChanged(paused = false)
-            coordinator.resumeDrivingModeListeningIfEligible()
+            coordinator.resumeHandsFreeModeListeningIfEligible()
             scope.advanceTimeBy(400L)
             scope.runCurrent()
             ShadowLooper.idleMainLooper()
-            assertTrue("Resumed Driving Mode must restart listening", state.value.isListening)
+            assertTrue("Resumed Hands-Free Mode must restart listening", state.value.isListening)
 
-            // 4. Non-driving hands-free listening must also be cancelled on backgrounding.
-            coordinator.exitDrivingMode()
-            state.update { it.copy(isDrivingMode = false, handsFreeEnabled = true, isListening = true, isPttLatched = false) }
+            // 4. Regular hands-free loop listening must also be cancelled on backgrounding.
+            coordinator.exitHandsFreeMode()
+            state.update { it.copy(isHandsFreeMode = false, handsFreeEnabled = true, isListening = true, isPttLatched = false) }
             coordinator.onAppLifecycleChanged(paused = true, backgrounded = true)
-            assertFalse("Backgrounding must cancel non-driving hands-free mic", state.value.isListening)
+            assertFalse("Backgrounding must cancel regular hands-free loop mic", state.value.isListening)
         } finally {
             coordinator.release()
             voice.release()
@@ -562,7 +563,7 @@ class DrivingModeVoiceRegressionTest {
     }
 
     @Test
-    fun phoneSpeakCancelsPassiveDrivingModeMicAndResumesAfterDrain() {
+    fun phoneSpeakCancelsPassiveHandsFreeModeMicAndResumesAfterDrain() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         registerFakeRecognitionService(app)
@@ -574,7 +575,7 @@ class DrivingModeVoiceRegressionTest {
                 sessionId = "sess-1",
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 isListening = true,
                 partialTranscript = "",
             ),
@@ -597,9 +598,9 @@ class DrivingModeVoiceRegressionTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            // 1. Passive Driving Mode mic must yield before phone announcement speaks, then resume after drain.
+            // 1. Passive Hands-Free Mode mic must yield before phone announcement speaks, then resume after drain.
             coordinator.speakPhoneAnnouncement("Build finished cleanly.")
-            assertFalse("Passive Driving Mode mic must be cancelled before TTS speaks", state.value.isListening)
+            assertFalse("Passive Hands-Free Mode mic must be cancelled before TTS speaks", state.value.isListening)
             assertTrue("Phone announcement must enqueue TTS", voice.hasActiveSpeech())
 
             voice.stopSpeaking()
@@ -607,9 +608,9 @@ class DrivingModeVoiceRegressionTest {
             scope.advanceTimeBy(400L)
             scope.runCurrent()
             ShadowLooper.idleMainLooper()
-            assertTrue("Driving Mode must resume listening after announcement drains", state.value.isListening)
+            assertTrue("Hands-Free Mode must resume listening after announcement drains", state.value.isListening)
 
-            // 2. Active user utterance in Driving Mode must not be clobbered or echoed over.
+            // 2. Active user utterance in Hands-Free Mode must not be clobbered or echoed over.
             state.update { it.copy(partialTranscript = "restart the server") }
             coordinator.speakPhoneAnnouncement("Background alert.")
             assertTrue("Active spoken partial must remain listening", state.value.isListening)
@@ -617,7 +618,7 @@ class DrivingModeVoiceRegressionTest {
 
             // 3. Pending auto-relisten timer must be cancelled so mic does not wake during announcement.
             coordinator.cancelPushToTalk()
-            coordinator.resumeDrivingModeListeningIfEligible()
+            coordinator.resumeHandsFreeModeListeningIfEligible()
             coordinator.speakPhoneAnnouncement("Deploy complete.")
             scope.advanceTimeBy(400L)
             scope.runCurrent()
@@ -630,7 +631,7 @@ class DrivingModeVoiceRegressionTest {
             TurnActionBridge.resetForTest(defaultForeground = false)
         }
 
-        // 4. End-to-end RedstartViewModel.applyPhoneBridgeEvent wiring cancels passive Driving Mode mic.
+        // 4. End-to-end RedstartViewModel.applyPhoneBridgeEvent wiring cancels passive Hands-Free Mode mic.
         app.getSharedPreferences("redstart_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         val vm = RedstartViewModel(app)
         try {
@@ -644,17 +645,117 @@ class DrivingModeVoiceRegressionTest {
                 it.copy(
                     isConnected = true,
                     sessionId = "sess-bridge",
-                    isDrivingMode = true,
+                    isHandsFreeMode = true,
                     isListening = true,
                     partialTranscript = "",
                 )
             }
             vm.eventCoordinator.rawDispatcher.applyPhoneBridgeEvent(vm.rt.connectionEpoch.get(), JSONObject("""{"action":"speak","text":"CI passed"}"""))
-            assertFalse("ViewModel speak event must cancel passive Driving Mode mic", vm.state.value.isListening)
+            assertFalse("ViewModel speak event must cancel passive Hands-Free Mode mic", vm.state.value.isListening)
             assertTrue("ViewModel speak event must enqueue TTS", vmVoice.hasActiveSpeech())
             assertEquals("CI passed", vm.state.value.bannerMessage)
         } finally {
             vm.onAppBackgrounded()
+        }
+    }
+
+    @Test
+    fun audioFocusCoordinatesHandsFreeSessionDuckingBackgroundAndPhoneCallLoss() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        registerFakeRecognitionService(app)
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
+        val requests = mutableListOf<AudioFocusMode>()
+        var abandonCount = 0
+        var latestListener: ((Int) -> Unit)? = null
+        val fakeBackend = object : AudioFocusBackend {
+            override fun requestFocus(mode: AudioFocusMode, onFocusChange: (Int) -> Unit): Boolean {
+                requests += mode
+                latestListener = onFocusChange
+                return true
+            }
+            override fun abandonFocus() { abandonCount += 1 }
+        }
+        val audioFocus = VoiceAudioFocusManager(fakeBackend)
+        val state = MutableStateFlow(
+            RedstartUiState(
+                isConnected = true,
+                sessionId = "sess-focus",
+                voiceRepliesEnabled = true,
+            ),
+        )
+        val scope = TestScope(StandardTestDispatcher())
+        val voice = VoiceController(app)
+        val recorder = AudioClipRecorder(app)
+        val coordinator = VoiceSessionCoordinator(
+            application = app,
+            scope = scope,
+            state = state,
+            voice = voice,
+            audioRecorder = recorder,
+            callbacks = VoiceSessionCallbacks(
+                currentEpoch = { 1L },
+                currentSelectGen = { 1L },
+                onSendPrompt = { _, _ -> },
+                onUpdateDraft = {},
+                onCancelActiveTurn = {},
+            ),
+            audioFocus = audioFocus,
+        )
+        TurnActionBridge.resetForTest(defaultForeground = true)
+        try {
+            // 1. Regular TTS outside Hands-Free Mode acquires TRANSIENT_MAY_DUCK and abandons on stop.
+            coordinator.toggleSpeakTurn("msg-1", "Hello from regular mode.")
+            assertTrue(audioFocus.hasTransientDuckFocus)
+            assertEquals(listOf(AudioFocusMode.TRANSIENT_MAY_DUCK), requests)
+
+            coordinator.stopSpeaking()
+            assertFalse(audioFocus.hasTransientDuckFocus)
+            assertEquals(1, abandonCount)
+
+            // 2. Entering Hands-Free Mode acquires SESSION_TRANSIENT without duck flicker.
+            assertTrue(coordinator.enterHandsFreeMode())
+            assertTrue(audioFocus.hasSessionFocus)
+            assertEquals(
+                listOf(AudioFocusMode.TRANSIENT_MAY_DUCK, AudioFocusMode.SESSION_TRANSIENT),
+                requests,
+            )
+
+            // 3. Pause abandons session focus; unpause re-acquires it.
+            coordinator.toggleHandsFreeModePause()
+            assertTrue(state.value.handsFreeModePaused)
+            assertFalse(audioFocus.hasSessionFocus)
+            assertEquals(2, abandonCount)
+
+            coordinator.toggleHandsFreeModePause()
+            assertFalse(state.value.handsFreeModePaused)
+            assertTrue(audioFocus.hasSessionFocus)
+
+            // 4. App backgrounding abandons session focus; foregrounding re-acquires it.
+            coordinator.onAppLifecycleChanged(paused = true, backgrounded = true)
+            assertFalse(audioFocus.hasSessionFocus)
+            coordinator.onAppLifecycleChanged(paused = false)
+            assertTrue(audioFocus.hasSessionFocus)
+
+            // 5. Incoming phone call (AUDIOFOCUS_LOSS_TRANSIENT) pauses Hands-Free Mode and stops audio.
+            coordinator.speakPhoneAnnouncement("Active reply before call.")
+            assertTrue(voice.hasActiveSpeech())
+            latestListener?.invoke(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            assertTrue("Phone call must pause Hands-Free Mode", state.value.handsFreeModePaused)
+            assertFalse("Phone call must stop TTS speaking", voice.hasActiveSpeech())
+            assertFalse("Phone call must cancel listening", state.value.isListening)
+            assertFalse(audioFocus.hasSessionFocus)
+
+            // 6. Unpause then exit cleanly abandons session focus.
+            coordinator.toggleHandsFreeModePause()
+            assertTrue(audioFocus.hasSessionFocus)
+            coordinator.exitHandsFreeMode()
+            assertFalse(state.value.isHandsFreeMode)
+            assertFalse(audioFocus.hasSessionFocus)
+        } finally {
+            coordinator.release()
+            voice.release()
+            TurnActionBridge.resetForTest(defaultForeground = false)
         }
     }
 }

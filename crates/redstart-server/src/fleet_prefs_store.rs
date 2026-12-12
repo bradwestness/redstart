@@ -24,7 +24,7 @@ pub const SYNCABLE_PREF_KEYS: &[&str] = &[
     "tts_rate",
     "tts_auto_speak",
     "tips_enabled",
-    "tip_driving_mode",
+    "tip_hands_free_mode",
     "tip_host_switcher",
     "tip_file_mentions",
     "tip_slash_commands",

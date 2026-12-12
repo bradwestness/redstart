@@ -49,25 +49,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val DRIVING_ICON_MUTED = Color(0xFFA8B3C5)
-private val DRIVING_LABEL_COLOR = Color(0xFFE6ECF5)
+private val HANDS_FREE_ICON_MUTED = Color(0xFFA8B3C5)
+private val HANDS_FREE_LABEL_COLOR = Color(0xFFE6ECF5)
 
 /**
- * Glanceable 1-2 word state indicator shown in Driving Mode.
- * Strictly capped to 1-2 short words so drivers can read state peripherally with zero transcript text.
+ * Glanceable 1-2 word state indicator shown in Hands-Free Mode.
+ * Strictly capped to 1-2 short words so users can read state peripherally with zero transcript text.
  */
-internal fun drivingPhaseLabel(phase: DrivingPhase): String = when (phase) {
-    DrivingPhase.LISTENING -> "Listening"
-    DrivingPhase.THINKING -> "Thinking…"
-    DrivingPhase.SPEAKING -> "Speaking"
-    DrivingPhase.NEEDS_INPUT -> "Needs input"
-    DrivingPhase.PAUSED -> "Paused"
-    DrivingPhase.READY -> "Ready"
-    DrivingPhase.DISCONNECTED -> "Offline"
+internal fun handsFreePhaseLabel(phase: HandsFreePhase): String = when (phase) {
+    HandsFreePhase.LISTENING -> "Listening"
+    HandsFreePhase.THINKING -> "Thinking…"
+    HandsFreePhase.SPEAKING -> "Speaking"
+    HandsFreePhase.NEEDS_INPUT -> "Needs input"
+    HandsFreePhase.PAUSED -> "Paused"
+    HandsFreePhase.READY -> "Ready"
+    HandsFreePhase.DISCONNECTED -> "Offline"
 }
 
 @Composable
-internal fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
+internal fun HandsFreeTopBar(phase: HandsFreePhase, accent: Color) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -87,21 +87,21 @@ internal fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
         AnimatedContent(
             targetState = phase,
             transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
-            label = "driving_state_header",
+            label = "hands_free_state_header",
         ) { currentPhase ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Icon(
-                    imageVector = drivingPhaseBadgeIcon(currentPhase),
-                    contentDescription = drivingPhaseBadgeDescription(currentPhase),
+                    imageVector = handsFreePhaseBadgeIcon(currentPhase),
+                    contentDescription = handsFreePhaseBadgeDescription(currentPhase),
                     tint = accent.copy(alpha = 0.88f),
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = drivingPhaseLabel(currentPhase),
-                    color = DRIVING_LABEL_COLOR.copy(alpha = 0.90f),
+                    text = handsFreePhaseLabel(currentPhase),
+                    color = HANDS_FREE_LABEL_COLOR.copy(alpha = 0.90f),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.5.sp,
@@ -115,8 +115,8 @@ internal fun DrivingTopBar(phase: DrivingPhase, accent: Color) {
 }
 
 @Composable
-internal fun DrivingActionDock(
-    phase: DrivingPhase,
+internal fun HandsFreeActionDock(
+    phase: HandsFreePhase,
     accent: Color,
     surfaceColor: Color,
     isPaused: Boolean,
@@ -149,14 +149,14 @@ internal fun DrivingActionDock(
                 Icon(
                     imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     contentDescription = null,
-                    tint = if (isPaused) accent else DRIVING_ICON_MUTED.copy(alpha = 0.82f),
+                    tint = if (isPaused) accent else HANDS_FREE_ICON_MUTED.copy(alpha = 0.82f),
                     modifier = Modifier.size(25.dp),
                 )
             }
         }
 
-        val primaryEnabled = phase != DrivingPhase.DISCONNECTED
-        val isActiveVoice = phase == DrivingPhase.LISTENING || phase == DrivingPhase.SPEAKING
+        val primaryEnabled = phase != HandsFreePhase.DISCONNECTED
+        val isActiveVoice = phase == HandsFreePhase.LISTENING || phase == HandsFreePhase.SPEAKING
         val primaryFill = when {
             !primaryEnabled -> secondaryFill
             isActiveVoice -> lerp(surfaceColor, accent, 0.18f)
@@ -175,14 +175,14 @@ internal fun DrivingActionDock(
             modifier = Modifier
                 .size(76.dp)
                 .semantics {
-                    contentDescription = drivingPrimaryButtonDescription(phase)
+                    contentDescription = handsFreePrimaryButtonDescription(phase)
                     role = Role.Button
                 }
                 .clickable(enabled = primaryEnabled, onClick = onPrimaryTap),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = drivingPrimaryButtonIcon(phase),
+                    imageVector = handsFreePrimaryButtonIcon(phase),
                     contentDescription = null,
                     tint = primaryTint,
                     modifier = Modifier.size(31.dp),
@@ -197,7 +197,7 @@ internal fun DrivingActionDock(
             modifier = Modifier
                 .size(62.dp)
                 .semantics {
-                    contentDescription = "Exit driving mode"
+                    contentDescription = "Exit hands-free mode"
                     role = Role.Button
                 }
                 .clickable(onClick = onExit),
@@ -206,7 +206,7 @@ internal fun DrivingActionDock(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = DRIVING_ICON_MUTED.copy(alpha = 0.82f),
+                    tint = HANDS_FREE_ICON_MUTED.copy(alpha = 0.82f),
                     modifier = Modifier.size(28.dp),
                 )
             }
@@ -214,55 +214,55 @@ internal fun DrivingActionDock(
     }
 }
 
-internal fun drivingPhaseBadgeIcon(phase: DrivingPhase): ImageVector = when (phase) {
-    DrivingPhase.LISTENING -> Icons.Rounded.Mic
-    DrivingPhase.SPEAKING -> Icons.AutoMirrored.Rounded.VolumeUp
-    DrivingPhase.THINKING -> Icons.Rounded.GraphicEq
-    DrivingPhase.NEEDS_INPUT -> Icons.Rounded.NotificationsActive
-    DrivingPhase.PAUSED -> Icons.Rounded.MicOff
-    DrivingPhase.DISCONNECTED -> Icons.Rounded.CloudOff
-    DrivingPhase.READY -> Icons.Rounded.DirectionsCar
+internal fun handsFreePhaseBadgeIcon(phase: HandsFreePhase): ImageVector = when (phase) {
+    HandsFreePhase.LISTENING -> Icons.Rounded.Mic
+    HandsFreePhase.SPEAKING -> Icons.AutoMirrored.Rounded.VolumeUp
+    HandsFreePhase.THINKING -> Icons.Rounded.GraphicEq
+    HandsFreePhase.NEEDS_INPUT -> Icons.Rounded.NotificationsActive
+    HandsFreePhase.PAUSED -> Icons.Rounded.MicOff
+    HandsFreePhase.DISCONNECTED -> Icons.Rounded.CloudOff
+    HandsFreePhase.READY -> Icons.Rounded.DirectionsCar
 }
 
-internal fun drivingPhaseBadgeDescription(phase: DrivingPhase): String = when (phase) {
-    DrivingPhase.LISTENING -> "Driving mode listening"
-    DrivingPhase.SPEAKING -> "Driving mode speaking"
-    DrivingPhase.THINKING -> "Driving mode thinking"
-    DrivingPhase.NEEDS_INPUT -> "Driving mode waiting for input"
-    DrivingPhase.PAUSED -> "Driving mode paused"
-    DrivingPhase.DISCONNECTED -> "Driving mode disconnected"
-    DrivingPhase.READY -> "Driving mode ready"
+internal fun handsFreePhaseBadgeDescription(phase: HandsFreePhase): String = when (phase) {
+    HandsFreePhase.LISTENING -> "Hands-free mode listening"
+    HandsFreePhase.SPEAKING -> "Hands-free mode speaking"
+    HandsFreePhase.THINKING -> "Hands-free mode thinking"
+    HandsFreePhase.NEEDS_INPUT -> "Hands-free mode waiting for input"
+    HandsFreePhase.PAUSED -> "Hands-free mode paused"
+    HandsFreePhase.DISCONNECTED -> "Hands-free mode disconnected"
+    HandsFreePhase.READY -> "Hands-free mode ready"
 }
 
-internal fun drivingPrimaryButtonIcon(phase: DrivingPhase): ImageVector = when (phase) {
-    DrivingPhase.THINKING -> Icons.Rounded.Stop
-    DrivingPhase.DISCONNECTED -> Icons.Rounded.CloudOff
-    DrivingPhase.PAUSED -> Icons.Rounded.MicOff
-    DrivingPhase.LISTENING,
-    DrivingPhase.SPEAKING,
-    DrivingPhase.NEEDS_INPUT,
-    DrivingPhase.READY,
+internal fun handsFreePrimaryButtonIcon(phase: HandsFreePhase): ImageVector = when (phase) {
+    HandsFreePhase.THINKING -> Icons.Rounded.Stop
+    HandsFreePhase.DISCONNECTED -> Icons.Rounded.CloudOff
+    HandsFreePhase.PAUSED -> Icons.Rounded.MicOff
+    HandsFreePhase.LISTENING,
+    HandsFreePhase.SPEAKING,
+    HandsFreePhase.NEEDS_INPUT,
+    HandsFreePhase.READY,
     -> Icons.Rounded.Mic
 }
 
-internal fun drivingPrimaryButtonDescription(phase: DrivingPhase): String = when (phase) {
-    DrivingPhase.LISTENING -> "Send voice message"
-    DrivingPhase.THINKING -> "Cancel response"
-    DrivingPhase.SPEAKING -> "Interrupt and speak"
-    DrivingPhase.DISCONNECTED -> "Disconnected"
-    DrivingPhase.NEEDS_INPUT,
-    DrivingPhase.PAUSED,
-    DrivingPhase.READY,
+internal fun handsFreePrimaryButtonDescription(phase: HandsFreePhase): String = when (phase) {
+    HandsFreePhase.LISTENING -> "Send voice message"
+    HandsFreePhase.THINKING -> "Cancel response"
+    HandsFreePhase.SPEAKING -> "Interrupt and speak"
+    HandsFreePhase.DISCONNECTED -> "Disconnected"
+    HandsFreePhase.NEEDS_INPUT,
+    HandsFreePhase.PAUSED,
+    HandsFreePhase.READY,
     -> "Start speaking"
 }
 
-internal fun drivingCanvasContentDescription(phase: DrivingPhase): String = when (phase) {
-    DrivingPhase.LISTENING -> "Audio oscilloscope, tap to send"
-    DrivingPhase.SPEAKING -> "Audio oscilloscope, tap to interrupt and speak"
-    DrivingPhase.THINKING -> "Audio oscilloscope, agent thinking"
-    DrivingPhase.DISCONNECTED -> "Audio oscilloscope, disconnected"
-    DrivingPhase.NEEDS_INPUT,
-    DrivingPhase.PAUSED,
-    DrivingPhase.READY,
+internal fun handsFreeCanvasContentDescription(phase: HandsFreePhase): String = when (phase) {
+    HandsFreePhase.LISTENING -> "Audio oscilloscope, tap to send"
+    HandsFreePhase.SPEAKING -> "Audio oscilloscope, tap to interrupt and speak"
+    HandsFreePhase.THINKING -> "Audio oscilloscope, agent thinking"
+    HandsFreePhase.DISCONNECTED -> "Audio oscilloscope, disconnected"
+    HandsFreePhase.NEEDS_INPUT,
+    HandsFreePhase.PAUSED,
+    HandsFreePhase.READY,
     -> "Audio oscilloscope, tap to speak"
 }

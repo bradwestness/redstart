@@ -14,7 +14,7 @@ Swipe up from the microphone button (or enable **Hands-Free Mode** in Preference
 
 | Speaking · Barge-In Armed (Antigravity) | Listening · Agent-Branded Cockpit (Qwen Code) |
 | :---: | :---: |
-| ![Android Hands-Free Mode Speaking](https://raw.githubusercontent.com/bradwestness/redstart/main/assets/screenshots/android-driving.png) | ![Android Hands-Free Mode Listening](https://raw.githubusercontent.com/bradwestness/redstart/main/assets/screenshots/android-driving-listening.png) |
+| ![Android Hands-Free Mode Speaking](https://raw.githubusercontent.com/bradwestness/redstart/main/assets/screenshots/android-hands-free.png) | ![Android Hands-Free Mode Listening](https://raw.githubusercontent.com/bradwestness/redstart/main/assets/screenshots/android-hands-free-listening.png) |
 
 - **Zero-tap hands-free loop:** Temporarily activates spoken replies, always-listening capture, and auto-send on entry (restoring your prior voice preferences atomically on exit), keeps the screen awake, and suppresses underlying dialogs/sheets and chat text.
 - **Acoustic-echo-cancelled voice barge-in:** Uses `VOICE_COMMUNICATION` with hardware `AcousticEchoCanceler` + `NoiseSuppressor` and adaptive noise-floor tracking so speaking while the agent is replying immediately pauses TTS, cancels the active streaming turn, and captures your new prompt—without ever contending with `SpeechRecognizer`.

@@ -127,7 +127,7 @@ internal class PromptInteractiveCoordinator(
         for (permId in cancelledPermIds) {
             RedstartNotifications.dismissPermissionNotification(rt.application, permId, hostId.ifBlank { null }, agentId)
         }
-        rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.stopTurnServiceIfIdle()
     }
 
@@ -163,7 +163,7 @@ internal class PromptInteractiveCoordinator(
                 onFailure?.invoke(err)
                 val reverted = applyInteractiveRevert(myEpoch, mySelectGen, targetSid, targetHostId, restoreDraftOnRevert, err, revert)
                 if (reverted && rt.sameSessionContext(myEpoch, mySelectGen, targetSid)) {
-                    rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true)
+                    rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, resetInteractiveAnnouncement = true)
                     rt.syncTurnServiceInteractiveStatus()
                 }
             }
@@ -216,7 +216,7 @@ internal class PromptInteractiveCoordinator(
             return
         }
         rt.state.update { ElicitationStateReducers.resolveElicitation(it, requestIdJson, action) }
-        rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
         launchInteractiveResponseWithDraft(
             rpc = { activeClient.respondElicitation(requestIdJson, action, contentJson) },
@@ -254,7 +254,7 @@ internal class PromptInteractiveCoordinator(
         val rawIdJson = snap.items.filterIsInstance<TimelineItem.Permission>()
             .firstOrNull { it.requestId == requestId }?.rawRequestIdJson?.takeIf { it.isNotBlank() }
         rt.state.update { ElicitationStateReducers.resolvePermission(it, requestId, option, answers) }
-        rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
         launchInteractiveResponseWithDraft(
             rpc = {
@@ -297,7 +297,7 @@ internal class PromptInteractiveCoordinator(
         }
         val rawIdJson = existing?.rawRequestIdJson?.takeIf { it.isNotBlank() }
         rt.state.update { ElicitationStateReducers.markPermissionApproved(it, requestId) }
-        rt.voiceCoordinator.syncDrivingModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
+        rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
         rt.syncTurnServiceInteractiveStatus()
         launchInteractiveResponse(
             rpc = {

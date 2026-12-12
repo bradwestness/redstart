@@ -73,10 +73,10 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /**
  * Suppresses accessibility semantics and keyboard/rotary focus traversal on underlying app chrome
- * while full-screen Driving Mode is active.
+ * while full-screen Hands-Free Mode is active.
  */
-internal fun Modifier.suppressBehindDrivingMode(isDrivingMode: Boolean): Modifier =
-    if (!isDrivingMode) {
+internal fun Modifier.suppressBehindHandsFreeMode(isHandsFreeMode: Boolean): Modifier =
+    if (!isHandsFreeMode) {
         this
     } else {
         this
@@ -88,11 +88,11 @@ internal fun Modifier.suppressBehindDrivingMode(isDrivingMode: Boolean): Modifie
     }
 
 /**
- * Top-level animated host for [DrivingModeOverlay], rendered above the main drawer/scaffold
- * whenever Driving Mode is active.
+ * Top-level animated host for [HandsFreeModeOverlay], rendered above the main drawer/scaffold
+ * whenever Hands-Free Mode is active.
  */
 @Composable
-internal fun DrivingModeHost(
+internal fun HandsFreeModeHost(
     state: RedstartUiState,
     onCanvasTap: () -> Unit,
     onPrimaryTap: () -> Unit,
@@ -100,23 +100,23 @@ internal fun DrivingModeHost(
     onExit: () -> Unit,
 ) {
     AnimatedVisibility(
-        visible = state.isDrivingMode,
+        visible = state.isHandsFreeMode,
         enter = slideInVertically(animationSpec = tween(260), initialOffsetY = { it / 3 }) + fadeIn(tween(220)),
         exit = slideOutVertically(animationSpec = tween(220), targetOffsetY = { it / 3 }) + fadeOut(tween(180)),
     ) {
-        val phase = resolveDrivingPhase(
+        val phase = resolveHandsFreePhase(
             isConnected = state.isConnected,
             hasSession = state.sessionId != null,
             isListening = state.isListening || state.isRecordingAudioClip,
             isSpeaking = state.isSpeaking,
             isGenerating = state.isGenerating,
             hasPendingInput = hasUnresolvedInteractiveItem(state.items),
-            isPaused = state.drivingModePaused,
+            isPaused = state.handsFreeModePaused,
         )
-        DrivingModeOverlay(
+        HandsFreeModeOverlay(
             phase = phase,
             voiceRmsDb = state.voiceRmsDb,
-            isPaused = state.drivingModePaused,
+            isPaused = state.handsFreeModePaused,
             agentId = state.activeAgentId,
             onCanvasTap = onCanvasTap,
             onPrimaryTap = onPrimaryTap,
@@ -127,13 +127,13 @@ internal fun DrivingModeHost(
 }
 
 /**
- * Full-screen Driving Mode takeover built on Redstart's hands-free voice loop.
+ * Full-screen Hands-Free Mode takeover built on Redstart's eyes-free voice loop.
  * Renders only a glanceable 1-2 word state indicator alongside animated audio waveforms so
- * zero chat transcripts or readable paragraphs ever tempt the driver to look away from the road.
+ * zero chat transcripts or readable paragraphs ever distract the user.
  */
 @Composable
-internal fun DrivingModeOverlay(
-    phase: DrivingPhase,
+internal fun HandsFreeModeOverlay(
+    phase: HandsFreePhase,
     voiceRmsDb: Float,
     isPaused: Boolean,
     onCanvasTap: () -> Unit,
@@ -163,7 +163,7 @@ internal fun DrivingModeOverlay(
         latestOnExit()
     }
 
-    // Always render light system-bar icons over Driving Mode's OLED-dark backdrop,
+    // Always render light system-bar icons over Hands-Free Mode's OLED-dark backdrop,
     // even when the app is using Light theme, and restore prior appearance on exit.
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val latestLightTheme by rememberUpdatedState(isLightTheme)
@@ -202,14 +202,14 @@ internal fun DrivingModeOverlay(
         }
     }
 
-    val palette = paletteForDrivingPhase(phase, agentId)
-    val surfaces = drivingSurfaceColorsFor(agentId)
-    val bgColor by animateColorAsState(surfaces.background, tween(320), label = "driving_bg")
-    val surfaceColor by animateColorAsState(surfaces.surface, tween(320), label = "driving_surface")
+    val palette = paletteForHandsFreePhase(phase, agentId)
+    val surfaces = handsFreeSurfaceColorsFor(agentId)
+    val bgColor by animateColorAsState(surfaces.background, tween(320), label = "hands_free_bg")
+    val surfaceColor by animateColorAsState(surfaces.surface, tween(320), label = "hands_free_surface")
     val accent by animateColorAsState(
         targetValue = palette.primary,
         animationSpec = tween(durationMillis = 320),
-        label = "driving_overlay_accent",
+        label = "hands_free_overlay_accent",
     )
 
     // Stationary full-screen opaque backdrop prevents underlying chat text or TopAppBar touches
@@ -277,7 +277,7 @@ internal fun DrivingModeOverlay(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DrivingTopBar(phase = phase, accent = accent)
+                HandsFreeTopBar(phase = phase, accent = accent)
 
                 val canvasInteraction = remember { MutableInteractionSource() }
                 Box(
@@ -285,7 +285,7 @@ internal fun DrivingModeOverlay(
                         .weight(1f)
                         .fillMaxWidth()
                         .semantics {
-                            contentDescription = drivingCanvasContentDescription(phase)
+                            contentDescription = handsFreeCanvasContentDescription(phase)
                             role = Role.Button
                         }
                         .clickable(
@@ -298,7 +298,7 @@ internal fun DrivingModeOverlay(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DrivingModeOscilloscope(
+                    HandsFreeModeOscilloscope(
                         phase = phase,
                         voiceRmsDb = voiceRmsDb,
                         agentId = agentId,
@@ -306,7 +306,7 @@ internal fun DrivingModeOverlay(
                     )
                 }
 
-                DrivingActionDock(
+                HandsFreeActionDock(
                     phase = phase,
                     accent = accent,
                     surfaceColor = surfaceColor,

@@ -42,16 +42,16 @@ import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeV2Round2RegressionTest {
-    private class FakeEarconSink : DrivingEarconSink {
-        val played = mutableListOf<DrivingEarcon>()
-        override fun play(earcon: DrivingEarcon) {
+class HandsFreeModeV2Round2RegressionTest {
+    private class FakeEarconSink : HandsFreeEarconSink {
+        val played = mutableListOf<HandsFreeEarcon>()
+        override fun play(earcon: HandsFreeEarcon) {
             played += earcon
         }
         override fun release() = Unit
     }
 
-    private class FakeBargeInController : DrivingBargeInController {
+    private class FakeBargeInController : HandsFreeBargeInController {
         override var isMonitoring: Boolean = false
         var startCount = 0
         var stopCount = 0
@@ -129,8 +129,8 @@ class DrivingModeV2Round2RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
-                drivingModePaused = true,
+                isHandsFreeMode = true,
+                handsFreeModePaused = true,
                 items = listOf(permQuestion),
             ),
         )
@@ -156,16 +156,16 @@ class DrivingModeV2Round2RegressionTest {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // Arrived while paused -> skipped announcement.
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
-            assertEquals(0, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
+            assertEquals(0, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
             assertFalse(voice.hasActiveSpeech())
 
             // Tapping canvas/mic while paused with unannounced permission must unpause and announce first, NOT open mic!
-            coordinator.onDrivingModeTap(allowCancelTurn = true)
+            coordinator.onHandsFreeModeTap(allowCancelTurn = true)
             ShadowLooper.idleMainLooper()
-            assertFalse("Tap on unannounced interactive item must unpause", state.value.drivingModePaused)
+            assertFalse("Tap on unannounced interactive item must unpause", state.value.handsFreeModePaused)
             assertFalse("Tap must announce item before opening mic", state.value.isListening)
-            assertEquals(1, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            assertEquals(1, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
             assertTrue("Expected TTS announcement of pending permission", voice.hasActiveSpeech())
             assertTrue(resolvedPerms.isEmpty())
             assertTrue(sentPrompts.isEmpty())
@@ -193,7 +193,7 @@ class DrivingModeV2Round2RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -223,7 +223,7 @@ class DrivingModeV2Round2RegressionTest {
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             assertNotNull(shadowRec)
 
-            // Insert new permission into items BEFORE syncDrivingModeState(checkInteractiveItems = true) runs.
+            // Insert new permission into items BEFORE syncHandsFreeModeState(checkInteractiveItems = true) runs.
             val perm = TimelineItem.Permission(
                 id = "p-unannounced",
                 requestId = 202uL,
@@ -235,7 +235,7 @@ class DrivingModeV2Round2RegressionTest {
             )
             state.update { it.copy(isGenerating = true, items = listOf(perm)) }
 
-            // Speech finalizes during the window before syncDrivingModeState -> must drop transcript & announce permission!
+            // Speech finalizes during the window before syncHandsFreeModeState -> must drop transcript & announce permission!
             shadowRec.triggerOnResults(
                 Bundle().apply {
                     putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("yes"))
@@ -243,7 +243,7 @@ class DrivingModeV2Round2RegressionTest {
             )
             assertTrue("Must never auto-approve unannounced permission", resolvedPerms.isEmpty())
             assertTrue("Must never fall through to onSendPrompt while interactive item is unresolved", sentPrompts.isEmpty())
-            assertEquals("Must announce the unannounced permission", 1, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            assertEquals("Must announce the unannounced permission", 1, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
         } finally {
             coordinator.release()
             voice.release()
@@ -265,8 +265,8 @@ class DrivingModeV2Round2RegressionTest {
             PermissionOption("allow_permanent", "Allow permanently", null),
         )
         for (opt in persistentOptions) {
-            assertTrue("Expected persistent detection for $opt", DrivingVoiceSafety.isPersistentAllowOption(opt))
-            assertNull("findAllowOnceOption must reject $opt", DrivingVoiceSafety.findAllowOnceOption(listOf(opt)))
+            assertTrue("Expected persistent detection for $opt", HandsFreeVoiceSafety.isPersistentAllowOption(opt))
+            assertNull("findAllowOnceOption must reject $opt", HandsFreeVoiceSafety.findAllowOnceOption(listOf(opt)))
         }
 
         // PermissionQuestion with only a persistent option (kind = null) must demote to ScreenOnly.
@@ -282,13 +282,13 @@ class DrivingModeV2Round2RegressionTest {
                 UserQuestionInfo("Target?", null, listOf(UserQuestionOptionInfo("Dev", null)), multiSelect = false),
             ),
         )
-        assertTrue(DrivingVoiceElicitation.classify(questionPersistentOnly) is DrivingInteractivePlan.ScreenOnly)
+        assertTrue(HandsFreeVoiceElicitation.classify(questionPersistentOnly) is HandsFreeInteractivePlan.ScreenOnly)
 
         // Negative optionId must be detected even if kind is null and name is neutral.
         val hiddenDeny = PermissionOption("reject_once", "Ok", null)
-        assertTrue(DrivingVoiceSafety.isNegativePermissionOption("", hiddenDeny.name, hiddenDeny.optionId))
-        assertNull(DrivingVoiceSafety.findAllowOnceOption(listOf(hiddenDeny)))
-        assertEquals(hiddenDeny, DrivingVoiceSafety.findDenyOption(listOf(hiddenDeny)))
+        assertTrue(HandsFreeVoiceSafety.isNegativePermissionOption("", hiddenDeny.name, hiddenDeny.optionId))
+        assertNull(HandsFreeVoiceSafety.findAllowOnceOption(listOf(hiddenDeny)))
+        assertEquals(hiddenDeny, HandsFreeVoiceSafety.findDenyOption(listOf(hiddenDeny)))
     }
 
     @Test
@@ -296,9 +296,9 @@ class DrivingModeV2Round2RegressionTest {
         val allowOnce = PermissionOption("once", "Allow once", "allow_once")
         val allowAlways = PermissionOption("always", "Allow always", "allow_always")
         val deny = PermissionOption("deny", "Deny", "reject_once")
-        val permPlan = DrivingVoiceElicitation.classify(
+        val permPlan = HandsFreeVoiceElicitation.classify(
             TimelineItem.Permission("p-wild", 404uL, "Run rm -rf dist", listOf(allowOnce, allowAlways, deny)),
-        ) as DrivingInteractivePlan.PermissionApproval
+        ) as HandsFreeInteractivePlan.PermissionApproval
 
         val hesitantOrIncidental = listOf(
             "yes wait",
@@ -315,18 +315,18 @@ class DrivingModeV2Round2RegressionTest {
         for (phrase in hesitantOrIncidental) {
             assertEquals(
                 "Expected Unrecognized for '$phrase'",
-                DrivingVoiceAnswer.Unrecognized,
-                DrivingVoiceElicitation.parseVoiceAnswer(permPlan, phrase),
+                HandsFreeVoiceAnswer.Unrecognized,
+                HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, phrase),
             )
         }
 
         for (valid in listOf("yes please", "allow it", "yes go ahead", "allow once", "allow this")) {
-            val ans = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, valid) as DrivingVoiceAnswer.ResolvePermission
+            val ans = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, valid) as HandsFreeVoiceAnswer.ResolvePermission
             assertEquals("Expected allowOnce for '$valid'", allowOnce, ans.option)
         }
 
         // SingleChoiceQuestion must require >= 3 chars for prefix matching (no 1-char ASR noise auto-submit).
-        val choicePlan = DrivingVoiceElicitation.classify(
+        val choicePlan = HandsFreeVoiceElicitation.classify(
             TimelineItem.Elicitation(
                 id = "el-short",
                 requestIdJson = "405",
@@ -347,16 +347,16 @@ class DrivingModeV2Round2RegressionTest {
                     ),
                 ),
             ),
-        ) as DrivingInteractivePlan.SingleChoiceQuestion
+        ) as HandsFreeInteractivePlan.SingleChoiceQuestion
 
-        assertEquals(DrivingVoiceAnswer.Unrecognized, DrivingVoiceElicitation.parseVoiceAnswer(choicePlan, "d"))
-        assertEquals(DrivingVoiceAnswer.Unrecognized, DrivingVoiceElicitation.parseVoiceAnswer(choicePlan, "de"))
-        val matched = DrivingVoiceElicitation.parseVoiceAnswer(choicePlan, "del") as DrivingVoiceAnswer.ResolveElicitation
+        assertEquals(HandsFreeVoiceAnswer.Unrecognized, HandsFreeVoiceElicitation.parseVoiceAnswer(choicePlan, "d"))
+        assertEquals(HandsFreeVoiceAnswer.Unrecognized, HandsFreeVoiceElicitation.parseVoiceAnswer(choicePlan, "de"))
+        val matched = HandsFreeVoiceElicitation.parseVoiceAnswer(choicePlan, "del") as HandsFreeVoiceAnswer.ResolveElicitation
         assertTrue(matched.contentJson?.contains("\"delete\"") == true)
     }
 
     @Test
-    fun mediaButtonRespectsForegroundGuardAndNeverUsesRawAudioInDrivingMode() {
+    fun mediaButtonRespectsForegroundGuardAndNeverUsesRawAudioInHandsFreeMode() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         registerFakeRecognitionService(app)
@@ -388,7 +388,7 @@ class DrivingModeV2Round2RegressionTest {
                     forkSession = false,
                     closeSession = false,
                 ),
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm),
             ),
         )
@@ -415,11 +415,11 @@ class DrivingModeV2Round2RegressionTest {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // Announce permission while foregrounded.
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
             voice.stopSpeaking()
             coordinator.onSpeechDrained()
 
-            // Screen off / app paused -> Bluetooth media button MUST NOT re-open Driving Mode mic!
+            // Screen off / app paused -> Bluetooth media button MUST NOT re-open Hands-Free Mode mic!
             coordinator.onAppLifecycleChanged(paused = true)
             coordinator.handleMediaButtonKey(KeyEvent.KEYCODE_HEADSETHOOK, mediaButton)
             ShadowLooper.idleMainLooper()
@@ -427,7 +427,7 @@ class DrivingModeV2Round2RegressionTest {
             assertFalse("Media button must not open MediaRecorder while paused/screen-off", state.value.isRecordingAudioClip)
 
             // Tracker must also refuse to bind listeningForPlanGen while backgrounded.
-            val tracker = DrivingInteractiveStateTracker()
+            val tracker = HandsFreeInteractiveStateTracker()
             val announced = tracker.computeInteractiveChange(state.value, state.value.items, state.value.sessionId, isAppInForeground = true) as InteractiveChangeAction.Announce
             tracker.setSpeakingPrompt(announced.planGen, state.value, isAppInForeground = true, speaking = false)
             tracker.onPrepareForListening(state.value, isAppInForeground = false)
@@ -435,14 +435,14 @@ class DrivingModeV2Round2RegressionTest {
 
             // Return to foreground -> re-announces permission (DMV2-SEC-05), then after TTS finishes, BT media button uses SpeechRecognizer (not raw audio).
             coordinator.onAppLifecycleChanged(paused = false)
-            assertEquals("Resume must re-announce pending permission", 2, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            assertEquals("Resume must re-announce pending permission", 2, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
             voice.stopSpeaking()
             coordinator.onSpeechDrained()
 
             coordinator.handleMediaButtonKey(KeyEvent.KEYCODE_HEADSETHOOK, mediaButton)
             ShadowLooper.idleMainLooper()
-            assertTrue("BT media button in Driving Mode must use SpeechRecognizer", state.value.isListening)
-            assertFalse("BT media button in Driving Mode must never use raw audio capture", state.value.isRecordingAudioClip)
+            assertTrue("BT media button in Hands-Free Mode must use SpeechRecognizer", state.value.isListening)
+            assertFalse("BT media button in Hands-Free Mode must never use raw audio capture", state.value.isRecordingAudioClip)
 
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             shadowRec.triggerOnResults(
@@ -482,7 +482,7 @@ class DrivingModeV2Round2RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(perm),
             ),
         )
@@ -506,21 +506,21 @@ class DrivingModeV2Round2RegressionTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
-            assertEquals(1, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
+            assertEquals(1, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
             assertTrue(voice.hasActiveSpeech())
 
             // App pauses / phone call interrupts before driver hears prompt -> TTS stops & announcement clears.
             coordinator.onAppLifecycleChanged(paused = true)
             assertFalse("Pause must stop active elicitation speech", voice.hasActiveSpeech())
 
-            // App foregrounds -> re-announces permission and does NOT prematurely open mic via resumeDrivingModeListeningIfEligible().
+            // App foregrounds -> re-announces permission and does NOT prematurely open mic via resumeHandsFreeModeListeningIfEligible().
             coordinator.onAppLifecycleChanged(paused = false)
-            coordinator.resumeDrivingModeListeningIfEligible()
+            coordinator.resumeHandsFreeModeListeningIfEligible()
             scope.advanceTimeBy(450L)
             scope.runCurrent()
             ShadowLooper.idleMainLooper()
-            assertEquals("Resume must re-announce the still-unresolved permission", 2, earcons.played.count { it == DrivingEarcon.NEEDS_INPUT })
+            assertEquals("Resume must re-announce the still-unresolved permission", 2, earcons.played.count { it == HandsFreeEarcon.NEEDS_INPUT })
             assertTrue("Re-announcement speech must be active", voice.hasActiveSpeech())
             assertFalse("Mic must NOT open while re-announcing permission", state.value.isListening)
         } finally {
@@ -550,7 +550,7 @@ class DrivingModeV2Round2RegressionTest {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(p1, p2),
             ),
         )
@@ -584,7 +584,7 @@ class DrivingModeV2Round2RegressionTest {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // Announce p-2 on Main thread (where onCancelListening executes synchronously!).
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
             assertTrue("Barge-in must arm while p-2 prompt is speaking", bargeIn.isMonitoring)
 
             // Even after 450ms while TTS is still active, mic must NOT prematurely open!
@@ -626,9 +626,9 @@ class DrivingModeV2Round2RegressionTest {
     @Test
     fun bargeInMonitorKeepsActiveUntilMainDispatchAndHonorsCancellation() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val monitor = DrivingBargeInMonitor(app)
-        val activeField = DrivingBargeInMonitor::class.java.getDeclaredField("active").apply { isAccessible = true }
-        val genField = DrivingBargeInMonitor::class.java.getDeclaredField("sessionGen").apply { isAccessible = true }
+        val monitor = HandsFreeBargeInMonitor(app)
+        val activeField = HandsFreeBargeInMonitor::class.java.getDeclaredField("active").apply { isAccessible = true }
+        val genField = HandsFreeBargeInMonitor::class.java.getDeclaredField("sessionGen").apply { isAccessible = true }
         val activeAtom = activeField.get(monitor) as AtomicBoolean
         val genAtom = genField.get(monitor) as AtomicLong
         val mainLooper = shadowOf(Looper.getMainLooper())
@@ -711,7 +711,7 @@ class DrivingModeV2Round2RegressionTest {
                 isSpeaking = true,
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -734,7 +734,7 @@ class DrivingModeV2Round2RegressionTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            coordinator.syncDrivingModeState()
+            coordinator.syncHandsFreeModeState()
             assertTrue(bargeIn.isMonitoring)
             assertEquals(0, bargeIn.rearmCount)
             assertNotNull("VoiceSessionCoordinator must wire onSpeechPlaybackStarted", voice.onSpeechPlaybackStarted)
@@ -765,7 +765,7 @@ class DrivingModeV2Round2RegressionTest {
                 isSpeaking = false,
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -788,16 +788,16 @@ class DrivingModeV2Round2RegressionTest {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            // Simulate prepareOptimisticPromptTurn order: onTurnStarted() -> isGenerating = true -> syncDrivingModeState().
+            // Simulate prepareOptimisticPromptTurn order: onTurnStarted() -> isGenerating = true -> syncHandsFreeModeState().
             coordinator.onTurnStarted()
             assertFalse("Barge-in does not arm before isGenerating flips true", bargeIn.isMonitoring)
             state.update { it.copy(isGenerating = true) }
-            coordinator.syncDrivingModeState()
+            coordinator.syncHandsFreeModeState()
             assertTrue("Barge-in must arm during Thinking once isGenerating flips true and syncs", bargeIn.isMonitoring)
 
-            // Simulate cancelActiveTurn order: isGenerating = false -> syncDrivingModeState().
+            // Simulate cancelActiveTurn order: isGenerating = false -> syncHandsFreeModeState().
             state.update { it.copy(isGenerating = false) }
-            coordinator.syncDrivingModeState()
+            coordinator.syncHandsFreeModeState()
             assertFalse("Barge-in must disarm immediately when cancelActiveTurn clears isGenerating", bargeIn.isMonitoring)
 
             // Simulate remote turn start (mutateTimeline order): isGenerating = true BEFORE onIncomingTurnActivity(wasGenerating = false).

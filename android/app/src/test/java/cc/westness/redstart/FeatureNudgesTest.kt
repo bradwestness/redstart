@@ -37,7 +37,7 @@ class FeatureNudgesTest {
     private fun baseEvalContext(
         isConnected: Boolean = true,
         isGenerating: Boolean = false,
-        isDrivingMode: Boolean = false,
+        isHandsFreeMode: Boolean = false,
         isListening: Boolean = false,
         hasActiveOverlay: Boolean = false,
         hasPendingInteraction: Boolean = false,
@@ -52,7 +52,7 @@ class FeatureNudgesTest {
     ) = NudgeEvaluationContext(
         isConnected = isConnected,
         isGenerating = isGenerating,
-        isDrivingMode = isDrivingMode,
+        isHandsFreeMode = isHandsFreeMode,
         isListening = isListening,
         hasActiveOverlay = hasActiveOverlay,
         hasPendingInteraction = hasPendingInteraction,
@@ -67,13 +67,13 @@ class FeatureNudgesTest {
     )
 
     @Test
-    fun selectionNeverInterruptsTurnsDrivingModeOverlaysOrCooldown() {
+    fun selectionNeverInterruptsTurnsHandsFreeModeOverlaysOrCooldown() {
         val syncedPrefs = NudgePrefsSnapshot(enabled = true, syncedFromHost = true)
         val unsyncedPrefs = NudgePrefsSnapshot(enabled = true, syncedFromHost = false)
 
         assertNull(FeatureNudgeStore.selectNextEligibleNudge(unsyncedPrefs, baseEvalContext(), 0L))
         assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(isGenerating = true), 0L))
-        assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(isDrivingMode = true), 0L))
+        assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(isHandsFreeMode = true), 0L))
         assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(isListening = true), 0L))
         assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(hasActiveOverlay = true), 0L))
         assertNull(FeatureNudgeStore.selectNextEligibleNudge(syncedPrefs, baseEvalContext(hasPendingInteraction = true), 0L))
@@ -94,7 +94,7 @@ class FeatureNudgesTest {
             ctx = baseEvalContext(nowMs = 100_000L + NUDGE_DISMISS_COOLDOWN_MS + 1L),
             lastDismissedAtMs = 100_000L,
         )
-        assertEquals(NudgeId.DRIVING_MODE, next?.id)
+        assertEquals(NudgeId.HANDS_FREE_MODE, next?.id)
     }
 
     @Test
@@ -108,18 +108,18 @@ class FeatureNudgesTest {
         )
         assertEquals(NudgeId.DIAGRAM_EXPORT, diagramPick?.id)
 
-        val drivingPick = FeatureNudgeStore.selectNextEligibleNudge(
+        val handsFreePick = FeatureNudgeStore.selectNextEligibleNudge(
             prefs = prefs.copy(states = mapOf(NudgeId.DIAGRAM_EXPORT to NudgeTipState.USED)),
             ctx = baseEvalContext(hasDiagramItem = true, dirtyGitFileCount = 3),
             lastDismissedAtMs = 0L,
         )
-        assertEquals(NudgeId.DRIVING_MODE, drivingPick?.id)
+        assertEquals(NudgeId.HANDS_FREE_MODE, handsFreePick?.id)
 
         val gitPick = FeatureNudgeStore.selectNextEligibleNudge(
             prefs = prefs.copy(
                 states = mapOf(
                     NudgeId.DIAGRAM_EXPORT to NudgeTipState.USED,
-                    NudgeId.DRIVING_MODE to NudgeTipState.DISMISSED,
+                    NudgeId.HANDS_FREE_MODE to NudgeTipState.DISMISSED,
                 ),
             ),
             ctx = baseEvalContext(hasDiagramItem = true, dirtyGitFileCount = 3),
@@ -155,10 +155,10 @@ class FeatureNudgesTest {
             assertTrue(controller.prefs.value.syncedFromHost)
             assertEquals(NudgeTipState.USED, controller.prefs.value.stateOf(NudgeId.HOST_SWITCHER))
 
-            controller.dismiss(NudgeId.DRIVING_MODE, nowMs = 50_000L)
-            assertEquals(NudgeTipState.DISMISSED, controller.prefs.value.stateOf(NudgeId.DRIVING_MODE))
+            controller.dismiss(NudgeId.HANDS_FREE_MODE, nowMs = 50_000L)
+            assertEquals(NudgeTipState.DISMISSED, controller.prefs.value.stateOf(NudgeId.HANDS_FREE_MODE))
             assertEquals(50_000L, controller.lastDismissedAtMs)
-            assertEquals(mapOf("tip_driving_mode" to "dismissed"), pushed.last())
+            assertEquals(mapOf("tip_hands_free_mode" to "dismissed"), pushed.last())
 
             // Idempotent markUsed does not push twice.
             val beforeCount = pushed.size
@@ -238,7 +238,7 @@ class FeatureNudgesTest {
     @Test
     fun coachMarkHostRendersAnchoredTooltipAndHandlesDismissAndDisable() {
         val registry = NudgeAnchorRegistry()
-        registry.update(NudgeId.DRIVING_MODE, Rect(260f, 520f, 316f, 576f))
+        registry.update(NudgeId.HANDS_FREE_MODE, Rect(260f, 520f, 316f, 576f))
         var dismissedId: NudgeId? = null
         var disabledCount = 0
 
@@ -248,7 +248,7 @@ class FeatureNudgesTest {
                 Box(modifier = Modifier.size(360.dp, 640.dp)) {
                     FeatureNudgeCoachMarkHost(
                         prefs = NudgePrefsSnapshot(enabled = true, syncedFromHost = true),
-                        evalContext = baseEvalContext(availableAnchors = setOf(NudgeId.DRIVING_MODE)),
+                        evalContext = baseEvalContext(availableAnchors = setOf(NudgeId.HANDS_FREE_MODE)),
                         anchorRegistry = registry,
                         lastDismissedAtMs = 0L,
                         onDismiss = { dismissedId = it },
@@ -262,9 +262,9 @@ class FeatureNudgesTest {
         composeRule.mainClock.advanceTimeBy(450L)
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Swipe up for Driving Mode").assertIsDisplayed()
+        composeRule.onNodeWithText("Swipe up for Hands-Free Mode").assertIsDisplayed()
         composeRule.onNodeWithText("Got it").assertIsDisplayed().performClick()
-        assertEquals(NudgeId.DRIVING_MODE, dismissedId)
+        assertEquals(NudgeId.HANDS_FREE_MODE, dismissedId)
 
         composeRule.onNodeWithText("Turn off tips").assertIsDisplayed().performClick()
         assertEquals(1, disabledCount)
@@ -387,10 +387,10 @@ class FeatureNudgesTest {
     @Test
     fun coachMarkHostSurfacesNextTipAfterCooldownWhileIdleWithoutParentRecomposition() {
         val registry = NudgeAnchorRegistry()
-        registry.update(NudgeId.DRIVING_MODE, Rect(260f, 520f, 316f, 576f))
+        registry.update(NudgeId.HANDS_FREE_MODE, Rect(260f, 520f, 316f, 576f))
         val dismissedAt = System.currentTimeMillis()
         val staleCtx = baseEvalContext(
-            availableAnchors = setOf(NudgeId.DRIVING_MODE),
+            availableAnchors = setOf(NudgeId.HANDS_FREE_MODE),
             nowMs = dismissedAt + 5L,
         )
 
@@ -413,12 +413,12 @@ class FeatureNudgesTest {
         // Still inside 25s cooldown -> tip must not display.
         composeRule.mainClock.advanceTimeBy(1_000L)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Swipe up for Driving Mode").assertDoesNotExist()
+        composeRule.onNodeWithText("Swipe up for Hands-Free Mode").assertDoesNotExist()
 
         // Advance past 25s cooldown + 350ms settle delay -> tip surfaces without parent recomposition.
         composeRule.mainClock.advanceTimeBy(NUDGE_DISMISS_COOLDOWN_MS + 600L)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Swipe up for Driving Mode").assertIsDisplayed()
+        composeRule.onNodeWithText("Swipe up for Hands-Free Mode").assertIsDisplayed()
     }
 
     @Test

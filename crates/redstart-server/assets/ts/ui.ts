@@ -32,6 +32,7 @@ import { renderSessions, setSessionFilter } from '@rs/sessions';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { refreshAllSvgCardsForTheme } from '@rs/svg_cards';
 import { bindTabStatusEvents } from '@rs/tab_status';
+import { appendSharedMediaToTimeline } from '@rs/shared_media';
 import { bindTimelineScrollTracking } from '@rs/timeline';
 import { bindTtsVoiceList, ttsSpeakChunk, ttsStop } from '@rs/tts';
 import {
@@ -203,6 +204,7 @@ export function handlePhoneBridgeAction(
     const fileCwd = String(params.cwd);
     const filename = (typeof params.filename === 'string' && params.filename) ||
       path.split(/[\\/]/).pop() || 'download';
+    if (appendSharedMediaToTimeline(fileCwd, path, filename, label)) return true;
     return toast({
       icon: 'download',
       title: label || filename,

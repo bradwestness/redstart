@@ -57,6 +57,7 @@ object SessionHistoryReconciler {
         is TimelineItem.Elicitation -> "elicitation:${item.requestIdJson}"
         is TimelineItem.Permission -> "perm:${item.rawRequestIdJson}"
         is TimelineItem.SystemDivider -> "divider:${item.label}"
+        is TimelineItem.SharedMedia -> "media:${item.cwd}:${item.path}"
         is TimelineItem.Chat -> if (item.sender == "You") {
             ""
         } else {
@@ -179,6 +180,7 @@ object SessionHistoryReconciler {
                     is TimelineItem.Elicitation -> item.copy(id = uniqueId)
                     is TimelineItem.SystemDivider -> item.copy(id = uniqueId)
                     is TimelineItem.Subagent -> item.copy(id = uniqueId)
+                    is TimelineItem.SharedMedia -> item.copy(id = uniqueId)
                 }
             }
         }

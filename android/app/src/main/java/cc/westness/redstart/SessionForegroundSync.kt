@@ -181,9 +181,7 @@ object SessionForegroundSync {
         } else {
             emptyList()
         }
-        val ephemerals = current.items.filter {
-            it is TimelineItem.SystemDivider || it is TimelineItem.Subagent
-        } + midFetchPending
+        val ephemerals = current.items.filter(::isEphemeralTimelineItem) + midFetchPending
         val mergedItems = TurnTelemetryApi.preserveChatStatsAcrossSnapshot(
             current = current.items,
             candidate = preserveLocallyResolvedInteractive(
@@ -314,16 +312,21 @@ object SessionForegroundSync {
     }
 
     private fun shouldReplaceItems(current: List<TimelineItem>, next: List<TimelineItem>): Boolean {
-        val cur = current.filterNot(::isInteractiveItem)
-        val nxt = next.filterNot(::isInteractiveItem)
+        val cur = current.filterNot(::isNonCanonicalItem)
+        val nxt = next.filterNot(::isNonCanonicalItem)
         if (nxt.isEmpty()) return false
-        if (cur.isEmpty()) return true
-        if (nxt.size > cur.size) return true
+        if (cur.isEmpty() || nxt.size > cur.size) return true
         if (nxt.size < cur.size) return false
         if (cur.indices.any { idx -> itemRegressed(cur[idx], nxt[idx]) }) return false
-        if (itemsSignature(nxt) != itemsSignature(cur)) return true
-        return hasDroppedUnresolvedInteractive(current, next)
+        val sharedChanged = current.count { it is TimelineItem.SharedMedia } != next.count { it is TimelineItem.SharedMedia }
+        return itemsSignature(nxt) != itemsSignature(cur) || sharedChanged || hasDroppedUnresolvedInteractive(current, next)
     }
+
+    private fun isNonCanonicalItem(item: TimelineItem): Boolean =
+        isInteractiveItem(item) || item is TimelineItem.SystemDivider || item is TimelineItem.SharedMedia
+
+    private fun isEphemeralTimelineItem(item: TimelineItem): Boolean =
+        item is TimelineItem.SystemDivider || item is TimelineItem.Subagent || item is TimelineItem.SharedMedia
 
     private fun itemsSignature(items: List<TimelineItem>): String = items.joinToString("|") { item ->
         when (item) {
@@ -340,6 +343,7 @@ object SessionForegroundSync {
             is TimelineItem.Permission -> "p:${item.rawRequestIdJson}:${item.title}:${item.resolvedLabel.orEmpty()}"
             is TimelineItem.Elicitation -> "e:${item.requestIdJson}:${item.message.length}:${item.resolvedLabel.orEmpty()}"
             is TimelineItem.SystemDivider -> "d:${item.label}"
+            is TimelineItem.SharedMedia -> "m:${item.cwd}:${item.path}"
         }
     }
 

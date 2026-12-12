@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -150,4 +151,47 @@ internal fun Modifier.trackComposerKeyboardBounds(
     state: ComposerKeyboardDismissState,
 ): Modifier = onGloballyPositioned { coords ->
     state.composerBoundsInRoot = coords.boundsInRoot()
+}
+
+/**
+ * Arms a focusable field only when the user explicitly taps inside it while [enabled] is true,
+ * preventing automatic focus transfer (e.g. when opening a navigation drawer) from popping up
+ * the software keyboard unprompted.
+ */
+private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.awaitCleanTapRelease(
+    pointerId: androidx.compose.ui.input.pointer.PointerId,
+    startPos: Offset,
+    touchSlop: Float,
+): Boolean {
+    var cleanTap = true
+    while (true) {
+        val next = awaitPointerEvent(PointerEventPass.Initial)
+        val tracked = next.changes.firstOrNull { it.id == pointerId } ?: return false
+        if (next.changes.size > 1 || (tracked.position - startPos).getDistance() > touchSlop) cleanTap = false
+        if (tracked.changedToUpIgnoreConsumed() || !tracked.pressed) {
+            return cleanTap && tracked.changedToUpIgnoreConsumed()
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.armFocusOnTap(
+    enabled: Boolean,
+    armed: Boolean,
+    onArm: () -> Unit,
+): Modifier {
+    val currentArmed by rememberUpdatedState(armed)
+    val currentOnArm by rememberUpdatedState(onArm)
+    return pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val down = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: continue
+                if (!currentArmed && awaitCleanTapRelease(down.id, down.position, viewConfiguration.touchSlop)) {
+                    currentOnArm()
+                }
+            }
+        }
+    }
 }

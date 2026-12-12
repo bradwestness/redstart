@@ -28,14 +28,14 @@ internal const val PTT_SWIPE_UP_THRESHOLD_DP = 56f
 internal const val MAX_CONSECUTIVE_EMPTY_RESTARTS = 12
 internal const val ALWAYS_LISTEN_HEALTHY_DURATION_MS = 1_500L
 internal const val MAX_CONSECUTIVE_RAPID_FAILURES = 5
-internal const val DRIVING_SPEECH_MINIMUM_LENGTH_MS = 20_000L
-internal const val DRIVING_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS = 2_500L
-internal const val DRIVING_SPEECH_COMPLETE_SILENCE_MS = 3_200L
-internal const val DRIVING_UTTERANCE_PAUSE_GRACE_MS = 2_800L
-internal const val DRIVING_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS = 800L
-internal const val DRIVING_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS = 2_000L
-internal const val DRIVING_UTTERANCE_SPEECH_BEGIN_EXTEND_MS = 1_400L
-internal const val DRIVING_MID_UTTERANCE_RESTART_DELAY_MS = 80L
+internal const val HANDS_FREE_SPEECH_MINIMUM_LENGTH_MS = 20_000L
+internal const val HANDS_FREE_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS = 2_500L
+internal const val HANDS_FREE_SPEECH_COMPLETE_SILENCE_MS = 3_200L
+internal const val HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS = 2_800L
+internal const val HANDS_FREE_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS = 800L
+internal const val HANDS_FREE_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS = 2_000L
+internal const val HANDS_FREE_UTTERANCE_SPEECH_BEGIN_EXTEND_MS = 1_400L
+internal const val HANDS_FREE_MID_UTTERANCE_RESTART_DELAY_MS = 80L
 
 internal fun buildSpeechRecognitionIntent(
     keepListeningOnSilence: Boolean,
@@ -46,14 +46,14 @@ internal fun buildSpeechRecognitionIntent(
     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
     if (keepListeningOnSilence) {
-        val minLengthMs = if (hasUtterancePauseGrace) DRIVING_SPEECH_MINIMUM_LENGTH_MS else 15_000L
-        val completeSilenceMs = if (hasUtterancePauseGrace) DRIVING_SPEECH_COMPLETE_SILENCE_MS else 2_200L
+        val minLengthMs = if (hasUtterancePauseGrace) HANDS_FREE_SPEECH_MINIMUM_LENGTH_MS else 15_000L
+        val completeSilenceMs = if (hasUtterancePauseGrace) HANDS_FREE_SPEECH_COMPLETE_SILENCE_MS else 2_200L
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, minLengthMs)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilenceMs)
         if (hasUtterancePauseGrace) {
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                DRIVING_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS,
+                HANDS_FREE_SPEECH_POSSIBLY_COMPLETE_SILENCE_MS,
             )
         }
     }
@@ -65,29 +65,29 @@ internal enum class PttReleaseAction {
     CANCEL,
 }
 
-private const val DRIVING_SWIPE_CONE_RATIO = 1.15f
+private const val HANDS_FREE_SWIPE_CONE_RATIO = 1.15f
 
-internal fun isInDrivingSwipeUpCone(
+internal fun isInHandsFreeSwipeUpCone(
     upwardPx: Float,
     horizontalDeltaPx: Float,
-): Boolean = upwardPx > 0f && upwardPx > abs(horizontalDeltaPx) * DRIVING_SWIPE_CONE_RATIO
+): Boolean = upwardPx > 0f && upwardPx > abs(horizontalDeltaPx) * HANDS_FREE_SWIPE_CONE_RATIO
 
-internal fun isDrivingModeSwipeUp(
+internal fun isHandsFreeModeSwipeUp(
     upwardPx: Float,
     horizontalDeltaPx: Float,
     thresholdPx: Float,
 ): Boolean = thresholdPx > 0f &&
     upwardPx >= thresholdPx &&
-    isInDrivingSwipeUpCone(upwardPx, horizontalDeltaPx)
+    isInHandsFreeSwipeUpCone(upwardPx, horizontalDeltaPx)
 
-internal fun drivingModeSwipeProgress(
+internal fun handsFreeModeSwipeProgress(
     upwardPx: Float,
     horizontalDeltaPx: Float,
     slopPx: Float,
     thresholdPx: Float,
 ): Float {
     if (thresholdPx <= slopPx || upwardPx <= slopPx) return 0f
-    if (!isInDrivingSwipeUpCone(upwardPx, horizontalDeltaPx)) return 0f
+    if (!isInHandsFreeSwipeUpCone(upwardPx, horizontalDeltaPx)) return 0f
     return ((upwardPx - slopPx) / (thresholdPx - slopPx)).coerceIn(0f, 1f)
 }
 
@@ -161,7 +161,7 @@ internal class ContinuousSpeechAccumulator {
 
     fun silenceRestartDelayMs(): Long {
         if (!keepListeningOnSilence || continuousUntilStopped) return 120L
-        if (accumulated.isNotEmpty() && consecutiveRapidFailures == 0) return DRIVING_MID_UTTERANCE_RESTART_DELAY_MS
+        if (accumulated.isNotEmpty() && consecutiveRapidFailures == 0) return HANDS_FREE_MID_UTTERANCE_RESTART_DELAY_MS
         return when (consecutiveRapidFailures) {
             0 -> 350L
             1 -> 700L
@@ -193,11 +193,11 @@ internal class ContinuousSpeechAccumulator {
     fun computeCommitDelayMs(nowMs: Long): Long {
         if (utterancePauseGraceMs <= 0L) return 0L
         if (lastSpeechActivityAtMs < 0L || nowMs < lastSpeechActivityAtMs) {
-            return minOf(utterancePauseGraceMs, DRIVING_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS)
+            return minOf(utterancePauseGraceMs, HANDS_FREE_UTTERANCE_DEFAULT_POST_SEGMENT_GRACE_MS)
         }
         val alreadySilentMs = (nowMs - lastSpeechActivityAtMs).coerceAtLeast(0L)
         val remainingMs = utterancePauseGraceMs - alreadySilentMs
-        val minGrace = minOf(utterancePauseGraceMs, DRIVING_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS)
+        val minGrace = minOf(utterancePauseGraceMs, HANDS_FREE_UTTERANCE_MIN_POST_SEGMENT_GRACE_MS)
         return remainingMs.coerceIn(minGrace, utterancePauseGraceMs)
     }
 
@@ -209,7 +209,7 @@ internal class ContinuousSpeechAccumulator {
     /**
      * Records a completed recognizer segment. Returns `null` when listening should silently
      * continue (accumulating across pauses in PTT mode, waiting for speech in always-listening
-     * Driving Mode, or holding a post-segment pause grace window to stitch natural pauses),
+     * Hands-Free Mode, or holding a post-segment pause grace window to stitch natural pauses),
      * or the final combined transcript when listening should finish and submit.
      */
     fun onSegmentResult(segment: String, rapidFailure: Boolean = false): String? {
@@ -248,7 +248,7 @@ internal class ContinuousSpeechAccumulator {
 
     /**
      * Records a silence/no-match timeout and returns `true` if listening should restart.
-     * PTT continuous mode caps restarts at [MAX_CONSECUTIVE_EMPTY_RESTARTS]; Driving Mode
+     * PTT continuous mode caps restarts at [MAX_CONSECUTIVE_EMPTY_RESTARTS]; Hands-Free Mode
      * always-listening stays active indefinitely across healthy silence timeouts while yielding
      * immediately on non-empty partial transcripts and tripping a circuit breaker after
      * [MAX_CONSECUTIVE_RAPID_FAILURES] consecutive rapid failures.
@@ -331,8 +331,8 @@ internal data class PttGestureCallbacks(
     val onPress: () -> Boolean,
     val onRelease: (Boolean) -> Unit,
     val onLatch: () -> Unit,
-    val onDrivingSwipeProgress: (Float) -> Unit,
-    val onEnterDrivingMode: () -> Unit,
+    val onHandsFreeSwipeProgress: (Float) -> Unit,
+    val onEnterHandsFreeMode: () -> Unit,
 )
 
 private enum class GesturePhaseOutcome {
@@ -355,7 +355,7 @@ internal fun Modifier.pttGestureInput(
         try {
             handlePttGesture(down.id, down.position, slopPx, thresholdPx, callbacks)
         } finally {
-            callbacks.onDrivingSwipeProgress(0f)
+            callbacks.onHandsFreeSwipeProgress(0f)
         }
     }
 }
@@ -368,20 +368,20 @@ private suspend fun AwaitPointerEventScope.handlePttGesture(
     callbacks: PttGestureCallbacks,
 ) {
     if (callbacks.isListening()) {
-        val outcome = awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+        val outcome = awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onHandsFreeSwipeProgress)
         if (outcome == GesturePhaseOutcome.SWIPED_UP) {
             callbacks.onRelease(false)
-            callbacks.onEnterDrivingMode()
+            callbacks.onEnterHandsFreeMode()
         } else if (outcome == GesturePhaseOutcome.RELEASED_EARLY) {
             callbacks.onRelease(true)
         }
         return
     }
     val downAt = SystemClock.uptimeMillis()
-    val preOutcome = awaitInitialDisambiguation(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+    val preOutcome = awaitInitialDisambiguation(pointerId, downPos, slopPx, thresholdPx, callbacks.onHandsFreeSwipeProgress)
     when (preOutcome) {
         GesturePhaseOutcome.SWIPED_UP -> {
-            callbacks.onEnterDrivingMode()
+            callbacks.onEnterHandsFreeMode()
             return
         }
         GesturePhaseOutcome.RELEASED_EARLY -> {
@@ -393,7 +393,7 @@ private suspend fun AwaitPointerEventScope.handlePttGesture(
     }
     val started = callbacks.onPress()
     val holdOutcome = try {
-        awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onDrivingSwipeProgress)
+        awaitHoldReleaseOrSwipeUp(pointerId, downPos, slopPx, thresholdPx, callbacks.onHandsFreeSwipeProgress)
     } catch (ce: CancellationException) {
         if (started) callbacks.onRelease(false)
         throw ce
@@ -401,7 +401,7 @@ private suspend fun AwaitPointerEventScope.handlePttGesture(
     if (!started) return
     if (holdOutcome == GesturePhaseOutcome.SWIPED_UP) {
         callbacks.onRelease(false)
-        callbacks.onEnterDrivingMode()
+        callbacks.onEnterHandsFreeMode()
         return
     }
     val heldMs = SystemClock.uptimeMillis() - downAt
@@ -425,7 +425,7 @@ private suspend fun AwaitPointerEventScope.awaitInitialDisambiguation(
     downPos: Offset,
     slopPx: Float,
     thresholdPx: Float,
-    onDrivingSwipeProgress: (Float) -> Unit,
+    onHandsFreeSwipeProgress: (Float) -> Unit,
 ): GesturePhaseOutcome {
     var draggingUp = false
     val deadline = SystemClock.uptimeMillis() + PTT_SWIPE_DISAMBIGUATION_MS
@@ -439,15 +439,15 @@ private suspend fun AwaitPointerEventScope.awaitInitialDisambiguation(
         }
         val event = withTimeoutOrNull(waitMs) { awaitPointerEvent(PointerEventPass.Main) }
             ?: run {
-                onDrivingSwipeProgress(0f)
+                onHandsFreeSwipeProgress(0f)
                 return GesturePhaseOutcome.HELD_TO_START_PTT
             }
         val change = event.activeChangeOrNull(pointerId) ?: return GesturePhaseOutcome.CANCELLED
         val upwardPx = downPos.y - change.position.y
         val dx = change.position.x - downPos.x
-        val progress = drivingModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx)
-        onDrivingSwipeProgress(progress)
-        if (isDrivingModeSwipeUp(upwardPx, dx, thresholdPx)) {
+        val progress = handsFreeModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx)
+        onHandsFreeSwipeProgress(progress)
+        if (isHandsFreeModeSwipeUp(upwardPx, dx, thresholdPx)) {
             change.consume()
             return GesturePhaseOutcome.SWIPED_UP
         }
@@ -457,7 +457,7 @@ private suspend fun AwaitPointerEventScope.awaitInitialDisambiguation(
             return if (draggingUp) GesturePhaseOutcome.CANCELLED else GesturePhaseOutcome.RELEASED_EARLY
         }
         if (!change.pressed) return GesturePhaseOutcome.CANCELLED
-        if (draggingUp || isInDrivingSwipeUpCone(upwardPx, dx)) {
+        if (draggingUp || isInHandsFreeSwipeUpCone(upwardPx, dx)) {
             change.consume()
         } else if (wasConsumedInFinalPass(pointerId)) {
             return GesturePhaseOutcome.CANCELLED
@@ -470,15 +470,15 @@ private suspend fun AwaitPointerEventScope.awaitHoldReleaseOrSwipeUp(
     downPos: Offset,
     slopPx: Float,
     thresholdPx: Float,
-    onDrivingSwipeProgress: (Float) -> Unit,
+    onHandsFreeSwipeProgress: (Float) -> Unit,
 ): GesturePhaseOutcome {
     while (true) {
         val event = awaitPointerEvent(PointerEventPass.Main)
         val change = event.activeChangeOrNull(pointerId) ?: return GesturePhaseOutcome.CANCELLED
         val upwardPx = downPos.y - change.position.y
         val dx = change.position.x - downPos.x
-        onDrivingSwipeProgress(drivingModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx))
-        if (isDrivingModeSwipeUp(upwardPx, dx, thresholdPx)) {
+        onHandsFreeSwipeProgress(handsFreeModeSwipeProgress(upwardPx, dx, slopPx, thresholdPx))
+        if (isHandsFreeModeSwipeUp(upwardPx, dx, thresholdPx)) {
             change.consume()
             return GesturePhaseOutcome.SWIPED_UP
         }

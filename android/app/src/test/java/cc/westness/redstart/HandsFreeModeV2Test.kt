@@ -39,15 +39,15 @@ import uniffi.redstart_core.UserQuestionOptionInfo
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-class DrivingModeV2Test {
+class HandsFreeModeV2Test {
     @get:Rule
     @Suppress("DEPRECATION")
     val composeRule = createComposeRule()
 
-    private class FakeEarconSink : DrivingEarconSink {
-        val played = mutableListOf<DrivingEarcon>()
+    private class FakeEarconSink : HandsFreeEarconSink {
+        val played = mutableListOf<HandsFreeEarcon>()
         var released = false
-        override fun play(earcon: DrivingEarcon) {
+        override fun play(earcon: HandsFreeEarcon) {
             played += earcon
         }
         override fun release() {
@@ -55,7 +55,7 @@ class DrivingModeV2Test {
         }
     }
 
-    private class FakeBargeInController : DrivingBargeInController {
+    private class FakeBargeInController : HandsFreeBargeInController {
         override var isMonitoring: Boolean = false
         var startCount = 0
         var stopCount = 0
@@ -98,8 +98,8 @@ class DrivingModeV2Test {
     fun earconCatalogMapsEveryCueToBundledOggAssetWithBoundedGainAndGrace() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val seenResIds = mutableSetOf<Int>()
-        for (earcon in DrivingEarcon.entries) {
-            val spec = DrivingEarconCatalog.specFor(earcon)
+        for (earcon in HandsFreeEarcon.entries) {
+            val spec = HandsFreeEarconCatalog.specFor(earcon)
             assertTrue("Expected unique raw resource for $earcon", seenResIds.add(spec.rawResId))
             assertTrue("Expected audible bounded volume for $earcon, got ${spec.volume}", spec.volume in 0.3f..1.0f)
             assertTrue("Expected barge-in grace >= 500ms for $earcon", spec.bargeInGraceMs >= 500L)
@@ -111,7 +111,7 @@ class DrivingModeV2Test {
 
     @Test
     fun bargeInDetectorSuppressesGraceAndNoiseSpikesAndTriggersOnSustainedSpeech() {
-        val detector = DrivingBargeInDetector(BargeInConfig.HARDWARE_AEC)
+        val detector = HandsFreeBargeInDetector(BargeInConfig.HARDWARE_AEC)
         detector.reset(nowMs = 1_000L)
 
         // Loud TTS onset during 800ms grace window must never trigger.
@@ -158,9 +158,9 @@ class DrivingModeV2Test {
         assertFalse(detector.onRmsFrame(0.60f, 3_560L))
 
         // RMS calculation helper bounds and accuracy check.
-        assertEquals(0f, DrivingBargeInDetector.computeNormalizedRms(ShortArray(0), 0), 0.0001f)
+        assertEquals(0f, HandsFreeBargeInDetector.computeNormalizedRms(ShortArray(0), 0), 0.0001f)
         val halfScale = ShortArray(320) { (Short.MAX_VALUE / 2).toShort() }
-        assertEquals(0.5f, DrivingBargeInDetector.computeNormalizedRms(halfScale, halfScale.size), 0.01f)
+        assertEquals(0.5f, HandsFreeBargeInDetector.computeNormalizedRms(halfScale, halfScale.size), 0.01f)
     }
 
     @Test
@@ -174,27 +174,27 @@ class DrivingModeV2Test {
             title = "Run `cargo test`",
             options = listOf(allowOnce, allowAlways, deny),
         )
-        val permPlan = DrivingVoiceElicitation.classify(perm) as DrivingInteractivePlan.PermissionApproval
-        val spoken = DrivingVoiceElicitation.formatSpokenPrompt(permPlan)
+        val permPlan = HandsFreeVoiceElicitation.classify(perm) as HandsFreeInteractivePlan.PermissionApproval
+        val spoken = HandsFreeVoiceElicitation.formatSpokenPrompt(permPlan)
         assertTrue(spoken.contains("Run cargo test"))
         assertTrue(spoken.contains("allow, allow always, or deny"))
 
         // Ambiguous "yes" / "allow" strictly maps to allow_once (never escalates to allow_always).
-        val yesAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "Yes, go ahead") as DrivingVoiceAnswer.ResolvePermission
+        val yesAns = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "Yes, go ahead") as HandsFreeVoiceAnswer.ResolvePermission
         assertEquals(allowOnce, yesAns.option)
-        val allowAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "allow") as DrivingVoiceAnswer.ResolvePermission
+        val allowAns = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "allow") as HandsFreeVoiceAnswer.ResolvePermission
         assertEquals(allowOnce, allowAns.option)
 
         // Explicit "allow always" maps to allow_always.
-        val alwaysAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "allow always") as DrivingVoiceAnswer.ResolvePermission
+        val alwaysAns = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "allow always") as HandsFreeVoiceAnswer.ResolvePermission
         assertEquals(allowAlways, alwaysAns.option)
 
         // Negated allow MUST map to deny, never allow!
-        val dontAllowAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "don't allow") as DrivingVoiceAnswer.ResolvePermission
+        val dontAllowAns = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "don't allow") as HandsFreeVoiceAnswer.ResolvePermission
         assertEquals(deny, dontAllowAns.option)
-        val noAns = DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "No, deny it") as DrivingVoiceAnswer.ResolvePermission
+        val noAns = HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "No, deny it") as HandsFreeVoiceAnswer.ResolvePermission
         assertEquals(deny, noAns.option)
-        assertEquals(DrivingVoiceAnswer.RepeatPrompt, DrivingVoiceElicitation.parseVoiceAnswer(permPlan, "repeat"))
+        assertEquals(HandsFreeVoiceAnswer.RepeatPrompt, HandsFreeVoiceElicitation.parseVoiceAnswer(permPlan, "repeat"))
 
         // Single-choice enum elicitation supports numbers, ordinals, label match, and cancel.
         val enumItem = TimelineItem.Elicitation(
@@ -217,18 +217,18 @@ class DrivingModeV2Test {
                 ),
             ),
         )
-        val enumPlan = DrivingVoiceElicitation.classify(enumItem) as DrivingInteractivePlan.SingleChoiceQuestion
-        val pick2 = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "option two") as DrivingVoiceAnswer.ResolveElicitation
+        val enumPlan = HandsFreeVoiceElicitation.classify(enumItem) as HandsFreeInteractivePlan.SingleChoiceQuestion
+        val pick2 = HandsFreeVoiceElicitation.parseVoiceAnswer(enumPlan, "option two") as HandsFreeVoiceAnswer.ResolveElicitation
         assertEquals("accept", pick2.action)
         assertTrue(pick2.contentJson?.contains("\"prod\"") == true)
-        val pickRec = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "recommended") as DrivingVoiceAnswer.ResolveElicitation
+        val pickRec = HandsFreeVoiceElicitation.parseVoiceAnswer(enumPlan, "recommended") as HandsFreeVoiceAnswer.ResolveElicitation
         assertTrue(pickRec.contentJson?.contains("\"staging\"") == true)
-        val pickCancel = DrivingVoiceElicitation.parseVoiceAnswer(enumPlan, "cancel") as DrivingVoiceAnswer.ResolveElicitation
+        val pickCancel = HandsFreeVoiceElicitation.parseVoiceAnswer(enumPlan, "cancel") as HandsFreeVoiceAnswer.ResolveElicitation
         assertEquals("cancel", pickCancel.action)
 
         // Screen-only safety classification: URL, sensitive password/API key, multi-field, multiSelect, >5 options.
         val urlItem = TimelineItem.Elicitation(id = "el-url", requestIdJson = "8", mode = "url", message = "Sign in", url = "https://example.com")
-        assertTrue(DrivingVoiceElicitation.classify(urlItem) is DrivingInteractivePlan.ScreenOnly)
+        assertTrue(HandsFreeVoiceElicitation.classify(urlItem) is HandsFreeInteractivePlan.ScreenOnly)
 
         val secretItem = TimelineItem.Elicitation(
             id = "el-sec",
@@ -237,7 +237,7 @@ class DrivingModeV2Test {
             message = "Enter credentials",
             fields = listOf(ElicitationFieldInfo("api_key", "API Key", null, "enum", true, listOf(ElicitationOptionInfo("a", "A", null)), null)),
         )
-        assertTrue(DrivingVoiceElicitation.classify(secretItem) is DrivingInteractivePlan.ScreenOnly)
+        assertTrue(HandsFreeVoiceElicitation.classify(secretItem) is HandsFreeInteractivePlan.ScreenOnly)
 
         val multiField = TimelineItem.Elicitation(
             id = "el-multi",
@@ -249,7 +249,7 @@ class DrivingModeV2Test {
                 ElicitationFieldInfo("b", "B", null, "boolean", true, emptyList(), null),
             ),
         )
-        assertTrue(DrivingVoiceElicitation.classify(multiField) is DrivingInteractivePlan.ScreenOnly)
+        assertTrue(HandsFreeVoiceElicitation.classify(multiField) is HandsFreeInteractivePlan.ScreenOnly)
 
         val multiSelectPerm = TimelineItem.Permission(
             id = "p-ms",
@@ -265,7 +265,7 @@ class DrivingModeV2Test {
                 ),
             ),
         )
-        assertTrue(DrivingVoiceElicitation.classify(multiSelectPerm) is DrivingInteractivePlan.ScreenOnly)
+        assertTrue(HandsFreeVoiceElicitation.classify(multiSelectPerm) is HandsFreeInteractivePlan.ScreenOnly)
     }
 
     @Test
@@ -287,7 +287,7 @@ class DrivingModeV2Test {
                 isSpeaking = true,
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
             ),
         )
         val voice = VoiceController(app)
@@ -311,8 +311,8 @@ class DrivingModeV2Test {
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
             // Voice state reports speaking -> barge-in monitor must arm automatically.
-            coordinator.syncDrivingModeState()
-            assertTrue("Barge-in monitor must arm while Driving Mode is speaking", bargeIn.isMonitoring)
+            coordinator.syncHandsFreeModeState()
+            assertTrue("Barge-in monitor must arm while Hands-Free Mode is speaking", bargeIn.isMonitoring)
 
             // Driver starts talking over TTS -> stops TTS, cancels turn, plays INTERRUPTED, opens SpeechRecognizer.
             bargeIn.simulateSpeechBargeIn()
@@ -322,7 +322,7 @@ class DrivingModeV2Test {
             assertFalse("TTS must stop on barge-in", state.value.isSpeaking)
             assertEquals("Active streaming turn must be cancelled on barge-in", 1, turnCancelled)
             assertTrue("SpeechRecognizer must open immediately on barge-in", state.value.isListening)
-            assertTrue("INTERRUPTED earcon must play on barge-in", DrivingEarcon.INTERRUPTED in earcons.played)
+            assertTrue("INTERRUPTED earcon must play on barge-in", HandsFreeEarcon.INTERRUPTED in earcons.played)
 
             // Deliver the driver's interrupting prompt -> holds pause grace so pauses don't cut off, then dispatches cleanly.
             val shadowRec = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
@@ -331,11 +331,11 @@ class DrivingModeV2Test {
                     putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("actually check the git log"))
                 },
             )
-            assertTrue("Should hold utterance during Driving Mode pause grace", sentPrompts.isEmpty())
-            assertTrue("Mic should stay open during Driving Mode pause grace", state.value.isListening)
-            ShadowLooper.idleMainLooper(DRIVING_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
+            assertTrue("Should hold utterance during Hands-Free Mode pause grace", sentPrompts.isEmpty())
+            assertTrue("Mic should stay open during Hands-Free Mode pause grace", state.value.isListening)
+            ShadowLooper.idleMainLooper(HANDS_FREE_UTTERANCE_PAUSE_GRACE_MS + 100L, TimeUnit.MILLISECONDS)
             assertEquals(listOf("actually check the git log"), sentPrompts)
-            assertTrue("SENT earcon must play when voice prompt dispatches", DrivingEarcon.SENT in earcons.played)
+            assertTrue("SENT earcon must play when voice prompt dispatches", HandsFreeEarcon.SENT in earcons.played)
         } finally {
             coordinator.release()
             voice.release()
@@ -370,7 +370,7 @@ class DrivingModeV2Test {
                 voiceRepliesEnabled = true,
                 handsFreeEnabled = true,
                 pttAutoSendEnabled = true,
-                isDrivingMode = true,
+                isHandsFreeMode = true,
                 items = listOf(permItem),
             ),
         )
@@ -400,9 +400,9 @@ class DrivingModeV2Test {
         )
         TurnActionBridge.resetForTest(defaultForeground = true)
         try {
-            // 1. Permission arrives in Driving Mode -> plays NEEDS_INPUT and speaks prompt via TTS.
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
-            assertTrue(DrivingEarcon.NEEDS_INPUT in earcons.played)
+            // 1. Permission arrives in Hands-Free Mode -> plays NEEDS_INPUT and speaks prompt via TTS.
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
+            assertTrue(HandsFreeEarcon.NEEDS_INPUT in earcons.played)
             assertTrue("Expected spoken permission prompt in TTS", voice.hasActiveSpeech())
 
             // 2. TTS finishes speaking -> automatically listens for the driver's spoken decision.
@@ -423,7 +423,7 @@ class DrivingModeV2Test {
             )
             assertEquals(listOf(99uL to allowOnce), resolvedPerms)
             assertTrue("Spoken permission answer must NOT be sent as a chat message", sentPrompts.isEmpty())
-            assertTrue(DrivingEarcon.CONFIRMED in earcons.played)
+            assertTrue(HandsFreeEarcon.CONFIRMED in earcons.played)
 
             // 4. Screen-only URL elicitation arrives -> plays SCREEN_ONLY, announces pull-over, does NOT auto-listen.
             val urlEl = TimelineItem.Elicitation(
@@ -434,8 +434,8 @@ class DrivingModeV2Test {
                 url = "https://auth.example.com",
             )
             state.update { it.copy(items = it.items + urlEl, isListening = false) }
-            coordinator.syncDrivingModeState(checkInteractiveItems = true)
-            assertTrue(DrivingEarcon.SCREEN_ONLY in earcons.played)
+            coordinator.syncHandsFreeModeState(checkInteractiveItems = true)
+            assertTrue(HandsFreeEarcon.SCREEN_ONLY in earcons.played)
 
             voice.stopSpeaking()
             coordinator.onSpeechDrained()
@@ -452,26 +452,26 @@ class DrivingModeV2Test {
     }
 
     @Test
-    fun drivingModeOverlayShowsOnlyGlanceableOneToTwoWordStateLabelForEveryPhase() {
+    fun handsFreeModeOverlayShowsOnlyGlanceableOneToTwoWordStateLabelForEveryPhase() {
         val expected = mapOf(
-            DrivingPhase.LISTENING to "Listening",
-            DrivingPhase.THINKING to "Thinking…",
-            DrivingPhase.SPEAKING to "Speaking",
-            DrivingPhase.NEEDS_INPUT to "Needs input",
-            DrivingPhase.PAUSED to "Paused",
-            DrivingPhase.READY to "Ready",
-            DrivingPhase.DISCONNECTED to "Offline",
+            HandsFreePhase.LISTENING to "Listening",
+            HandsFreePhase.THINKING to "Thinking…",
+            HandsFreePhase.SPEAKING to "Speaking",
+            HandsFreePhase.NEEDS_INPUT to "Needs input",
+            HandsFreePhase.PAUSED to "Paused",
+            HandsFreePhase.READY to "Ready",
+            HandsFreePhase.DISCONNECTED to "Offline",
         )
         for ((phase, label) in expected) {
             assertTrue("Label '$label' must be 1-2 words", label.split(' ').size in 1..2)
-            assertEquals(label, drivingPhaseLabel(phase))
+            assertEquals(label, handsFreePhaseLabel(phase))
         }
 
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             RedstartTheme {
-                DrivingModeOverlay(
-                    phase = DrivingPhase.NEEDS_INPUT,
+                HandsFreeModeOverlay(
+                    phase = HandsFreePhase.NEEDS_INPUT,
                     voiceRmsDb = 4f,
                     isPaused = false,
                     onCanvasTap = {},

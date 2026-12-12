@@ -80,7 +80,7 @@ fn all_synced_pref_keys_and_values_strictly_validated() {
     }
 
     for key in [
-        "tip_driving_mode",
+        "tip_hands_free_mode",
         "tip_host_switcher",
         "tip_file_mentions",
         "tip_slash_commands",
@@ -141,9 +141,9 @@ async fn per_tip_lww_sync_merges_independent_dismissals_and_resets() {
     let pool = test_pool().await;
 
     assert!(
-        upsert_synced_pref_lww(&pool, "tip_driving_mode", "used", 100, "host-a")
+        upsert_synced_pref_lww(&pool, "tip_hands_free_mode", "used", 100, "host-a")
             .await
-            .expect("upsert driving_mode")
+            .expect("upsert hands_free_mode")
     );
     assert!(
         upsert_synced_pref_lww(&pool, "tip_host_switcher", "dismissed", 100, "host-b")
@@ -152,19 +152,19 @@ async fn per_tip_lww_sync_merges_independent_dismissals_and_resets() {
     );
     // Invalid value is rejected without overwriting valid state.
     assert!(
-        !upsert_synced_pref_lww(&pool, "tip_driving_mode", "bogus", 999, "host-c")
+        !upsert_synced_pref_lww(&pool, "tip_hands_free_mode", "bogus", 999, "host-c")
             .await
             .expect("reject bogus")
     );
     // Older timestamp does not overwrite newer state.
     assert!(
-        !upsert_synced_pref_lww(&pool, "tip_driving_mode", "active", 50, "host-b")
+        !upsert_synced_pref_lww(&pool, "tip_hands_free_mode", "active", 50, "host-b")
             .await
             .expect("ignore stale reset")
     );
     // Newer Reset Tips timestamp restores "active" across peers.
     assert!(
-        upsert_synced_pref_lww(&pool, "tip_driving_mode", "active", 200, "host-b")
+        upsert_synced_pref_lww(&pool, "tip_hands_free_mode", "active", 200, "host-b")
             .await
             .expect("apply newer reset")
     );
@@ -180,7 +180,7 @@ async fn per_tip_lww_sync_merges_independent_dismissals_and_resets() {
         .map(|p| (p.key, (p.value, p.updated_at)))
         .collect();
     assert_eq!(
-        map.get("tip_driving_mode"),
+        map.get("tip_hands_free_mode"),
         Some(&("active".to_string(), 200))
     );
     assert_eq!(
