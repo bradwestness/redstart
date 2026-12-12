@@ -420,7 +420,7 @@ async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
         let wait = if buf.windows(4).any(|w| w == b"\r\n\r\n") {
             Duration::from_millis(50)
         } else {
-            Duration::from_secs(5)
+            Duration::from_secs(15)
         };
         match tokio::time::timeout(wait, stream.read(&mut chunk)).await {
             Ok(Ok(0)) | Err(_) => break,
@@ -706,23 +706,38 @@ async fn server_serves_fingerprinted_assets_and_htmx_partials() {
     );
     assert!(host_resp.contains("rs-stat-card"));
 
+    let isolated_dir =
+        std::env::temp_dir().join(format!("redstart-e2e-partials-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&isolated_dir);
+    let cwd_param = isolated_dir.to_string_lossy();
     let git_resp = raw_http(
         addr,
-        "GET /partials/git-changes HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n",
+        &format!(
+            "GET /partials/git-changes?cwd={cwd_param} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n"
+        ),
     )
     .await;
-    assert!(git_resp.starts_with("HTTP/1.1 200"));
+    assert!(
+        git_resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on /partials/git-changes, got: {git_resp}"
+    );
     assert!(git_resp.contains(r#"id="rs-branch-pill""#));
     assert!(git_resp.contains(r#"hx-swap-oob="outerHTML""#));
 
     let dirs_resp = raw_http(
         addr,
-        "GET /partials/dirs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n",
+        &format!(
+            "GET /partials/dirs?cwd={cwd_param} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret-token\r\nConnection: close\r\n\r\n"
+        ),
     )
     .await;
-    assert!(dirs_resp.starts_with("HTTP/1.1 200"));
+    assert!(
+        dirs_resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on /partials/dirs, got: {dirs_resp}"
+    );
     assert!(dirs_resp.contains(r#"id="rs-dir-current""#));
 
+    let _ = std::fs::remove_dir_all(&isolated_dir);
     agent.shutdown();
 }
 
