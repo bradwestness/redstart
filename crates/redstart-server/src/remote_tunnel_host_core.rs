@@ -148,10 +148,6 @@ impl HostTunnelCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .closed
     }
-    #[must_use]
-    pub(crate) fn same_instance(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
 
     /// Attaches a fresh or reconnected transport link, returning `(link_gen, frames_to_send)`
     /// containing `HelloAck`, replayed `AcpOut` frames with `seq > after_seq`, and any parked

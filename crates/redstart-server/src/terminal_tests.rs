@@ -101,7 +101,7 @@ async fn close_seals_manager_and_rejects_subsequent_creates_without_spawning() {
         !sentinel.exists(),
         "closed manager must never spawn command"
     );
-    assert!(mgr.state.lock().await.entries.is_empty());
+    assert_eq!(mgr.active_entry_count(), 0);
 }
 
 #[cfg(unix)]
@@ -126,17 +126,18 @@ async fn close_racing_with_concurrent_creates_leaves_zero_entries_and_slots() {
     for t in tasks {
         let _ = t.await;
     }
-    assert!(
-        mgr.state.lock().await.entries.is_empty(),
+    assert_eq!(
+        mgr.active_entry_count(),
+        0,
         "no entries may be inserted into a closed TerminalManager"
     );
-    // Poll until all monitor tasks finish dropping their permits.
+    // Poll until all monitor tasks finish freeing their capacity slots.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while mgr.slots.available_permits() < MAX_CONCURRENT_TERMINALS {
+    while mgr.available_slots() < MAX_CONCURRENT_TERMINALS {
         assert!(
             tokio::time::Instant::now() < deadline,
             "slot permits leaked after close(): available={}",
-            mgr.slots.available_permits()
+            mgr.available_slots()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

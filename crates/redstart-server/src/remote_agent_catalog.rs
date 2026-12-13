@@ -1,6 +1,6 @@
 //! Trusted peer remote-agent discovery and per-session local CWD tracking helpers for Host A.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -162,10 +162,53 @@ pub(crate) async fn record_session_remote_binding(
     .await?;
     Ok(())
 }
+const MAX_PENDING_CREATE_CWDS: usize = 64;
+
+/// Single-task FIFO-bounded table mapping in-flight `session/new` / `session/fork` JSON-RPC IDs
+/// to their requested Host A workspace `cwd` (owned exclusively by `supervise_remote_tunnel`).
+#[derive(Default)]
+pub(crate) struct PendingCreateCwds {
+    order: VecDeque<String>,
+    map: HashMap<String, PathBuf>,
+}
+
+impl PendingCreateCwds {
+    pub(crate) fn insert(&mut self, id_key: String, cwd: PathBuf) {
+        if let Some(slot) = self.map.get_mut(&id_key) {
+            *slot = cwd;
+            return;
+        }
+        while self.map.len() >= MAX_PENDING_CREATE_CWDS {
+            if let Some(evict) = self.order.pop_front() {
+                self.map.remove(&evict);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id_key.clone());
+        self.map.insert(id_key, cwd);
+    }
+
+    pub(crate) fn remove(&mut self, id_key: &str) -> Option<PathBuf> {
+        let removed = self.map.remove(id_key)?;
+        self.order.retain(|k| k != id_key);
+        Some(removed)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.order.clear();
+        self.map.clear();
+    }
+}
+
 pub(crate) fn track_session_cwd_from_outbound(
     line: &str,
     executor: &RemoteWsExecutor,
-    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    pending_create_cwds: &mut PendingCreateCwds,
 ) {
     if !line.contains("\"session/new\"")
         && !line.contains("\"session/load\"")
@@ -201,28 +244,16 @@ pub(crate) fn track_session_cwd_from_outbound(
     } else if matches!(method, "session/new" | "session/fork")
         && let Some(id_key) = val.get("id").and_then(json_id_key)
     {
-        let mut map = pending_create_cwds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= 64
-            && let Some(first_key) = map.keys().next().cloned()
-        {
-            map.remove(&first_key);
-        }
-        map.insert(id_key, cwd);
+        pending_create_cwds.insert(id_key, cwd);
     }
 }
 
 pub(crate) fn bind_created_session_cwd(
     line: &str,
     executor: &RemoteWsExecutor,
-    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    pending_create_cwds: &mut PendingCreateCwds,
 ) {
-    if pending_create_cwds
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_empty()
-    {
+    if pending_create_cwds.is_empty() {
         return;
     }
     let Ok(val) = serde_json::from_str::<Value>(line) else {
@@ -234,10 +265,7 @@ pub(crate) fn bind_created_session_cwd(
     let Some(id_key) = val.get("id").and_then(json_id_key) else {
         return;
     };
-    let cwd = pending_create_cwds
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&id_key);
+    let cwd = pending_create_cwds.remove(&id_key);
     if let Some(cwd) = cwd
         && let Some(sid) = val
             .get("result")
@@ -251,7 +279,7 @@ pub(crate) fn bind_created_session_cwd(
 
 pub(crate) fn fail_unsent_acp_in(
     line: &str,
-    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    pending_create_cwds: &mut PendingCreateCwds,
     st: &crate::agent_supervisor_state::SupervisorState,
     message: &str,
 ) {
@@ -265,10 +293,7 @@ pub(crate) fn fail_unsent_acp_in(
         return;
     };
     if let Some(id_key) = json_id_key(id) {
-        pending_create_cwds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id_key);
+        let _ = pending_create_cwds.remove(&id_key);
     }
     if let Ok(err_line) = serde_json::to_string(&serde_json::json!({
         "jsonrpc": "2.0",

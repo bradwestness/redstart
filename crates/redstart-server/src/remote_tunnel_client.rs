@@ -1,8 +1,6 @@
 //! Host A outbound multiplexed WebSocket tunnel supervisor (`supervise_remote_tunnel`).
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -17,7 +15,8 @@ use crate::agent_supervisor_state::SupervisorState;
 use crate::fleet_client::peer_endpoint_url;
 use crate::fleet_store::FleetPeerRecord;
 use crate::remote_agent_catalog::{
-    RemoteAgentSpec, bind_created_session_cwd, fail_unsent_acp_in, track_session_cwd_from_outbound,
+    PendingCreateCwds, RemoteAgentSpec, bind_created_session_cwd, fail_unsent_acp_in,
+    track_session_cwd_from_outbound,
 };
 use crate::remote_tunnel_client_core::ClientTunnelCore;
 use crate::remote_tunnel_host_core::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_KEEPALIVE_TIMEOUT};
@@ -81,24 +80,23 @@ pub(crate) async fn supervise_remote_tunnel(
     let mut tunnel_id = random_tunnel_id();
     let executor = RemoteWsExecutor::new(spec.default_cwd.clone());
     let mut client_core = ClientTunnelCore::new(Arc::new(executor.clone()));
-    let pending_create_cwds: Arc<Mutex<HashMap<String, PathBuf>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let mut pending_create_cwds = PendingCreateCwds::default();
     let mut backoff = Duration::from_secs(1);
     let mut has_connected_once = false;
-    let reset_for_restart =
-        |tid: &mut String, core: &mut ClientTunnelCore, bo: &mut Duration, conn: &mut bool| {
-            core.cancel_all_in_flight();
-            pending_create_cwds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
-            executor.clear_session_cwds();
-            st.reset_child_state();
-            *tid = random_tunnel_id();
-            *core = ClientTunnelCore::new(Arc::new(executor.clone()));
-            *bo = Duration::from_secs(1);
-            *conn = false;
-        };
+    let reset_for_restart = |tid: &mut String,
+                             core: &mut ClientTunnelCore,
+                             pending_cwds: &mut PendingCreateCwds,
+                             bo: &mut Duration,
+                             conn: &mut bool| {
+        core.cancel_all_in_flight();
+        pending_cwds.clear();
+        executor.clear_session_cwds();
+        st.reset_child_state();
+        *tid = random_tunnel_id();
+        *core = ClientTunnelCore::new(Arc::new(executor.clone()));
+        *bo = Duration::from_secs(1);
+        *conn = false;
+    };
 
     loop {
         if is_shutdown(&shutdown_rx) {
@@ -111,7 +109,7 @@ pub(crate) async fn supervise_remote_tunnel(
             &tunnel_id,
             &executor,
             &client_core,
-            &pending_create_cwds,
+            &mut pending_create_cwds,
             &stdin_rx,
             &mut shutdown_rx,
             &mut restart_rx,
@@ -130,6 +128,7 @@ pub(crate) async fn supervise_remote_tunnel(
                 reset_for_restart(
                     &mut tunnel_id,
                     &mut client_core,
+                    &mut pending_create_cwds,
                     &mut backoff,
                     &mut has_connected_once,
                 );
@@ -158,7 +157,13 @@ pub(crate) async fn supervise_remote_tunnel(
             }
             changed = restart_rx.changed() => {
                 if changed.is_ok() {
-                    reset_for_restart(&mut tunnel_id, &mut client_core, &mut backoff, &mut has_connected_once);
+                    reset_for_restart(
+                        &mut tunnel_id,
+                        &mut client_core,
+                        &mut pending_create_cwds,
+                        &mut backoff,
+                        &mut has_connected_once,
+                    );
                 }
             }
         }
@@ -261,7 +266,7 @@ async fn run_tunnel_once(
     tunnel_id: &str,
     executor: &RemoteWsExecutor,
     client_core: &ClientTunnelCore,
-    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    pending_create_cwds: &mut PendingCreateCwds,
     stdin_rx: &Arc<AsyncMutex<mpsc::Receiver<String>>>,
     shutdown_rx: &mut watch::Receiver<bool>,
     restart_rx: &mut watch::Receiver<u64>,
@@ -306,10 +311,7 @@ async fn run_tunnel_once(
             "Peer reset tunnel session or sequence regressed; resetting local ACP sequence state"
         );
         client_core.reset();
-        pending_create_cwds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        pending_create_cwds.clear();
         st.reset_child_state();
     }
     let (out_tx, mut out_rx) = mpsc::channel::<TunnelFrame>(256);
@@ -440,7 +442,7 @@ fn handle_client_inbound_text(
     text: &str,
     client_core: &ClientTunnelCore,
     executor: &RemoteWsExecutor,
-    pending_create_cwds: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    pending_create_cwds: &mut PendingCreateCwds,
     out_tx: &mpsc::Sender<TunnelFrame>,
     term_mgr: &TerminalManager,
     st: &SupervisorState,

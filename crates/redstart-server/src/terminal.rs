@@ -1,67 +1,74 @@
-use std::collections::{HashMap, VecDeque};
+//! Workstation-side ACP `terminal/*` capability manager (`terminal/create`, `terminal/output`,
+//! `terminal/wait_for_exit`, `terminal/kill`, `terminal/release`).
+//!
+//! All state transitions live in [`crate::terminal_world::TerminalWorld`] behind a single leaf
+//! `std::sync::Mutex` that is never held across `.await` points or blocking process/pipe I/O.
+
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{oneshot, watch};
 use tracing::{debug, warn};
 
 use crate::agent_frame_security::frame_has_json_escapes;
+#[cfg(test)]
+use crate::terminal_world::MAX_CONCURRENT_TERMINALS;
+use crate::terminal_world::{CreateReservation, ExitState, TerminalWorld, WaitForExitHandle};
 
 const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 64 * 1024;
 const MAX_OUTPUT_BYTE_LIMIT: usize = 2 * 1024 * 1024;
-const MAX_CONCURRENT_TERMINALS: usize = 32;
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const KILL_ALL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, Debug)]
-enum ExitState {
-    Running,
-    Exited(Option<i32>),
+struct CreateCommandSpec {
+    command: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    env: Vec<(String, String)>,
+    byte_limit: usize,
 }
 
-struct TerminalEntry {
-    output: VecDeque<u8>,
-    truncated: bool,
-    exit_code: Option<i32>,
-    exited: bool,
-    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    exit_rx: watch::Receiver<ExitState>,
+/// RAII capacity guard ensuring a reserved terminal slot is released if spawn fails, is cancelled
+/// mid-`.await`, or panics before [`Self::finish_terminal`] runs.
+struct SlotReservationGuard {
+    world: Arc<Mutex<TerminalWorld>>,
+    armed: bool,
 }
 
-struct ActiveTerminal {
-    entry: Arc<Mutex<TerminalEntry>>,
-    _slot_permit: Arc<OwnedSemaphorePermit>,
+impl SlotReservationGuard {
+    fn new(world: Arc<Mutex<TerminalWorld>>) -> Self {
+        Self { world, armed: true }
+    }
+
+    fn finish_terminal(mut self, term_id: &str, exit_code: Option<i32>) {
+        self.world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish_terminal(term_id, exit_code);
+        self.armed = false;
+    }
 }
 
-#[derive(Default)]
-struct TerminalState {
-    generation: u64,
-    closed: bool,
-    entries: HashMap<String, ActiveTerminal>,
+impl Drop for SlotReservationGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.world
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .release_reserved_slot();
+        }
+    }
 }
 
 /// Workstation-side ACP `terminal/*` capability manager (`terminal/create`, `terminal/output`,
 /// `terminal/wait_for_exit`, `terminal/kill`, `terminal/release`).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct TerminalManager {
-    next_id: Arc<AtomicU64>,
-    slots: Arc<Semaphore>,
-    state: Arc<Mutex<TerminalState>>,
-}
-
-impl Default for TerminalManager {
-    fn default() -> Self {
-        Self {
-            next_id: Arc::new(AtomicU64::new(0)),
-            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_TERMINALS)),
-            state: Arc::new(Mutex::new(TerminalState::default())),
-        }
-    }
+    world: Arc<Mutex<TerminalWorld>>,
 }
 
 impl TerminalManager {
@@ -86,26 +93,16 @@ impl TerminalManager {
     }
 
     async fn kill_all_inner(&self, close: bool) {
-        let entries: Vec<ActiveTerminal> = {
-            let mut state = self.state.lock().await;
-            if close {
-                state.closed = true;
-            }
-            state.generation = state.generation.wrapping_add(1);
-            state.entries.drain().map(|(_, active)| active).collect()
-        };
-        let mut exit_watchers = Vec::with_capacity(entries.len());
-        for active in entries {
-            let mut guard = active.entry.lock().await;
-            exit_watchers.push(guard.exit_rx.clone());
-            if let Some(tx) = guard.kill_tx.take() {
-                let _ = tx.send(());
-            }
-            drop(guard);
-            drop(active);
+        let batch = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain_for_reset(close);
+        for tx in batch.kill_txs {
+            let _ = tx.send(());
         }
         let _ = tokio::time::timeout(KILL_ALL_WAIT_TIMEOUT, async {
-            for mut exit_rx in exit_watchers {
+            for mut exit_rx in batch.exit_watchers {
                 let _ = exit_rx
                     .wait_for(|state| matches!(state, ExitState::Exited(_)))
                     .await;
@@ -122,10 +119,10 @@ impl TerminalManager {
 
         let result = match method.as_str() {
             "terminal/create" => self.handle_create(&params).await,
-            "terminal/output" => self.handle_output(&params).await,
+            "terminal/output" => self.handle_output(&params),
             "terminal/wait_for_exit" => self.handle_wait_for_exit(&params).await,
-            "terminal/kill" => self.handle_kill(&params).await,
-            "terminal/release" => self.handle_release(&params).await,
+            "terminal/kill" => self.handle_kill(&params),
+            "terminal/release" => self.handle_release(&params),
             other => Err(format!("Unsupported terminal method: {other}")),
         };
 
@@ -140,114 +137,54 @@ impl TerminalManager {
         Some(response.to_string())
     }
 
-    #[allow(clippy::too_many_lines)]
+    fn reserve_slot(&self) -> Result<(CreateReservation, SlotReservationGuard), String> {
+        let reservation = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .begin_create()?;
+        Ok((
+            reservation,
+            SlotReservationGuard::new(Arc::clone(&self.world)),
+        ))
+    }
+
     async fn handle_create(&self, params: &Value) -> Result<Value, String> {
-        let start_gen = {
-            let state = self.state.lock().await;
-            if state.closed {
-                return Err("terminal manager is closed".to_owned());
-            }
-            state.generation
-        };
-        let slot_permit = Arc::new(Arc::clone(&self.slots).try_acquire_owned().map_err(|_| {
-            format!(
-                "maximum concurrent terminals ({MAX_CONCURRENT_TERMINALS}) reached; release completed terminals first"
-            )
-        })?);
-
-        let command = params
-            .get("command")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing command".to_owned())?;
-        let args: Vec<String> =
-            params
-                .get("args")
-                .and_then(Value::as_array)
-                .map_or_default(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                });
-        let cwd = params.get("cwd").and_then(Value::as_str);
-        let byte_limit = params
-            .get("outputByteLimit")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(DEFAULT_OUTPUT_BYTE_LIMIT)
-            .clamp(1024, MAX_OUTPUT_BYTE_LIMIT);
-
-        let mut cmd = Command::new(command);
-        cmd.args(&args)
-            .env_remove("REDSTART_TOKEN")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        if let Some(dir) = cwd
-            && !dir.is_empty()
-        {
-            cmd.current_dir(dir);
-        }
-        if let Some(env_arr) = params.get("env").and_then(Value::as_array) {
-            for item in env_arr {
-                if let (Some(k), Some(v)) = (
-                    item.get("name").and_then(Value::as_str),
-                    item.get("value").and_then(Value::as_str),
-                ) {
-                    cmd.env(k, v);
-                }
-            }
-        }
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| format!("failed spawning `{command}`: {err}"))?;
+        let (reservation, slot_guard) = self.reserve_slot()?;
+        let spec = parse_create_spec(params)?;
+        let mut child = spawn_terminal_command(&spec)?;
         let child_pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        let seq = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let term_id = format!("term-{seq}");
-        let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let (exit_tx, exit_rx) = watch::channel(ExitState::Running);
 
-        let entry = Arc::new(Mutex::new(TerminalEntry {
-            output: VecDeque::new(),
-            truncated: false,
-            exit_code: None,
-            exited: false,
-            kill_tx: Some(kill_tx),
-            exit_rx,
-        }));
+        let committed = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .commit_create(reservation, spec.byte_limit, kill_tx, exit_rx);
 
-        {
-            let mut state = self.state.lock().await;
-            if state.closed || state.generation != start_gen {
-                drop(state);
-                terminate_child_tree(&mut child, child_pid).await;
-                let _ = child.wait().await;
-                return Err("terminal manager was reset while spawning command".to_owned());
-            }
-            state.entries.insert(
-                term_id.clone(),
-                ActiveTerminal {
-                    entry: Arc::clone(&entry),
-                    _slot_permit: Arc::clone(&slot_permit),
-                },
-            );
-        }
+        let Ok(term_id) = committed else {
+            terminate_child_tree(&mut child, child_pid).await;
+            let _ = child.wait().await;
+            drop(slot_guard);
+            return Err("terminal manager was reset while spawning command".to_owned());
+        };
 
-        debug!(terminal_id = %term_id, command, ?args, "Spawned ACP terminal command");
+        debug!(
+            terminal_id = %term_id,
+            command = %spec.command,
+            args = ?spec.args,
+            "Spawned ACP terminal command"
+        );
 
-        let mut stdout_task = spawn_pipe_reader(stdout, Arc::clone(&entry), byte_limit);
-        let mut stderr_task = spawn_pipe_reader(stderr, Arc::clone(&entry), byte_limit);
+        let mut stdout_task = spawn_pipe_reader(stdout, Arc::clone(&self.world), term_id.clone());
+        let mut stderr_task = spawn_pipe_reader(stderr, Arc::clone(&self.world), term_id.clone());
+        let monitor_term_id = term_id.clone();
 
         tokio::spawn(async move {
-            let monitor_permit = slot_permit;
             let status = tokio::select! {
                 res = child.wait() => res.ok(),
                 _ = &mut kill_rx => {
@@ -262,35 +199,31 @@ impl TerminalManager {
                 drain_or_abort(&mut stderr_task),
             );
             let exit_code = status.and_then(|s| s.code());
-            {
-                let mut guard = entry.lock().await;
-                guard.exited = true;
-                guard.exit_code = exit_code;
-                guard.kill_tx = None;
-            }
-            drop(monitor_permit);
+            slot_guard.finish_terminal(&monitor_term_id, exit_code);
             let _ = exit_tx.send(ExitState::Exited(exit_code));
         });
 
         Ok(json!({ "terminalId": term_id }))
     }
 
-    async fn handle_output(&self, params: &Value) -> Result<Value, String> {
+    fn handle_output(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
-        let entry = self.get_entry(&term_id).await?;
-        let guard = entry.lock().await;
-        let bytes: Vec<u8> = guard.output.iter().copied().collect();
-        let output = String::from_utf8_lossy(&bytes).into_owned();
+        let snap = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read_output(&term_id)?;
+        let output = String::from_utf8_lossy(&snap.bytes).into_owned();
         let mut out = json!({
             "output": output,
-            "truncated": guard.truncated,
+            "truncated": snap.truncated,
         });
-        if guard.exited
+        if snap.exited
             && let Some(obj) = out.as_object_mut()
         {
             obj.insert(
                 "exitStatus".to_owned(),
-                json!({ "exitCode": guard.exit_code }),
+                json!({ "exitCode": snap.exit_code }),
             );
         }
         Ok(out)
@@ -298,13 +231,14 @@ impl TerminalManager {
 
     async fn handle_wait_for_exit(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
-        let entry = self.get_entry(&term_id).await?;
-        let mut exit_rx = {
-            let guard = entry.lock().await;
-            if guard.exited {
-                return Ok(json!({ "exitCode": guard.exit_code }));
-            }
-            guard.exit_rx.clone()
+        let handle = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepare_wait_for_exit(&term_id)?;
+        let mut exit_rx = match handle {
+            WaitForExitHandle::AlreadyExited(code) => return Ok(json!({ "exitCode": code })),
+            WaitForExitHandle::Pending(rx) => rx,
         };
         let waited = exit_rx
             .wait_for(|state| matches!(state, ExitState::Exited(_)))
@@ -316,44 +250,126 @@ impl TerminalManager {
             });
         let exit_code = match waited {
             Some(code) => code,
-            None => entry.lock().await.exit_code,
+            None => self
+                .world
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .exit_code(&term_id),
         };
         Ok(json!({ "exitCode": exit_code }))
     }
 
-    async fn handle_kill(&self, params: &Value) -> Result<Value, String> {
+    fn handle_kill(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
-        let entry = self.get_entry(&term_id).await?;
-        let mut guard = entry.lock().await;
-        if let Some(tx) = guard.kill_tx.take() {
+        let kill_tx = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_kill_sender(&term_id)?;
+        if let Some(tx) = kill_tx {
             let _ = tx.send(());
         }
         Ok(json!({}))
     }
 
-    async fn handle_release(&self, params: &Value) -> Result<Value, String> {
+    fn handle_release(&self, params: &Value) -> Result<Value, String> {
         let term_id = extract_terminal_id(params)?;
-        let removed = self.state.lock().await.entries.remove(&term_id);
-        if let Some(active) = removed {
-            let mut guard = active.entry.lock().await;
-            if let Some(tx) = guard.kill_tx.take() {
-                let _ = tx.send(());
-            }
-        } else {
+        let outcome = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release(&term_id);
+        if let Some(tx) = outcome.kill_tx {
+            let _ = tx.send(());
+        }
+        if !outcome.existed {
             warn!(terminal_id = %term_id, "Release requested for unknown terminalId");
         }
         Ok(json!({}))
     }
 
-    async fn get_entry(&self, term_id: &str) -> Result<Arc<Mutex<TerminalEntry>>, String> {
-        self.state
+    #[cfg(test)]
+    fn active_entry_count(&self) -> usize {
+        self.world
             .lock()
-            .await
-            .entries
-            .get(term_id)
-            .map(|active| Arc::clone(&active.entry))
-            .ok_or_else(|| format!("unknown terminalId `{term_id}`"))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_entry_count()
     }
+
+    #[cfg(test)]
+    fn available_slots(&self) -> usize {
+        self.world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .available_slots()
+    }
+}
+
+fn parse_create_spec(params: &Value) -> Result<CreateCommandSpec, String> {
+    let command = params
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "missing command".to_owned())?;
+    let args: Vec<String> = params
+        .get("args")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let byte_limit = params
+        .get("outputByteLimit")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(DEFAULT_OUTPUT_BYTE_LIMIT)
+        .clamp(1024, MAX_OUTPUT_BYTE_LIMIT);
+    let mut env = Vec::new();
+    if let Some(env_arr) = params.get("env").and_then(Value::as_array) {
+        for item in env_arr {
+            if let (Some(k), Some(v)) = (
+                item.get("name").and_then(Value::as_str),
+                item.get("value").and_then(Value::as_str),
+            ) {
+                env.push((k.to_owned(), v.to_owned()));
+            }
+        }
+    }
+    Ok(CreateCommandSpec {
+        command,
+        args,
+        cwd,
+        env,
+        byte_limit,
+    })
+}
+
+fn spawn_terminal_command(spec: &CreateCommandSpec) -> Result<tokio::process::Child, String> {
+    let mut cmd = Command::new(&spec.command);
+    cmd.args(&spec.args)
+        .env_remove("REDSTART_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    if let Some(dir) = &spec.cwd {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+    cmd.spawn()
+        .map_err(|err| format!("failed spawning `{}`: {err}", spec.command))
 }
 
 fn parse_terminal_request(line: &str) -> Option<(String, Value, Value)> {
@@ -408,8 +424,8 @@ fn extract_terminal_id(params: &Value) -> Result<String, String> {
 
 fn spawn_pipe_reader<R>(
     pipe: Option<R>,
-    entry: Arc<Mutex<TerminalEntry>>,
-    byte_limit: usize,
+    world: Arc<Mutex<TerminalWorld>>,
+    term_id: String,
 ) -> tokio::task::JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -421,30 +437,13 @@ where
                 if n == 0 {
                     break;
                 }
-                append_output(&entry, &buf[..n], byte_limit).await;
+                world
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .append_output(&term_id, &buf[..n]);
             }
         }
     })
-}
-
-async fn append_output(entry: &Arc<Mutex<TerminalEntry>>, chunk: &[u8], limit: usize) {
-    let mut guard = entry.lock().await;
-    if chunk.len() >= limit {
-        guard.output.clear();
-        guard.output.extend(&chunk[chunk.len() - limit..]);
-        guard.truncated = true;
-        return;
-    }
-    let overflow = guard
-        .output
-        .len()
-        .saturating_add(chunk.len())
-        .saturating_sub(limit);
-    if overflow > 0 {
-        guard.output.drain(..overflow);
-        guard.truncated = true;
-    }
-    guard.output.extend(chunk);
 }
 
 #[cfg(test)]

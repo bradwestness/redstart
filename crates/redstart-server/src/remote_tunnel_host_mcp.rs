@@ -1,9 +1,6 @@
 //! Host B loopback-only reverse workspace MCP endpoint (`POST /mcp/remote-ws/{mcp_token}`),
 //! per-tunnel JSON-RPC ID rewriting + session ownership enforcement, and local-permission guard.
 
-use std::collections::HashSet;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -19,20 +16,18 @@ use crate::agent_mcp_inject::{
 };
 use crate::auth::RequestAuth;
 use crate::remote_tunnel_host_registry::{
-    ForwarderContext, HostTunnelSession, MAX_PENDING_TUNNEL_REQS, PendingTunnelReq,
-    RemoteTunnelHostRegistry,
+    ForwarderContext, HostTunnelSession, RemoteTunnelHostRegistry,
 };
 use crate::remote_tunnel_proto::{
     REMOTE_WS_MCP_NAME, REMOTE_WS_SYSTEM_PROMPT, is_idempotent_ws_tool, is_known_ws_tool,
     remote_ws_tool_definitions,
 };
+pub(crate) use crate::remote_tunnel_registry_world::REMOTE_TUNNEL_RPC_PREFIX;
 use crate::remote_ws_permission::should_auto_deny_local_host_permission;
 use crate::server::{RouterState, has_proxy_headers, is_strict_loopback_host};
 
-pub(crate) const REMOTE_TUNNEL_RPC_PREFIX: &str = "rt-";
 const WS_RPC_TIMEOUT: Duration = Duration::from_secs(130);
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-const MAX_OWNED_SESSIONS_PER_TUNNEL: usize = 64;
 /// Rewrites an inbound `AcpIn` frame for Host B's shared local `AgentHandle`:
 /// - Enforces session ownership on session-scoped RPCs (`session/load`, `session/prompt`, etc.)
 /// - Rewrites every request `id` to a unique per-tunnel wire ID (`rt-<prefix>-<seq>`) so
@@ -72,7 +67,7 @@ pub(crate) fn prepare_acp_in_for_host_agent(
             .and_then(|p| p.get("sessionId"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-        && !registry.is_session_owned_by(&session.tunnel_id, sid)
+        && !registry.is_session_owned_by(&session.tunnel_id, session.instance_id, sid)
     {
         if let Some(req_id) = orig_id {
             let err = json!({
@@ -103,7 +98,7 @@ pub(crate) fn prepare_acp_in_for_host_agent(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
-        let token = registry.issue_mcp_token(session, existing_sid);
+        let token = registry.issue_mcp_token(session, existing_sid)?;
         if matches!(m, "session/new" | "session/fork") {
             create_mcp_token = Some(token.clone());
         }
@@ -117,28 +112,8 @@ pub(crate) fn prepare_acp_in_for_host_agent(
     if let Some(orig) = orig_id
         && method.is_some()
     {
-        let seq = session.req_seq.fetch_add(1, Ordering::Relaxed);
-        let wid = format!("{REMOTE_TUNNEL_RPC_PREFIX}{}-{seq}", session.wire_prefix);
         let is_session_list = method.as_deref() == Some("session/list");
-        {
-            let mut map = session
-                .pending_reqs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if map.len() >= MAX_PENDING_TUNNEL_REQS
-                && let Some(evict) = map.keys().next().cloned()
-            {
-                map.remove(&evict);
-            }
-            map.insert(
-                wid.clone(),
-                PendingTunnelReq {
-                    orig_id: orig,
-                    create_mcp_token,
-                    is_session_list,
-                },
-            );
-        }
+        let wid = session.register_pending_req(orig, create_mcp_token, is_session_list);
         val["id"] = Value::String(wid.clone());
         wire_id = Some(wid);
     }
@@ -218,20 +193,10 @@ pub(crate) fn spawn_agent_stdout_forwarder(ctx: ForwarderContext) -> JoinHandle<
                             current_gen = *gen_rx.borrow(),
                             "Host B local ACP agent restarted; expiring remote tunnel session"
                         );
-                        ctx.pending_reqs
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clear();
-                        ctx.owned_sessions
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clear();
-                        ctx.forwarded_agent_reqs
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clear();
+                        ctx.clear_routing();
                         ctx.registry.expire_on_agent_restart(
                             &ctx.tunnel_id,
+                            ctx.instance_id,
                             &ctx.core,
                             "Host B local ACP agent restarted; reconnect required",
                         );
@@ -262,31 +227,25 @@ async fn forward_host_stdout_frame(ctx: &ForwarderContext, line: String) {
     if method.is_none()
         && let Some(wid) = val.get("id").and_then(Value::as_str)
     {
-        let matched = ctx
-            .pending_reqs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(wid);
-        if let Some(pending) = matched {
+        if let Some(pending) = ctx.take_pending_req(wid) {
             if let Some(tok) = pending.create_mcp_token
                 && let Some(sid) = val
                     .get("result")
                     .and_then(|r| r.get("sessionId"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                && ctx.registry.claim_session_owner(&ctx.tunnel_id, sid)
+                && ctx
+                    .registry
+                    .claim_session_owner(&ctx.tunnel_id, ctx.instance_id, sid)
             {
                 ctx.registry.bind_mcp_token_session(&tok, sid.to_owned());
-                let mut set = ctx
-                    .owned_sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if set.len() < MAX_OWNED_SESSIONS_PER_TUNNEL {
-                    set.insert(sid.to_owned());
-                }
             }
             if pending.is_session_list {
-                filter_session_list_response(&mut val, &ctx.owned_sessions);
+                ctx.registry.filter_session_list_response(
+                    &ctx.tunnel_id,
+                    ctx.instance_id,
+                    &mut val,
+                );
             }
             val["id"] = pending.orig_id;
             if let Ok(restored) = serde_json::to_string(&val) {
@@ -300,10 +259,8 @@ async fn forward_host_stdout_frame(ctx: &ForwarderContext, line: String) {
         .and_then(|p| p.get("sessionId"))
         .and_then(Value::as_str);
     let is_owned = sid.is_some_and(|s| {
-        ctx.owned_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(s)
+        ctx.registry
+            .is_session_owned_by(&ctx.tunnel_id, ctx.instance_id, s)
     });
     if !is_owned {
         return;
@@ -330,35 +287,9 @@ async fn forward_host_stdout_frame(ctx: &ForwarderContext, line: String) {
     if method.is_some()
         && let Some(req_id) = val.get("id")
     {
-        ctx.forwarded_agent_reqs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id);
+        ctx.insert_forwarded_agent_req(req_id);
     }
     ctx.core.push_acp_out(line);
-}
-
-fn filter_session_list_response(val: &mut Value, owned_sessions: &Arc<Mutex<HashSet<String>>>) {
-    let Some(res_obj) = val.get_mut("result").and_then(Value::as_object_mut) else {
-        return;
-    };
-    let owned = owned_sessions
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut filtered = false;
-    if let Some(sessions) = res_obj.get_mut("sessions").and_then(Value::as_array_mut) {
-        let before = sessions.len();
-        sessions.retain(|entry| {
-            entry
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .is_some_and(|sid| owned.contains(sid))
-        });
-        filtered = sessions.len() != before;
-    }
-    if filtered || owned.is_empty() {
-        res_obj.remove("nextCursor");
-    }
 }
 
 pub(crate) async fn remote_ws_mcp_handler(
