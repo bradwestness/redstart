@@ -207,10 +207,10 @@ impl PromptQueueHandle {
         broadcast_queue_state(&self.phone_action_tx, db, session_id).await;
     }
 
-    fn resolve_agent(&self, agent_id: &str) -> Option<AgentHandle> {
+    pub(crate) fn resolve_agent(&self, agent_id: &str) -> Option<AgentHandle> {
         let trimmed = agent_id.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-            Some(self.registry.default_agent())
+            self.registry.try_default_agent()
         } else {
             self.registry.get_or_spawn(trimmed)
         }

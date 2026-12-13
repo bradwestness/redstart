@@ -195,7 +195,7 @@ pub async fn handle_run_matrix_verify(
     let repo = inspect_source_repo(cwd).await.map_err(|e| e.to_string())?;
     let self_id = current_host_identity();
     let mesh_peers = match ctx.mesh {
-        Some(m) => m.cached_peers().await,
+        Some(m) => m.cached_peers(),
         None => Vec::new(),
     };
 

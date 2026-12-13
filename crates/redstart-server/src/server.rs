@@ -370,7 +370,11 @@ async fn get_state_handler(
     };
     match db.get_client_state().await {
         Ok(mut st) => {
-            let default_cwd = state.app.registry.default_agent().default_cwd();
+            let default_cwd = state
+                .app
+                .registry
+                .try_default_agent()
+                .and_then(|a| a.default_cwd());
             st.active_cwd =
                 crate::session_cwd::sanitize_existing_cwd(st.active_cwd, default_cwd.as_deref());
             Json(st).into_response()
@@ -938,18 +942,6 @@ async fn host_stats_handler(
         .into_response()
 }
 
-fn upgrade_default_agent(
-    ws: WebSocketUpgrade,
-    state: RouterState,
-    auth: &crate::auth::AuthPrincipal,
-    headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> axum::response::Response {
-    let agent = state.app.registry.default_agent();
-    let default_id = state.app.registry.default_id().to_owned();
-    upgrade_for_agent(ws, state, auth, agent, &default_id, headers, query)
-}
-
 async fn root_or_ws_handler(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     State(state): State<RouterState>,
@@ -958,7 +950,7 @@ async fn root_or_ws_handler(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        return upgrade_default_agent(upgrade, state, &auth, &headers, &query);
+        return upgrade_for_agent(upgrade, state, &auth, None, &headers, &query);
     }
     serve_web_ui_with_auth(&state, &auth, &headers, &query, "", "/").into_response()
 }
@@ -971,7 +963,7 @@ async fn acp_root_or_ws_handler(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let Ok(upgrade) = ws {
-        return upgrade_default_agent(upgrade, state, &auth, &headers, &query);
+        return upgrade_for_agent(upgrade, state, &auth, None, &headers, &query);
     }
     serve_web_ui_with_auth(&state, &auth, &headers, &query, "/acp", "/acp/ui").into_response()
 }
@@ -983,7 +975,7 @@ async fn ws_default_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    upgrade_default_agent(ws, state, &auth, &headers, &query)
+    upgrade_for_agent(ws, state, &auth, None, &headers, &query)
 }
 
 async fn ws_named_handler(
@@ -994,31 +986,22 @@ async fn ws_named_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !auth.is_authenticated() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(agent) = state.app.registry.get_or_spawn(&agent_id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            format!("Unknown ACP agent `{agent_id}`"),
-        )
-            .into_response();
-    };
-    upgrade_for_agent(ws, state, &auth, agent, &agent_id, &headers, &query)
+    upgrade_for_agent(ws, state, &auth, Some(&agent_id), &headers, &query)
 }
 
 fn upgrade_for_agent(
     ws: WebSocketUpgrade,
     state: RouterState,
     auth: &crate::auth::AuthPrincipal,
-    agent: AgentHandle,
-    agent_label: &str,
+    requested_agent: Option<&str>,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> axum::response::Response {
+    let agent_id_owned =
+        requested_agent.map_or_else(|| state.app.registry.default_id().to_owned(), str::to_owned);
     if !is_allowed_ws_origin(headers) {
         warn!(
-            agent = agent_label,
+            agent = %agent_id_owned,
             "Rejected cross-origin WebSocket upgrade"
         );
         return StatusCode::FORBIDDEN.into_response();
@@ -1026,6 +1009,21 @@ fn upgrade_for_agent(
     if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let agent = if let Some(agent_id) = requested_agent {
+        let Some(agent) = state.app.registry.get_or_spawn(agent_id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                format!("Unknown ACP agent `{agent_id}`"),
+            )
+                .into_response();
+        };
+        agent
+    } else {
+        let Some(agent) = state.app.registry.try_default_agent() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        agent
+    };
 
     let requested_protocols: Vec<String> = headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -1042,7 +1040,7 @@ fn upgrade_for_agent(
         .unwrap_or("<none>");
 
     info!(
-        agent = agent_label,
+        agent = %agent_id_owned,
         origin,
         protocols = ?requested_protocols,
         "Upgrading ACP WebSocket connection"
@@ -1063,7 +1061,6 @@ fn upgrade_for_agent(
     let connected_clients = state.app.connected_clients;
     let db_cell = Arc::clone(&state.db);
     let prompt_queue = state.prompt_queue;
-    let agent_id_owned = agent_label.to_owned();
 
     ws.on_upgrade(move |socket| {
         handle_socket(

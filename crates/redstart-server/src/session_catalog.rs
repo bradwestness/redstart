@@ -302,9 +302,10 @@ async fn session_catalog_handler(
             return (StatusCode::NOT_FOUND, format!("Unknown ACP agent `{id}`")).into_response();
         };
         (id.to_owned(), handle)
+    } else if let Some(handle) = state.app.registry.try_default_agent() {
+        (state.app.registry.list_agents().default, handle)
     } else {
-        let default_id = state.app.registry.list_agents().default;
-        (default_id, state.app.registry.default_agent())
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
     // Sample `catalog_rev` BEFORE reading agent/DB state so the stamped revision never

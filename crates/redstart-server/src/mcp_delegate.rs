@@ -68,7 +68,10 @@ fn parse_delegate_request<'a>(
         })?;
         (aid.to_owned(), handle)
     } else {
-        (registry.list_agents().default, registry.default_agent())
+        let handle = registry
+            .try_default_agent()
+            .ok_or_else(|| "default ACP agent is unavailable".to_owned())?;
+        (registry.list_agents().default, handle)
     };
     let existing_sid = args
         .get("session_id")

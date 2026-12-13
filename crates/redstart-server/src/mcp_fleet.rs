@@ -272,7 +272,7 @@ async fn load_effective_mcp_peers(
         None => Vec::new(),
     };
     let mesh = match ctx.mesh {
-        Some(m) => m.cached_peers().await,
+        Some(m) => m.cached_peers(),
         None => Vec::new(),
     };
     Ok(crate::mesh_registry::merge_effective_peers(

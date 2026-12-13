@@ -5,12 +5,12 @@
 //! overrides (where manual rows win on display name, `WoL` config, tokens, and `enabled: false`
 //! mutes).
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -22,6 +22,8 @@ use crate::host_manifest::HostManifestResponse;
 use crate::host_peers::{
     is_probeable_tailnet_peer, parse_probe_healthz_json, resolve_own_tailnet_suffix,
 };
+pub use crate::mesh_registry_world::MeshSnapshot;
+use crate::mesh_registry_world::{MeshRegistryWorld, disambiguate_and_sort_mesh_peers};
 
 const MESH_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const MESH_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -97,9 +99,10 @@ impl VerifiedMeshPeer {
 #[derive(Clone)]
 pub struct MeshRegistry {
     auth_cfg: TailscaleAuthConfig,
-    peers: Arc<RwLock<Vec<VerifiedMeshPeer>>>,
-    last_refresh: Arc<RwLock<Option<Instant>>>,
-    refresh_lock: Arc<Mutex<()>>,
+    world: Arc<StdMutex<MeshRegistryWorld>>,
+    snapshot_tx: Arc<watch::Sender<Arc<MeshSnapshot>>>,
+    snapshot_rx: watch::Receiver<Arc<MeshSnapshot>>,
+    refresh_gate: Arc<AsyncMutex<()>>,
 }
 
 /// Drop guard aborting the background mesh refresh task on router shutdown.
@@ -145,12 +148,37 @@ impl Drop for MeshRefreshHandle {
 impl MeshRegistry {
     #[must_use]
     pub fn new(auth_cfg: TailscaleAuthConfig) -> Self {
+        let (world, initial_snap) = MeshRegistryWorld::new();
+        let (snapshot_tx, snapshot_rx) = watch::channel(initial_snap);
         Self {
             auth_cfg,
-            peers: Arc::new(RwLock::new(Vec::new())),
-            last_refresh: Arc::new(RwLock::new(None)),
-            refresh_lock: Arc::new(Mutex::new(())),
+            world: Arc::new(StdMutex::new(world)),
+            snapshot_tx: Arc::new(snapshot_tx),
+            snapshot_rx,
+            refresh_gate: Arc::new(AsyncMutex::new(())),
         }
+    }
+
+    /// Returns the latest immutable atomic mesh snapshot without acquiring any lock.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<MeshSnapshot> {
+        self.snapshot_rx.borrow().clone()
+    }
+
+    /// Subscribes to atomic mesh peer snapshot updates published on every refresh.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Arc<MeshSnapshot>> {
+        self.snapshot_rx.clone()
+    }
+
+    fn commit_snapshot(&self, peers: Vec<VerifiedMeshPeer>, now: Instant) -> Vec<VerifiedMeshPeer> {
+        let mut world = self
+            .world
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snap = world.commit_peers(peers, now);
+        self.snapshot_tx.send_replace(Arc::clone(&snap));
+        snap.peers.clone()
     }
 
     /// Spawns a periodic background refresh loop when Tailscale auth is not disabled.
@@ -184,14 +212,14 @@ impl MeshRegistry {
     }
 
     /// Returns the currently cached verified mesh peers without blocking on network I/O.
-    pub async fn cached_peers(&self) -> Vec<VerifiedMeshPeer> {
-        self.peers.read().await.clone()
+    #[must_use]
+    pub fn cached_peers(&self) -> Vec<VerifiedMeshPeer> {
+        self.snapshot().peers.clone()
     }
 
     /// Directly populates verified mesh peers for deterministic unit/integration tests.
-    pub async fn set_peers_for_test(&self, peers: Vec<VerifiedMeshPeer>) {
-        *self.peers.write().await = peers;
-        *self.last_refresh.write().await = Some(Instant::now());
+    pub fn set_peers_for_test(&self, peers: Vec<VerifiedMeshPeer>) {
+        let _ = self.commit_snapshot(peers, Instant::now());
     }
 
     /// Refreshes verified mesh peers from `tailscale status --json` and sibling `/api/host/manifest`.
@@ -200,24 +228,21 @@ impl MeshRegistry {
             return Vec::new();
         }
         let requested_at = Instant::now();
-        if !force
-            && let Some(last) = *self.last_refresh.read().await
-            && last.elapsed() < MESH_CACHE_TTL
-        {
-            return self.cached_peers().await;
+        if !force {
+            let snap = self.snapshot();
+            if snap.is_within_ttl(requested_at, MESH_CACHE_TTL) {
+                return snap.peers.clone();
+            }
         }
 
-        let _guard = self.refresh_lock.lock().await;
-        if let Some(last) = *self.last_refresh.read().await
-            && (last >= requested_at || (!force && last.elapsed() < MESH_CACHE_TTL))
-        {
-            return self.cached_peers().await;
+        let _guard = self.refresh_gate.lock().await;
+        let snap = self.snapshot();
+        if snap.satisfies_request(requested_at, Instant::now(), force, MESH_CACHE_TTL) {
+            return snap.peers.clone();
         }
 
         let discovered = self.discover_mesh_peers_live().await;
-        *self.peers.write().await = discovered.clone();
-        *self.last_refresh.write().await = Some(Instant::now());
-        discovered
+        self.commit_snapshot(discovered, Instant::now())
     }
 
     async fn discover_mesh_peers_live(&self) -> Vec<VerifiedMeshPeer> {
@@ -248,7 +273,7 @@ impl MeshRegistry {
             .collect();
 
         let self_host_id = Arc::new(current_host_identity().host_id);
-        let mut verified: Vec<VerifiedMeshPeer> = stream::iter(candidates)
+        let verified: Vec<VerifiedMeshPeer> = stream::iter(candidates)
             .map(|peer| {
                 let sid = Arc::clone(&self_host_id);
                 async move { probe_and_verify_mesh_peer(&peer, &sid).await }
@@ -257,41 +282,7 @@ impl MeshRegistry {
             .filter_map(std::future::ready)
             .collect()
             .await;
-        // Disambiguate colliding `host_id` claims across distinct Tailscale DNS names so a
-        // compromised sibling claiming another host's `host_id` + `"000"` name cannot displace it.
-        let mut id_counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        for p in &verified {
-            if p.role != "sandbox" {
-                *id_counts.entry(p.host_id.to_ascii_lowercase()).or_insert(0) += 1;
-            }
-        }
-        for p in &mut verified {
-            if p.role != "sandbox"
-                && id_counts
-                    .get(&p.host_id.to_ascii_lowercase())
-                    .copied()
-                    .unwrap_or(0)
-                    > 1
-            {
-                let digest = crate::fleet_transfer::sha256_hex(p.dns_name.as_bytes());
-                p.host_id = format!("dns-{}", &digest[..12]);
-            }
-        }
-        verified.sort_by(|a, b| {
-            let a_sb = a.role == "sandbox";
-            let b_sb = b.role == "sandbox";
-            a_sb.cmp(&b_sb)
-                .then_with(|| a.dns_name.cmp(&b.dns_name))
-                .then_with(|| {
-                    a.host_name
-                        .to_ascii_lowercase()
-                        .cmp(&b.host_name.to_ascii_lowercase())
-                })
-        });
-        let mut seen_host_ids = std::collections::HashSet::new();
-        verified.retain(|p| seen_host_ids.insert(p.host_id.to_ascii_lowercase()));
-        verified
+        disambiguate_and_sort_mesh_peers(verified)
     }
 }
 
@@ -365,51 +356,76 @@ async fn probe_and_verify_mesh_peer(
         let Ok(manifest) = serde_json::from_slice::<HostManifestResponse>(&manifest_bytes) else {
             continue;
         };
-        // Never trust remote-advertised URLs, tags, or roles: anchor URLs to the verified
-        // HTTPS endpoint we just probed, and derive role/tags solely from local `tailscaled`.
-        let is_sandbox = peer.tags.iter().any(|t| t == "tag:redstart-sandbox");
-        let role = if is_sandbox {
-            "sandbox".to_owned()
-        } else {
-            "host".to_owned()
-        };
-        // For untrusted sandbox peers, anchor BOTH `host_id` and `host_name` solely to local
-        // `tailscaled` metadata so a compromised sandbox cannot spoof a sibling host's identity.
-        let host_id = if is_sandbox {
-            let digest = crate::fleet_transfer::sha256_hex(dns.as_bytes());
-            format!("sb-{}", &digest[..12])
-        } else {
-            let raw_id = manifest.host_id.trim();
-            if !redstart_protocol::is_valid_host_id(raw_id) || raw_id == self_host_id {
-                continue;
-            }
-            raw_id.to_owned()
-        };
-        let host_name = if is_sandbox {
-            // Anchor sandbox display name strictly to the Tailscale coordination-server-uniquified
-            // MagicDNS label rather than self-reported `HostName` (`tailscale set --hostname`).
-            dns.split('.').next().unwrap_or(dns).to_owned()
-        } else {
-            crate::host_identity::sanitize_host_name(Some(&manifest.host_name))
-                .or_else(|| crate::host_identity::sanitize_host_name(Some(&peer.host_name)))
-                .unwrap_or_else(|| dns.split('.').next().unwrap_or(dns).to_owned())
-        };
-        return Some(VerifiedMeshPeer {
-            host_id,
-            host_name,
-            dns_name: dns.to_owned(),
-            web_url: fallback_web,
-            ws_url: fallback_ws,
-            os: manifest.os.clone(),
-            arch: manifest.arch.clone(),
-            role,
-            tags: peer.tags.clone(),
-            tailscale_auth: true,
-            discovered_at: now_epoch_secs(),
-            manifest: Some(manifest),
-        });
+        if let Some(verified) =
+            build_verified_mesh_peer(peer, dns, fallback_web, fallback_ws, self_host_id, manifest)
+        {
+            return Some(verified);
+        }
     }
     None
+}
+
+/// Anchors a probed peer's manifest to locally verified `tailscaled` metadata and HTTPS endpoint
+/// URLs so untrusted sandbox peers (or spoofed manifests) cannot forge `host_id`, `host_name`,
+/// `role`, `tags`, or URLs.
+pub(crate) fn build_verified_mesh_peer(
+    peer: &TailnetPeerEntry,
+    dns: &str,
+    fallback_web: String,
+    fallback_ws: String,
+    self_host_id: &str,
+    mut manifest: HostManifestResponse,
+) -> Option<VerifiedMeshPeer> {
+    let is_sandbox = peer
+        .tags
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case("tag:redstart-sandbox"));
+    let role = if is_sandbox {
+        "sandbox".to_owned()
+    } else {
+        "host".to_owned()
+    };
+    let host_id = if is_sandbox {
+        let digest = crate::fleet_transfer::sha256_hex(dns.as_bytes());
+        format!("sb-{}", &digest[..12])
+    } else {
+        let raw_id = manifest.host_id.trim();
+        if !redstart_protocol::is_valid_host_id(raw_id) || raw_id.eq_ignore_ascii_case(self_host_id)
+        {
+            return None;
+        }
+        raw_id.to_owned()
+    };
+    let host_name = if is_sandbox {
+        // Anchor sandbox display name strictly to the Tailscale coordination-server-uniquified
+        // MagicDNS label rather than self-reported `HostName` (`tailscale set --hostname`).
+        dns.split('.').next().unwrap_or(dns).to_owned()
+    } else {
+        crate::host_identity::sanitize_host_name(Some(&manifest.host_name))
+            .or_else(|| crate::host_identity::sanitize_host_name(Some(&peer.host_name)))
+            .unwrap_or_else(|| dns.split('.').next().unwrap_or(dns).to_owned())
+    };
+    manifest.host_id.clone_from(&host_id);
+    manifest.host_name.clone_from(&host_name);
+    manifest.role.clone_from(&role);
+    manifest.tailnet_dns_name = Some(dns.to_owned());
+    manifest.web_url.clone_from(&fallback_web);
+    manifest.ws_url.clone_from(&fallback_ws);
+    manifest.tailscale_tags.clone_from(&peer.tags);
+    Some(VerifiedMeshPeer {
+        host_id,
+        host_name,
+        dns_name: dns.to_owned(),
+        web_url: fallback_web,
+        ws_url: fallback_ws,
+        os: manifest.os.clone(),
+        arch: manifest.arch.clone(),
+        role,
+        tags: peer.tags.clone(),
+        tailscale_auth: true,
+        discovered_at: now_epoch_secs(),
+        manifest: Some(manifest),
+    })
 }
 
 async fn fetch_bounded_bytes(

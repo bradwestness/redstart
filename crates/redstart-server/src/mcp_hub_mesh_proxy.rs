@@ -92,7 +92,7 @@ pub(crate) async fn resolve_active_remote_mcp_target(
     let clean_id = normalize_hub_server_id(server_id).ok()?;
     let local = list_mcp_hub_servers(pool).await.ok()?;
     let effective = enabled_peers(state).await;
-    let mesh_peers = state.mesh.cached_peers().await;
+    let mesh_peers = state.mesh.cached_peers();
     let overrides = list_remote_mcp_overrides(pool).await.unwrap_or_default();
     let self_id = effective_self_identity(state).host_id;
     let view = resolve_mesh_shared_mcp(&local, &effective, &mesh_peers, &overrides, &self_id);

@@ -139,9 +139,16 @@ pub(crate) async fn fleet_save_peer_html(
         .filter(|s| !s.is_empty());
     let fb = match state.db().await {
         Some(db) => match upsert_fleet_peer(db.pool(), &req).await {
-            Ok(p) if !p.enabled => format!("Muted host '{}'.", p.name),
-            Ok(p) if explicit_toggle.is_some() => format!("Unmuted host '{}'.", p.name),
-            Ok(p) => format!("Saved trusted host '{}'.", p.name),
+            Ok(p) => {
+                let _ = crate::remote_agent_catalog::prune_disabled_remote_agents(&state).await;
+                if !p.enabled {
+                    format!("Muted host '{}'.", p.name)
+                } else if explicit_toggle.is_some() {
+                    format!("Unmuted host '{}'.", p.name)
+                } else {
+                    format!("Saved trusted host '{}'.", p.name)
+                }
+            }
             Err(e) => format!("Could not save host: {e}"),
         },
         None => "Database unavailable.".to_owned(),
@@ -158,8 +165,10 @@ pub(crate) async fn fleet_del_peer_html(
     if let Err(r) = check_auth(&auth) {
         return r;
     }
-    if let Some(db) = state.db().await {
-        let _ = delete_fleet_peer(db.pool(), &id).await;
+    if let Some(db) = state.db().await
+        && delete_fleet_peer(db.pool(), &id).await.unwrap_or(false)
+    {
+        let _ = crate::remote_agent_catalog::prune_disabled_remote_agents(&state).await;
     }
     render_health_response(&state, false, prefix, Some("Removed trusted host.")).await
 }

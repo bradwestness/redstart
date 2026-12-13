@@ -369,7 +369,7 @@ async fn resolve_peer_by_name_or_id(
         .await
         .map_err(|e| format!("failed listing fleet peers: {e}"))?;
     let mesh_peers = match mesh {
-        Some(m) => m.cached_peers().await,
+        Some(m) => m.cached_peers(),
         None => Vec::new(),
     };
     let self_id = current_host_identity().host_id;

@@ -147,7 +147,7 @@ async fn collect_hosts_overview(state: &RouterState, force_refresh: bool) -> Hos
     } else {
         (
             discover_tailnet_redstart_hosts(false).await,
-            state.mesh.cached_peers().await,
+            state.mesh.cached_peers(),
         )
     };
     if tailscale_available {
