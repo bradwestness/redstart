@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Looper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -339,8 +341,10 @@ class CatalogRevTrackerTest {
             assertTrue(vm.rt.catalogRevTracker.acceptFleetRev(1L, expectedEpoch = epoch3))
             assertFalse(vm.rt.catalogRevTracker.evaluatePush(2L, "turn_started", expectedEpoch = epoch3).stale)
         } finally {
-            vm.rt.connectJob?.cancel()
-            vm.onAppBackgrounded()
+            vm.rt.reconnectCoordinator.release()
+            vm.rt.hostManager.cancelDiscovery()
+            runBlocking { vm.rt.connectJob?.cancelAndJoin() }
+            vm.rt.scope.cancel()
             TurnActionBridge.isAppInForeground = prevFg
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
