@@ -7,13 +7,14 @@ import android.view.WindowManager
 import android.widget.EditText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,15 +22,14 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ElectricalServices
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -58,8 +59,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.SecureFlagPolicy
 
-private val SHIELD_GREEN_DARK = Color(0xFF34D399)
-private val SHIELD_GREEN_LIGHT = Color(0xFF059669)
+internal val SHIELD_GREEN_DARK = Color(0xFF34D399)
+internal val SHIELD_GREEN_LIGHT = Color(0xFF059669)
 
 @Composable
 internal fun PrivateShellDialog(
@@ -102,6 +103,7 @@ internal fun PrivateShellDialog(
     ) {
         ApplyWindowFlagSecure()
         val darkTheme = isSystemInDarkTheme()
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -113,10 +115,17 @@ internal fun PrivateShellDialog(
                 PrivateShellHeader(
                     ui = ui,
                     darkTheme = darkTheme,
+                    imeVisible = imeVisible,
                     onZoomOut = { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(8.5f) },
                     onZoomIn = { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(20f) },
                     onReconnect = { controller.connect() },
-                    onShowKeyboard = { showPrivateShellKeyboard(imeEditText) },
+                    onToggleKeyboard = {
+                        if (imeVisible) {
+                            hidePrivateShellKeyboard(imeEditText)
+                        } else {
+                            showPrivateShellKeyboard(imeEditText)
+                        }
+                    },
                     onClose = {
                         controller.disconnect()
                         onDismiss()
@@ -220,57 +229,90 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 private fun PrivateShellHeader(
     ui: PrivateShellUiState,
     darkTheme: Boolean,
+    imeVisible: Boolean,
     onZoomOut: () -> Unit,
     onZoomIn: () -> Unit,
     onReconnect: () -> Unit,
-    onShowKeyboard: () -> Unit,
+    onToggleKeyboard: () -> Unit,
     onClose: () -> Unit,
 ) {
     val shieldColor = if (darkTheme) SHIELD_GREEN_DARK else SHIELD_GREEN_LIGHT
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = "End-to-end encrypted",
-            tint = shieldColor,
-            modifier = Modifier.size(18.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = "End-to-end encrypted",
+                tint = shieldColor,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = "Private Shell",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            HeaderFontChip(label = "A-", onClick = onZoomOut)
+            HeaderFontChip(label = "A+", onClick = onZoomIn)
+            IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = if (imeVisible) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                    contentDescription = if (imeVisible) "Hide keyboard" else "Show keyboard",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onReconnect, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.ElectricalServices,
+                    contentDescription = "Restart shell",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close Private Shell",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = shieldColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, shieldColor.copy(alpha = 0.4f)),
             ) {
                 Text(
-                    text = "Private Shell",
-                    style = MaterialTheme.typography.titleSmall,
+                    text = if (ui.fingerprint.isNotBlank()) "E2EE ${ui.fingerprint}" else "E2EE",
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
+                    color = shieldColor,
                     maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = shieldColor.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, shieldColor.copy(alpha = 0.4f)),
-                ) {
-                    Text(
-                        text = if (ui.fingerprint.isNotBlank()) "E2EE ${ui.fingerprint}" else "E2EE",
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = shieldColor,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                if (ui.status != PrivateShellStatus.CONNECTED) {
-                    PrivateShellStatusPill(status = ui.status)
-                }
+            }
+            if (ui.status != PrivateShellStatus.CONNECTED) {
+                PrivateShellStatusPill(status = ui.status)
             }
             val sub = if (ui.shell.isNotBlank()) {
-                "${ui.shell} · ${ui.cwd} · Agent-blind"
+                "${ui.shell} · ${ui.cwd}"
             } else {
                 "${ui.statusMessage} · Agent-blind · No history"
             }
@@ -279,20 +321,30 @@ private fun PrivateShellHeader(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
-        TextButton(onClick = onZoomOut) { Text("A-", fontSize = 12.sp) }
-        TextButton(onClick = onZoomIn) { Text("A+", fontSize = 12.sp) }
-        IconButton(onClick = onShowKeyboard, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Keyboard, contentDescription = "Show keyboard", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = onReconnect, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Refresh, contentDescription = "Reconnect", modifier = Modifier.size(18.dp))
-        }
-        IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Close Private Shell", modifier = Modifier.size(18.dp))
-        }
+    }
+}
+
+@Composable
+private fun HeaderFontChip(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -321,6 +373,8 @@ private fun PrivateShellStatusPill(status: PrivateShellStatus) {
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             color = tint,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
@@ -363,105 +417,5 @@ private fun PrivateShellStatusBanner(
     }
 }
 
-@Composable
-private fun PrivateShellSuggestionBar(
-    suggestion: PendingSuggestedTerminalCommand,
-    actionsEnabled: Boolean,
-    onInsert: () -> Unit,
-    onRun: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = suggestion.reason?.takeIf { it.isNotBlank() }
-                    ?: "Suggested command (review carefully — never auto-executed)",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = suggestion.command,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(8.dp),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
-                OutlinedButton(onClick = onInsert, enabled = actionsEnabled) { Text("Insert") }
-                Spacer(modifier = Modifier.size(6.dp))
-                Button(onClick = onRun, enabled = actionsEnabled) { Text("Run") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PrivateShellInsecureCard(
-    modifier: Modifier,
-    darkTheme: Boolean,
-) {
-    val shieldColor = if (darkTheme) SHIELD_GREEN_DARK else SHIELD_GREEN_LIGHT
-    Box(
-        modifier = modifier.padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = shieldColor, modifier = Modifier.size(32.dp))
-                Text(
-                    text = "Encrypted Transport Required",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Private Shell requires wss:// (Tailscale HTTPS) or local loopback so interactive terminal sessions cannot be intercepted on plaintext LAN.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "tailscale serve --bg https / http://127.0.0.1:9123",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-        }
-    }
-}
 
 

@@ -19,16 +19,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -243,8 +251,116 @@ internal fun showPrivateShellKeyboard(editText: EditText?) {
     imm?.showSoftInput(target, 0)
 }
 
+internal fun hidePrivateShellKeyboard(editText: EditText?) {
+    val target = editText ?: return
+    target.clearFocus()
+    val imm = target.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    imm?.hideSoftInputFromWindow(target.windowToken, 0)
+}
+
 private fun readExplicitClipboardText(context: Context): String? {
     val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
     val item = mgr.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return null
     return item.coerceToText(context)?.toString()
+}
+
+@Composable
+internal fun PrivateShellSuggestionBar(
+    suggestion: PendingSuggestedTerminalCommand,
+    actionsEnabled: Boolean,
+    onInsert: () -> Unit,
+    onRun: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = suggestion.reason?.takeIf { it.isNotBlank() }
+                    ?: "Suggested command (review carefully — never auto-executed)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = suggestion.command,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+                OutlinedButton(onClick = onInsert, enabled = actionsEnabled) { Text("Insert") }
+                Spacer(modifier = Modifier.size(6.dp))
+                Button(onClick = onRun, enabled = actionsEnabled) { Text("Run") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PrivateShellInsecureCard(
+    modifier: Modifier,
+    darkTheme: Boolean,
+) {
+    val shieldColor = if (darkTheme) SHIELD_GREEN_DARK else SHIELD_GREEN_LIGHT
+    Box(
+        modifier = modifier.padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = shieldColor, modifier = Modifier.size(32.dp))
+                Text(
+                    text = "Encrypted Transport Required",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Private Shell requires wss:// (Tailscale HTTPS) or local loopback so interactive terminal sessions cannot be intercepted on plaintext LAN.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "tailscale serve --bg https / http://127.0.0.1:9123",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+        }
+    }
 }
