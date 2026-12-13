@@ -338,11 +338,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_dialogs(
-    favicon_href: &str,
-    schedules_post_url: &str,
-    base_prefix: &str,
-) -> Markup {
+fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Markup {
     html! {
         dialog id="rs-new-session-dialog" {
             article style="max-width: 560px; width: 92vw;" {
