@@ -415,6 +415,7 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         | "open_url_on_phone"
         | "copy_to_phone_clipboard"
         | "speak_on_phone"
+        | "suggest_terminal_command"
         | "request_phone_input"
         | "wait_for_human"
         | "sleep_run"

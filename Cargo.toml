@@ -15,9 +15,15 @@ repository = "https://github.com/bradwestness/redstart"
 [workspace.dependencies]
 anyhow = "1.0"
 axum = { version = "0.8", features = ["ws"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 futures-util = "0.3"
+getrandom = "0.4"
+hkdf = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "std"] }
+sha2 = "0.11"
+zeroize = { version = "1.9", features = ["derive"] }
 qrcode = { version = "0.15", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }

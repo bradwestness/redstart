@@ -17,6 +17,7 @@ internal val LOCAL_SLASH_COMMANDS: List<SlashCommandInfo> = listOf(
     SlashCommandInfo("/pin", "Pin or unpin the current session"),
     SlashCommandInfo("/fork", "Fork the current session into a new branch"),
     SlashCommandInfo("/handoff", "Continue this session with another local or remote agent"),
+    SlashCommandInfo("/shell", "Open end-to-end encrypted, agent-blind Private Shell"),
     SlashCommandInfo("/tasks", "Open scheduled tasks"),
 )
 
@@ -44,6 +45,7 @@ internal sealed interface LocalSlashAction {
     data object TogglePin : LocalSlashAction
     data object Fork : LocalSlashAction
     data object Handoff : LocalSlashAction
+    data class OpenPrivateShell(val cwd: String?) : LocalSlashAction
     data object OpenTasks : LocalSlashAction
 }
 
@@ -65,6 +67,7 @@ internal fun parseLocalSlashCommand(rawInput: String): LocalSlashAction? {
         "/pin" -> LocalSlashAction.TogglePin
         "/fork" -> LocalSlashAction.Fork
         "/handoff" -> LocalSlashAction.Handoff
+        "/shell", "/pty", "/terminal" -> LocalSlashAction.OpenPrivateShell(arg)
         "/tasks", "/schedules" -> LocalSlashAction.OpenTasks
         else -> null
     }
@@ -93,6 +96,7 @@ internal data class LocalSlashCallbacks(
     val onOpenConfigOption: (ConfigOptionInfo) -> Unit,
     val onOpenSchedules: () -> Unit,
     val onOpenHandoff: () -> Unit = {},
+    val onOpenPrivateShell: (String?) -> Unit = {},
     val onExport: () -> Unit,
 )
 
@@ -121,6 +125,7 @@ internal fun dispatchLocalSlashAction(
         LocalSlashAction.TogglePin -> currentSessionInfo(state)?.let(vm::togglePinSession)
         LocalSlashAction.Fork -> currentSessionInfo(state)?.let(vm::forkSession)
         LocalSlashAction.Handoff -> callbacks.onOpenHandoff()
+        is LocalSlashAction.OpenPrivateShell -> callbacks.onOpenPrivateShell(action.cwd)
         LocalSlashAction.OpenTasks -> callbacks.onOpenSchedules()
     }
 }

@@ -93,6 +93,7 @@ pub fn extra_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        crate::mcp_pty_suggest::tool_definition(),
     ]
 }
 

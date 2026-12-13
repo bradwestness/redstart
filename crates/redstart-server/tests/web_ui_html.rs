@@ -1453,6 +1453,10 @@ fn compiled_web_css_aligns_timeline_plan_bar_and_composer_dock() {
         ".rs-timeline must reserve symmetric scrollbar gutters so chat history stays centered with the composer dock: {tl_rule}"
     );
     assert!(
+        tl_rule.contains("align-items: center;"),
+        ".rs-timeline must center all direct children on the cross axis so no item can drift left: {tl_rule}"
+    );
+    assert!(
         tl_rule.contains("var(--rs-content-gutter)"),
         ".rs-timeline must share --rs-content-gutter horizontal padding: {tl_rule}"
     );
@@ -1628,4 +1632,41 @@ fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
         .inner_html();
     assert!(import_map.contains("\"@rs/worktree_teleport\""));
     assert!(import_map.contains("\"@rs/fleet_matrix\""));
+    assert!(import_map.contains("\"@rs/pty_crypto\""));
+    assert!(import_map.contains("\"@rs/pty_terminal\""));
+    assert!(import_map.contains("\"@rs/pty_xterm\""));
+
+    for selector in [
+        "#rs-pty-btn",
+        "dialog#rs-pty-dialog",
+        "#rs-pty-fp",
+        "#rs-pty-status",
+        "#rs-pty-suggest-bar",
+        "#rs-pty-suggest-insert-btn",
+        "#rs-pty-suggest-run-btn",
+        "#rs-pty-insecure",
+        "#rs-pty-stage",
+    ] {
+        assert!(
+            doc.select(&sel(selector)).next().is_some(),
+            "expected Private Shell element {selector}"
+        );
+    }
+    let pty_dlg = doc
+        .select(&sel("dialog#rs-pty-dialog"))
+        .next()
+        .expect("pty dialog");
+    for attr in ["data-xterm-css", "data-xterm-js", "data-xterm-fit-js"] {
+        let url = pty_dlg
+            .value()
+            .attr(attr)
+            .expect("fingerprinted xterm asset attr");
+        let name = url
+            .strip_prefix("/assets/")
+            .or_else(|| url.strip_prefix("/acp/assets/"))
+            .expect("prefixed asset");
+        let asset = web_assets::lookup(name).expect("vendored xterm asset exists");
+        assert!(asset.immutable, "{name} should be immutable");
+        assert!(!asset.body.is_empty(), "{name} should be non-empty");
+    }
 }

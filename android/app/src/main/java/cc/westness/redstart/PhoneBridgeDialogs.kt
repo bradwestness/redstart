@@ -50,9 +50,14 @@ sealed class PhoneBridgeEvent {
     data class HumanOpRequested(val op: PendingHumanOpUi) : PhoneBridgeEvent()
     data class HumanOpResolved(val id: String) : PhoneBridgeEvent()
     data class McpReconnectNeeded(val req: PendingMcpReconnectUi) : PhoneBridgeEvent()
+    data class SuggestTerminalCommand(val suggestion: PendingSuggestedTerminalCommand) : PhoneBridgeEvent()
 }
 
 private const val MAX_PREVIEW_CHARS = 320
+
+
+private fun JSONObject.optNonNullString(key: String): String? =
+    if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
 fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.optString("action")) {
     "open_url" -> {
@@ -111,6 +116,14 @@ fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.
     "mcp_reconnect_needed" -> parseMcpReconnectEvent(params)?.let {
         PhoneBridgeEvent.McpReconnectNeeded(it)
     }
+    "suggest_terminal_command" -> params.optNonNullString("command")
+        ?.let(::sanitizeSuggestedTerminalCommand)
+        ?.let { cmd ->
+            val reason = params.optNonNullString("reason")?.let(::sanitizeSuggestedTerminalCommand)
+            val cwd = params.optNonNullString("cwd")?.let(::sanitizeSuggestedTerminalCommand)
+            PhoneBridgeEvent.SuggestTerminalCommand(PendingSuggestedTerminalCommand(cmd, reason, cwd))
+        }
+
     else -> null
 }
 
@@ -132,6 +145,10 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
     is PhoneBridgeEvent.HumanOpResolved -> dismissPendingHumanOpInState(current, ev.id)
     is PhoneBridgeEvent.McpReconnectNeeded -> current.copy(
         pendingMcpReconnect = ev.req,
+        hapticEventSeq = current.hapticEventSeq + 1,
+    )
+    is PhoneBridgeEvent.SuggestTerminalCommand -> current.copy(
+        pendingSuggestedCommand = ev.suggestion,
         hapticEventSeq = current.hapticEventSeq + 1,
     )
 }
@@ -191,6 +208,7 @@ fun copySnippetToClipboard(context: Context, clip: PendingPhoneClipboard) {
 fun PhoneBridgeActionDialogs(
     state: RedstartUiState,
     vm: RedstartViewModel,
+    onOpenPrivateShell: (String?, PendingSuggestedTerminalCommand?) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
 
@@ -270,6 +288,34 @@ fun PhoneBridgeActionDialogs(
             dismissButton = { TextButton(onClick = vm::consumePhoneFile) { Text("Dismiss") } },
         )
     }
+
+    state.pendingSuggestedCommand?.let { suggestion ->
+        AlertDialog(
+            onDismissRequest = vm::consumeSuggestedCommand,
+            title = { Text("Private Shell Command") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = suggestion.reason ?: "Review and confirm in Private Shell (never auto-executed):",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = suggestion.command,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.consumeSuggestedCommand()
+                        onOpenPrivateShell(suggestion.cwd, suggestion)
+                    },
+                ) { Text("Review in Private Shell") }
+            },
+            dismissButton = { TextButton(onClick = vm::consumeSuggestedCommand) { Text("Dismiss") } },
+        )
+    }
 }
 
 @Composable
@@ -279,11 +325,12 @@ internal fun RedstartAlertDialogs(
     pendingChatDownloadPath: String?,
     onDismissChatDownload: () -> Unit,
     onConfirmChatDownload: (String) -> Unit,
+    onOpenPrivateShell: (String?, PendingSuggestedTerminalCommand?) -> Unit = { _, _ -> },
 ) {
     state.errorDialogMessage?.let { errorText ->
         ConnectionErrorAlertDialog(state = state, errorText = errorText, vm = vm)
     }
-    PhoneBridgeActionDialogs(state = state, vm = vm)
+    PhoneBridgeActionDialogs(state = state, vm = vm, onOpenPrivateShell = onOpenPrivateShell)
     FleetOpsActionDialog(state = state, vm = vm)
     state.pendingPairingConfirmation?.let { req ->
         PairingConfirmationAlertDialog(req = req, vm = vm)

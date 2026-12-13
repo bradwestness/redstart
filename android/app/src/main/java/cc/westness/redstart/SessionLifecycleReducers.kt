@@ -214,6 +214,7 @@ internal object SessionLifecycleReducers {
             pendingPhoneUrl = null,
             pendingPhoneClipboard = null,
             pendingPhoneFile = null,
+            pendingSuggestedCommand = null,
             pendingHumanOps = emptyList(),
             resolvedHumanOpIds = emptyList(),
             pendingMcpReconnect = null,

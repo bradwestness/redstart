@@ -38,20 +38,22 @@ internal fun hasComposerKeyboardBlockingOverlay(
     uiState: RedstartUiState,
     modals: RedstartModalState,
     drawerOpeningOrOpen: Boolean,
-): Boolean = modals.hasAnyOverlay(drawerOpeningOrOpen) ||
-    uiState.fleet.isOpen ||
-    uiState.showHostManager ||
-    uiState.showConnectionEditor ||
-    uiState.activeFilePreview != null ||
-    uiState.pendingAuthPrompt != null ||
-    uiState.errorDialogMessage != null ||
-    uiState.pendingPairingConfirmation != null ||
-    uiState.pendingTriggerConfirmation != null ||
-    uiState.pendingHumanOps.isNotEmpty() ||
-    uiState.pendingMcpReconnect != null ||
-    uiState.pendingPhoneUrl != null ||
-    uiState.pendingPhoneClipboard != null ||
-    uiState.pendingPhoneFile != null
+): Boolean = modals.hasAnyOverlay(drawerOpeningOrOpen) || listOf(
+    uiState.fleet.isOpen,
+    uiState.showHostManager,
+    uiState.showConnectionEditor,
+    uiState.activeFilePreview != null,
+    uiState.pendingAuthPrompt != null,
+    uiState.errorDialogMessage != null,
+    uiState.pendingPairingConfirmation != null,
+    uiState.pendingTriggerConfirmation != null,
+    uiState.pendingHumanOps.isNotEmpty(),
+    uiState.pendingMcpReconnect != null,
+    uiState.pendingPhoneUrl != null,
+    uiState.pendingPhoneClipboard != null,
+    uiState.pendingPhoneFile != null,
+    uiState.pendingSuggestedCommand != null,
+).any { it }
 
 @Composable
 internal fun rememberComposerKeyboardDismissState(hasAnyOverlay: Boolean): ComposerKeyboardDismissState {

@@ -7,6 +7,8 @@ mod lifecycle_tests;
 mod markdown_blocks;
 mod markdown_inline_images;
 mod markdown_links;
+mod pty_client;
+mod pty_screen;
 #[cfg(test)]
 mod rpc_lifecycle_tests;
 mod timeline_reducer;
@@ -30,6 +32,8 @@ pub use markdown_links::{
     parse_angle_auto_link_url, parse_bare_http_url, parse_markdown_link_destination,
     safe_auto_link_http_url,
 };
+pub use pty_client::*;
+pub use pty_screen::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once};

@@ -258,6 +258,7 @@ fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::agent_env::routes())
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
+        .merge(crate::pty_routes::routes())
         .merge(crate::push_routes::routes())
         .merge(crate::turn_telemetry_routes::routes())
         .merge(crate::web_attention::routes())
@@ -1097,7 +1098,7 @@ fn extract_authority_host(authority: &str) -> &str {
 /// Validates browser `Origin` headers on WebSocket upgrades to prevent Cross-Site WebSocket
 /// Hijacking (CSWSH). Native clients without an `Origin` header are allowed; browser requests
 /// with an `Origin` must match the request's `Host` authority (or both be loopback).
-fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn is_allowed_ws_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };

@@ -127,6 +127,18 @@ private fun WorkspaceAndUsageSheetsHost(
             onTriggerHostFileDownload = onTriggerHostFileDownload,
         )
     }
+    if (modals.showPrivateShell) {
+        PrivateShellDialog(
+            baseWsUrl = state.url,
+            token = state.token,
+            cwd = modals.privateShellCwd ?: state.cwd,
+            initialSuggestion = modals.privateShellSuggestion,
+            onDismiss = {
+                modals.showPrivateShell = false
+                modals.privateShellSuggestion = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -235,6 +247,11 @@ private fun WorkspaceSheetHost(
                 modals.showWorkspaceSheet = false
                 modals.showMatrixSheet = true
             }
+        } else {
+            null
+        },
+        onOpenPrivateShell = if (state.url.isNotBlank()) {
+            { modals.openPrivateShell(cwd = state.cwd) }
         } else {
             null
         },

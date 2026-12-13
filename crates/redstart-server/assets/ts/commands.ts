@@ -5,6 +5,7 @@ import { getDefaultMcp } from '@rs/history';
 import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
 import { clearSessionActiveTurn } from '@rs/plan';
 import { refreshSessions, upsertLocalSession } from '@rs/sessions';
+import { openPrivateShell } from '@rs/pty_terminal';
 import { openHandoffDialog } from '@rs/session_handoff';
 import { appHooks, normalizeConfigOption, state } from '@rs/state';
 import { syncTabStatus } from '@rs/tab_status';
@@ -29,6 +30,7 @@ export type LocalSlashAction =
   | 'pin'
   | 'fork'
   | 'handoff'
+  | 'shell'
   | 'tasks';
 export interface LocalSlashCommandDef {
   name: string;
@@ -55,6 +57,7 @@ export const LOCAL_SLASH_COMMANDS: readonly LocalSlashCommandDef[] = [
   { name: '/pin', description: 'Pin or unpin the current session' },
   { name: '/fork', description: 'Fork the current session into a new branch' },
   { name: '/handoff', description: 'Continue this session with another local or remote agent' },
+  { name: '/shell', description: 'Open end-to-end encrypted, agent-blind Private Shell' },
   { name: '/tasks', description: 'Open scheduled tasks' },
 ];
 
@@ -72,6 +75,9 @@ export const LOCAL_SLASH_ALIASES: Readonly<Record<string, LocalSlashAction>> = O
   '/pin': 'pin',
   '/fork': 'fork',
   '/handoff': 'handoff',
+  '/shell': 'shell',
+  '/pty': 'shell',
+  '/terminal': 'shell',
   '/tasks': 'tasks',
   '/schedules': 'tasks',
 });
@@ -284,6 +290,10 @@ export async function executeLocalSlashCommand(rawText: string): Promise<boolean
     }
     case 'handoff': {
       void openHandoffDialog();
+      return true;
+    }
+    case 'shell': {
+      openPrivateShell(arg ? { cwd: arg } : undefined);
       return true;
     }
     case 'tasks': {

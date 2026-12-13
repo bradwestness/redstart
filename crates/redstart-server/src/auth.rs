@@ -82,7 +82,7 @@ pub fn required_capability_for_route(
     {
         return None;
     }
-    if matches!(path, "/pair" | "/pair.svg") {
+    if matches!(path, "/pair" | "/pair.svg" | "/ws/pty") {
         return Some(CapabilitySet::ALL);
     }
     if path == "/api/host/manifest" || path == "/host/stats" {

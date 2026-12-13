@@ -3,6 +3,10 @@ mod handshake;
 mod pairing;
 mod phase2;
 mod phase3;
+pub mod pty_crypto;
+#[cfg(test)]
+mod pty_crypto_tests;
+pub mod pty_frames;
 mod tool_detail;
 mod usage;
 mod user_chunk;
