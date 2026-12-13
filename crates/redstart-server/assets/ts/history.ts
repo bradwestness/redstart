@@ -1,5 +1,6 @@
 /** Session loading, creation, config extraction, and silent snapshot synchronization. */
 import { apiGet, apiPost, rpcCall } from '@rs/api';
+import { acceptSnapshotResponseRev, beginSnapshotSession, parseCatalogRev } from '@rs/catalog_rev';
 import { extractConfigOptions } from '@rs/config_popover';
 import { $, CONCISE_MODE_SYSTEM_PROMPT, getBasePrefix, getErrorMessage, isRecord } from '@rs/dom';
 import { applyInlineAvailableCommands, attachPendingElicitations } from '@rs/elicitation';
@@ -18,18 +19,13 @@ import { teardownMediaElements } from '@rs/workspace_media';
 
 const { appHooks, state } = st;
 
-export interface DefaultMcpServer {
-  type: 'http';
-  name: string;
-  url: string;
-  headers: never[];
-}
-
+export type DefaultMcpServer = { type: 'http'; name: string; url: string; headers: never[] };
 type TurnHint = { label?: string | null; agent_id?: string | null };
 
 interface SessionSnapshotResponse {
   cwd?: string | null;
   loaded_from_agent?: boolean;
+  catalog_rev?: number;
   config_options?: unknown[];
   available_commands?: unknown[];
   items?: snap.SnapshotEventRecord[];
@@ -161,6 +157,7 @@ export async function selectSession(
   const ws = state.ws;
   const { sessionId: sid, cwd, title } = s;
   state.sessionId = sid;
+  beginSnapshotSession(sid);
   tabStatus.clearSessionBrowserNotification(sid);
   applySessionCwd(cwd);
   if (persist) persistActive(sid);
@@ -234,6 +231,7 @@ export async function selectSession(
       { agent_id: state.activeAgentId || null, cwd: state.cwd, mcp_servers: getDefaultMcp() },
     ).catch((err) => ((openErr = err), null));
     if (seq !== state.loadSeq || state.ws !== ws) return;
+    if (snapshot && !acceptSnapshotResponseRev(sid, parseCatalogRev(snapshot.catalog_rev))) return;
     if (snapshot?.cwd && snapshot.cwd.trim() && snapshot.cwd !== state.cwd) {
       applySessionCwd(snapshot.cwd);
       sessions.upsertLocalSession(sid, { cwd: snapshot.cwd }, false);
@@ -317,8 +315,7 @@ export async function selectSession(
     }
     plan.renderPlanBar();
     if (
-      snapshot && telemetrySettled &&
-      telemetry.needsSessionTelemetryRefresh(
+      snapshot && telemetrySettled && telemetry.needsSessionTelemetryRefresh(
         sid,
         cachedCompleted,
         telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
@@ -378,6 +375,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
   tlView.setLiveActivity(null);
   if (Array.isArray(res?.availableCommands)) applyInlineAvailableCommands(res.availableCommands);
   state.sessionId = newId;
+  beginSnapshotSession(newId);
   state.replayUsage = null;
   resetSessionView(true);
   plan.updateJumpLatestBtn();
@@ -422,7 +420,8 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
     );
     if (
       !snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying ||
-      state.ws !== ws || !isWsOpen(ws)
+      state.ws !== ws || !isWsOpen(ws) ||
+      !acceptSnapshotResponseRev(sid, parseCatalogRev(snapshot.catalog_rev))
     ) return;
     const hadLiveWs = (state.wsLiveEventSeq || 0) !== wsSeq;
     const activeTurnsChanged = (state.activeTurnsSeq || 0) !== activeSeq;
@@ -475,9 +474,7 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
         prevCompleted,
         telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
       )
-    ) {
-      void telemetry.fetchSessionTelemetry(sid);
-    }
+    ) void telemetry.fetchSessionTelemetry(sid);
     if (changed) {
       st.scheduleRenderTimeline();
       plan.saveSessionCache();

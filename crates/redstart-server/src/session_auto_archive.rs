@@ -240,6 +240,7 @@ async fn on_auto_archive_pref_updated_with_tx(
     phone_action_tx: &tokio::sync::broadcast::Sender<String>,
 ) {
     let _ = run_auto_archive_pass(db, registry).await;
+    let _ = registry.catalog_rev().bump();
     // Always broadcast `refresh_sessions` even when 0 DB rows changed so connected Web and
     // Android clients refresh read-path cutoffs (e.g. external CLI sessions or disabling).
     crate::mcp::broadcast_client_refresh(phone_action_tx, "refresh_sessions");

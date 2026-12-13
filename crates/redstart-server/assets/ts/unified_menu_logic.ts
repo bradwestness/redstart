@@ -45,6 +45,7 @@ export interface FleetSessionHostError {
 export interface FleetSessionsPayload {
   self_host_id: string;
   self_host_name: string;
+  catalog_rev?: number;
   host_count: number;
   reachable_hosts: number;
   has_multiple_hosts: boolean;
@@ -137,6 +138,7 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
   return {
     self_host_id: typeof raw.self_host_id === 'string' ? raw.self_host_id : '',
     self_host_name: typeof raw.self_host_name === 'string' ? raw.self_host_name : '',
+    catalog_rev: typeof raw.catalog_rev === 'number' ? raw.catalog_rev : 0,
     host_count: typeof raw.host_count === 'number' ? raw.host_count : Math.max(1, hosts.length),
     reachable_hosts: typeof raw.reachable_hosts === 'number' ? raw.reachable_hosts : 1,
     has_multiple_hosts: raw.has_multiple_hosts === true || hosts.length > 1,

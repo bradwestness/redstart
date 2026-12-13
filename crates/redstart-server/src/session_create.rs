@@ -139,7 +139,14 @@ pub(crate) async fn create_session_handler(
     } else {
         warn!(session_id = %prepared.session_id, agent_id = %agent_id, "Database unavailable while persisting newly created session metadata");
     }
-    crate::mcp::broadcast_client_refresh(&state.phone_action_tx, "refresh_sessions");
+    crate::catalog_rev::bump_and_broadcast_session_created(
+        state.app.registry.catalog_rev(),
+        &state.phone_action_tx,
+        &agent_id,
+        &prepared.session_id,
+        Some(&cwd),
+        req.title.as_deref(),
+    );
     Json(CreateSessionResponse {
         session_id: prepared.session_id,
         agent_id,

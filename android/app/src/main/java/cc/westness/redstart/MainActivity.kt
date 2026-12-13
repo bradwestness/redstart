@@ -171,7 +171,9 @@ fun RedstartApp(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    val modals = remember { RedstartModalState(state.unifiedMenuTab) }
+    val modals = remember(vm) {
+        RedstartModalState(state.unifiedMenuTab, catalogRevTracker = vm.rt.catalogRevTracker)
+    }
     val captureActions = rememberDeviceCaptureActions(
         vm = vm,
         hardIncompatible = state.serverHandshake?.isHardIncompatible() == true,
@@ -453,6 +455,7 @@ private fun RedstartAppEffects(
         state.activeHostId, state.sessionId,
         state.url,
         state.token,
+        state.catalogPushRev,
         modals.unifiedFilters.includeArchived,
         modals.unifiedRefreshTick,
     ) {

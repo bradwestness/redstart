@@ -43,6 +43,14 @@ pub enum CoreRawNotification {
         session_id: String,
     },
     RefreshSessions,
+    SessionCatalogChanged {
+        rev: u64,
+        reason: String,
+        agent_id: Option<String>,
+        host_id: Option<String>,
+        session_id: Option<String>,
+        session_json: Option<String>,
+    },
     RefreshSchedules,
     RefreshQueue {
         session_id: String,
@@ -427,6 +435,17 @@ fn classify_phone_action(
             session_id: opt_str(params, "sessionId"),
         },
         "refresh_sessions" => CoreRawNotification::RefreshSessions,
+        "session_catalog_changed" => CoreRawNotification::SessionCatalogChanged {
+            rev: params.get("rev").and_then(Value::as_u64).unwrap_or(0),
+            reason: opt_str_non_blank(params, "reason").unwrap_or_else(|| "unknown".to_owned()),
+            agent_id: opt_str_non_blank(params, "agentId").map(|s| s.trim().to_owned()),
+            host_id: opt_str_non_blank(params, "hostId").map(|s| s.trim().to_owned()),
+            session_id: opt_str_non_blank(params, "sessionId").map(|s| s.trim().to_owned()),
+            session_json: params
+                .get("session")
+                .filter(|v| v.is_object())
+                .map(Value::to_string),
+        },
         "refresh_schedules" => CoreRawNotification::RefreshSchedules,
         "refresh_queue" => CoreRawNotification::RefreshQueue {
             session_id: opt_str(params, "sessionId"),

@@ -40,6 +40,7 @@ internal class SessionRefreshCoordinator<C : Any>(
     private val silentSnapshotGate: SilentSnapshotGate,
     private val callbacks: SessionRefreshCallbacks,
     private val api: SessionRefreshApi = SessionRefreshApi(),
+    val catalogRevTracker: CatalogRevTracker = CatalogRevTracker(callbacks.currentEpoch),
 ) {
     private val refreshSessionsSeq = AtomicLong(0L)
     private val telemetryFetchSeq = ConcurrentHashMap<String, AtomicLong>()
@@ -238,6 +239,7 @@ internal class SessionRefreshCoordinator<C : Any>(
             }
             return
         }
+        if (!isRefreshCurrent() || !catalogRevTracker.acceptSnapshotRev(sid, snap.catalogRev, expectedEpoch = myEpoch)) return
         val applied = applySilentSnapshotIfCurrent(
             myEpoch,
             reqHostId,
@@ -299,6 +301,8 @@ internal class SessionRefreshCoordinator<C : Any>(
         reqUrl: String,
         catalog: SessionCatalogUi,
     ) {
+        if (!isCurrentHostUrl(state.value, myEpoch, reqHostId, reqUrl) || reqSeq != refreshSessionsSeq.get()) return
+        if (!catalogRevTracker.acceptCatalogRev(catalog.catalogRev, expectedEpoch = myEpoch)) return
         state.update { cur ->
             if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl) || reqSeq != refreshSessionsSeq.get()) cur
             else SessionHostApi.applyCatalogToState(

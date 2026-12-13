@@ -201,6 +201,7 @@ internal object UnifiedMenuApi {
             agents = agents,
             sessions = sessions,
             errors = errors,
+            catalogRev = obj.optLong("catalog_rev", 0L).coerceAtLeast(0L),
         )
     }
 

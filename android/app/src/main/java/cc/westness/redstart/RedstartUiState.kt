@@ -87,6 +87,7 @@ data class RedstartUiState(
     val needsTailscaleReminder: Boolean = false,
     val hapticEventSeq: Int = 0,
     val sessionRenderRevision: Int = 0,
+    val catalogPushRev: Long = 0L,
     val showConnectionEditor: Boolean = false,
     val bannerMessage: String? = null,
     val bannerSessionId: String? = null,

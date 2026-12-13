@@ -56,6 +56,7 @@ pub(crate) async fn collect_host_all_sessions(
     limit: usize,
     include_archived: bool,
 ) -> HostAllSessionsResponse {
+    let catalog_rev = state.app.registry.catalog_rev().current();
     let self_id = effective_self_identity(state);
     let catalog = state.app.registry.list_agents();
     let default_agent_id = catalog.default.clone();
@@ -256,6 +257,7 @@ pub(crate) async fn collect_host_all_sessions(
         host_id: self_id.host_id,
         host_name: self_id.host_name,
         default_agent_id,
+        catalog_rev,
         sessions: entries,
     }
 }
@@ -471,6 +473,7 @@ pub(crate) async fn fleet_sessions_handler(
     Json(FleetSessionsResponse {
         self_host_id: self_id.host_id,
         self_host_name: self_id.host_name,
+        catalog_rev: local_res.catalog_rev,
         host_count,
         reachable_hosts,
         has_multiple_hosts: host_count > 1,

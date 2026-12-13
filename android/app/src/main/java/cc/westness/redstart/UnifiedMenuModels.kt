@@ -70,6 +70,7 @@ internal data class FleetSessionsSnapshotUi(
     val agents: List<FleetSessionAgentUi>,
     val sessions: List<UnifiedSessionUi>,
     val errors: List<FleetSessionHostErrorUi> = emptyList(),
+    val catalogRev: Long = 0L,
 )
 
 internal data class LaunchAgentUi(

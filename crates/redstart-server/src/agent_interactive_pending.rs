@@ -287,6 +287,35 @@ impl HostAttentionSink {
         }
     }
 
+    pub(crate) fn notify_catalog_changed(
+        &self,
+        rev: u64,
+        reason: crate::catalog_rev::CatalogChangeReason,
+        session_id: Option<String>,
+        session: Option<crate::catalog_rev::CatalogSessionDelta>,
+    ) {
+        let (tx, agent_id) = {
+            let guard = self
+                .host_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (guard.phone_action_tx.clone(), guard.agent_id.clone())
+        };
+        if let Some(tx) = tx {
+            crate::catalog_rev::broadcast_catalog_changed(
+                &tx,
+                &crate::catalog_rev::CatalogChangedEvent {
+                    rev,
+                    reason,
+                    agent_id,
+                    host_id: None,
+                    session_id,
+                    session,
+                },
+            );
+        }
+    }
+
     pub(crate) fn dispatch_interactive_push(
         &self,
         kind: InteractiveKind,

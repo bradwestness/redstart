@@ -333,7 +333,15 @@ async fn upsert_meta_handler(
         )
         .await
     {
-        Ok(meta) => Json(meta).into_response(),
+        Ok(meta) => {
+            crate::catalog_rev::bump_and_broadcast_meta_updated(
+                state.app.registry.catalog_rev(),
+                &state.phone_action_tx,
+                None,
+                &meta,
+            );
+            Json(meta).into_response()
+        }
         Err(err) => {
             warn!(error = %err, "Failed upserting session metadata");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal database error").into_response()

@@ -9,8 +9,10 @@ use tokio::time::Instant;
 pub use crate::agent_prompt_wait::ActiveTurnInfo;
 use crate::agent_rpc_waiter::PreemptRx;
 use crate::agent_session_actor::AgentSessionActor;
+use crate::agent_session_snapshot::push_live_state_catalog_effect;
 pub(crate) use crate::agent_turn_state::SteerFinishHandle;
 use crate::agent_turn_state::SuppressedTurnFinish;
+use crate::catalog_rev::CatalogChangeReason;
 #[cfg(test)]
 use crate::indexer_queue::IndexerSlot;
 
@@ -97,13 +99,23 @@ impl ActiveTurnTracker {
     }
 
     pub(crate) fn begin_transition(&self, sid: &str, is_steer: bool) -> SteerTransitionGuard {
-        let reset_gen = self.sessions.mutate(|w| {
-            let (g, changed) = w.turns.begin_transition(sid, is_steer);
+        let (reset_gen, effects) = self.sessions.mutate_with_effects(|w| {
+            let (g, became_active, changed) = w.turns.begin_transition(sid, is_steer);
             if changed {
                 w.bump_rev();
             }
-            (g, changed)
+            let mut effs = Vec::new();
+            if became_active {
+                push_live_state_catalog_effect(
+                    CatalogChangeReason::TurnStarted,
+                    sid.to_owned(),
+                    Some("active_turn"),
+                    &mut effs,
+                );
+            }
+            (g, changed, effs)
         });
+        let _ = self.sessions.apply_effects(effects);
         self.make_guard(sid, reset_gen)
     }
 
@@ -129,14 +141,23 @@ impl ActiveTurnTracker {
 
     /// Atomically reserves `sid` if and only if no turn or reservation is active on it.
     pub(crate) fn try_begin_dispatch_reservation(&self, sid: &str) -> Option<SteerTransitionGuard> {
-        let reset_gen = self.sessions.mutate(|w| {
+        let (reset_gen, effects) = self.sessions.mutate_with_effects(|w| {
             if let Some(g) = w.turns.try_begin_dispatch_reservation(sid) {
                 w.bump_rev();
-                (Some(g), true)
+                let mut effs = Vec::new();
+                push_live_state_catalog_effect(
+                    CatalogChangeReason::TurnStarted,
+                    sid.to_owned(),
+                    Some("active_turn"),
+                    &mut effs,
+                );
+                (Some(g), true, effs)
             } else {
-                (None, false)
+                (None, false, Vec::new())
             }
-        })?;
+        });
+        let reset_gen = reset_gen?;
+        let _ = self.sessions.apply_effects(effects);
         Some(self.make_guard(sid, reset_gen))
     }
 
@@ -186,17 +207,17 @@ impl ActiveTurnTracker {
     }
 
     pub(crate) fn end_steer_transition(&self, sid: &str, guard_gen: u64) {
-        let effects = self.sessions.mutate(|w| {
+        let ((), effects) = self.sessions.mutate_with_effects(|w| {
             let (changed, effs) = w.end_steer_transition(sid, guard_gen);
-            (effs, changed)
+            ((), changed, effs)
         });
         let _ = self.sessions.apply_effects(effects);
     }
 
     pub(crate) fn unregister_pending_prompt(&self, session_id: &str, id: &serde_json::Value) {
-        let effects = self.sessions.mutate(|w| {
+        let ((), effects) = self.sessions.mutate_with_effects(|w| {
             let (changed, effs) = w.unregister_pending_prompt(session_id, id);
-            (effs, changed)
+            ((), changed, effs)
         });
         let _ = self.sessions.apply_effects(effects);
     }

@@ -15,6 +15,8 @@ use crate::registry::AgentActiveTurn;
 use crate::session_reconcile::SnapshotItem;
 
 pub(crate) const MAX_IN_FLIGHT_LOADS: usize = 128;
+const MAX_CWD_BYTES: usize = 4096;
+const MAX_MCP_SERVERS: usize = 64;
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct OpenSessionRequest {
@@ -35,6 +37,8 @@ pub struct SessionSnapshotResponse {
     pub loaded_from_agent: bool,
     pub short_circuited: bool,
     pub replay_seq: u64,
+    #[serde(default)]
+    pub catalog_rev: u64,
     pub items: Vec<SnapshotItem>,
     pub plan: Vec<CanonicalPlanStep>,
     pub config_options: Vec<Value>,
@@ -61,15 +65,44 @@ pub(crate) fn validate_session_id(raw: &str) -> Result<String, (StatusCode, &'st
     Ok(trimmed.to_owned())
 }
 
+pub(crate) fn parse_open_request(
+    session_id: &str,
+    body: &axum::body::Bytes,
+) -> Result<OpenSessionRequest, (StatusCode, &'static str)> {
+    let req: OpenSessionRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        OpenSessionRequest::default()
+    } else {
+        serde_json::from_slice(body).map_err(|err| {
+            warn!(session_id, error = %err, "Rejecting malformed JSON body on /open");
+            (StatusCode::BAD_REQUEST, "invalid JSON request body")
+        })?
+    };
+    if req.cwd.as_deref().is_some_and(|c| c.len() > MAX_CWD_BYTES) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "cwd exceeds maximum allowed length",
+        ));
+    }
+    if req.mcp_servers.len() > MAX_MCP_SERVERS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "mcp_servers exceeds maximum allowed count",
+        ));
+    }
+    Ok(req)
+}
+
 pub(crate) fn empty_snapshot_response(
     session_id: String,
     agent_id: String,
     agent: &AgentHandle,
+    catalog_rev: u64,
 ) -> SessionSnapshotResponse {
     SessionSnapshotResponse {
         session_id,
         agent_id,
         replay_seq: agent.latest_seq(),
+        catalog_rev,
         available_commands: agent.cached_available_commands(),
         ..SessionSnapshotResponse::default()
     }

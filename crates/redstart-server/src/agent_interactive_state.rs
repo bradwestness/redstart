@@ -29,6 +29,8 @@ pub(crate) struct InteractiveStdoutOutcome {
     pub(crate) clear_pending_sid: Option<String>,
     /// Whether `loaded_set` / `loaded_order` membership changed.
     pub(crate) membership_changed: bool,
+    /// Session ID newly added to `loaded_set` by a `session/load` or `session/resume` reply.
+    pub(crate) loaded_sid: Option<String>,
 }
 
 #[derive(Default)]
@@ -136,6 +138,7 @@ impl InteractiveState {
                 created,
                 clear_pending_sid: None,
                 membership_changed: false,
+                loaded_sid: None,
             };
         }
         if let Some(pos) = self
@@ -145,10 +148,12 @@ impl InteractiveState {
             && let Some((_, sid)) = self.pending_load_ids.remove(pos)
         {
             let (cleared, changed) = self.handle_session_rpc_result(&sid, val, has_err);
+            let loaded_sid = (!cleared && changed).then(|| sid.clone());
             return InteractiveStdoutOutcome {
                 created: None,
                 clear_pending_sid: cleared.then_some(sid),
                 membership_changed: changed,
+                loaded_sid,
             };
         }
         if let Some(pos) = self
@@ -174,6 +179,7 @@ impl InteractiveState {
                 created: None,
                 clear_pending_sid: (evicted || finished).then_some(sid),
                 membership_changed: changed,
+                loaded_sid: None,
             };
         }
         InteractiveStdoutOutcome::default()
@@ -239,6 +245,11 @@ impl InteractiveState {
     #[must_use]
     pub(crate) fn has_open_background_tool_at(&mut self, session_id: &str, now: Instant) -> bool {
         self.bg_tools.has_open_at(session_id, now)
+    }
+
+    #[must_use]
+    pub(crate) fn is_loaded(&self, session_id: &str) -> bool {
+        self.loaded_set.contains(session_id)
     }
 
     #[must_use]

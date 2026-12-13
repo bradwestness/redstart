@@ -7,7 +7,6 @@
 1380 crates/redstart-server/src/db.rs
 564 crates/redstart-server/src/homelab.rs
 1242 crates/redstart-server/src/mcp.rs
-542 crates/redstart-server/src/registry.rs
 655 crates/redstart-server/src/scheduler.rs
 1675 crates/redstart-server/src/server.rs
 870 crates/redstart-server/src/workspace.rs

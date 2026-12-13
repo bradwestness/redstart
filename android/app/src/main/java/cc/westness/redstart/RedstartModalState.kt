@@ -33,6 +33,7 @@ import uniffi.redstart_core.SessionInfo
 internal class RedstartModalState(
     initialTab: UnifiedFilterTab,
     val remoteMetaCoordinator: RemoteSessionMetaCoordinator = RemoteSessionMetaCoordinator(),
+    private val catalogRevTracker: CatalogRevTracker = CatalogRevTracker(),
 ) {
     var showAttachSheet by mutableStateOf(false)
     var showNewSessionRepoSheet by mutableStateOf(false)
@@ -68,8 +69,13 @@ internal class RedstartModalState(
         unifiedFetchGenCounter.incrementAndGet()
     }
 
-    fun applyFetchedUnifiedSnapshot(fetchGen: Long, fetched: FleetSessionsSnapshotUi): Boolean {
+    fun applyFetchedUnifiedSnapshot(
+        fetchGen: Long,
+        fetched: FleetSessionsSnapshotUi,
+        expectedEpoch: Long? = null,
+    ): Boolean {
         if (fetchGen != unifiedFetchGenCounter.get()) return false
+        if (!catalogRevTracker.acceptFleetRev(fetched.catalogRev, expectedEpoch = expectedEpoch)) return false
         unifiedSnapshot = remoteMetaCoordinator.applyPendingOverrides(fetched)
         return true
     }
@@ -77,12 +83,13 @@ internal class RedstartModalState(
     suspend fun refreshUnifiedSnapshot(
         wsUrl: String,
         token: String?,
+        expectedEpoch: Long = catalogRevTracker.currentEpoch(),
         fetcher: suspend (wsUrl: String, token: String?, includeArchived: Boolean) -> FleetSessionsSnapshotUi? =
             UnifiedMenuApi::fetchFleetSessions,
     ) {
         val fetchGen = unifiedFetchGenCounter.get()
         val fetched = fetcher(wsUrl, token, unifiedFilters.includeArchived)
-        if (fetched != null) applyFetchedUnifiedSnapshot(fetchGen, fetched)
+        if (fetched != null) applyFetchedUnifiedSnapshot(fetchGen, fetched, expectedEpoch = expectedEpoch)
     }
 
     fun patchUnifiedSessionMeta(hostId: String, sessionId: String, pinned: Boolean?, archived: Boolean?) {
@@ -141,6 +148,7 @@ internal class RedstartModalState(
         showPrivateShell = false
         privateShellSuggestion = null
         invalidatePendingUnifiedRefresh()
+        catalogRevTracker.resetFleetRev()
         remoteMetaCoordinator.reset()
         unifiedSnapshot = null
         unifiedFilters = UnifiedFilterState(tab = tab)

@@ -1,5 +1,6 @@
 /** WebSocket connection lifecycle, reconnect-on-send, and Web UI bootstrap. */
 import { apiGet, rejectPendingRpcs, rpcCall, wsUrlForAgent } from '@rs/api';
+import { resetCatalogRevs } from '@rs/catalog_rev';
 import { renderConfigOptions } from '@rs/config_popover';
 import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
 import { readDeepLinkAgentId, readDeepLinkSessionId } from '@rs/fleet';
@@ -12,9 +13,13 @@ import { refreshSessions, renderSessions } from '@rs/sessions';
 import * as st from '@rs/state';
 import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
-import type { AgentDescriptor, SavedClientState, SessionRecord } from '@rs/types';
+import type { SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
-import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';
+import {
+  invalidateUnifiedRefresh,
+  refreshUnifiedSessions,
+  syncTopbarHostAgent,
+} from '@rs/unified_menu';
 import * as hs from '@rs/ws_handshake';
 import { handleWsMessage } from '@rs/ws_messages';
 
@@ -26,22 +31,37 @@ const setText = (id: string, text: string): void => {
   const el = $(id);
   if (el) el.textContent = text;
 };
-const replaceLoadingTitle = (text: string): void => {
-  const el = $('rs-session-title');
-  if (el && el.textContent === 'Loading…') el.textContent = text;
-};
 const setHidden = (id: string, hidden: boolean): void => {
   const el = $(id);
   if (el) el.hidden = hidden;
+};
+const replaceLoadingTitle = (text: string): void => {
+  const el = $('rs-session-title');
+  if (el?.textContent === 'Loading…') el.textContent = text;
 };
 const closeWsQuietly = (ws: WebSocket | null): void => {
   try {
     ws?.close();
   } catch { /* ignore */ }
 };
-
+const resetConnectionTransientState = (rpcReason: string): void => {
+  rejectPendingRpcs(rpcReason);
+  state.loadingSessions.clear();
+  hs.resetReplayState();
+  state.resolvedInteractiveIds.clear();
+  resetCatalogRevs();
+  invalidateUnifiedRefresh();
+  closeWsQuietly(state.ws);
+};
+const openAgentSocket = (agentId: string | null): WebSocket => {
+  const ws = new WebSocket(wsUrlForAgent(agentId));
+  state.ws = ws;
+  ws.onmessage = (ev: MessageEvent) => {
+    if (state.ws === ws) handleWsMessage(ev.data);
+  };
+  return ws;
+};
 let pendingConnectTarget: { agent: string | null; session: SessionRecord | null } | null = null;
-
 function stripDeepLinkUrlParams(): void {
   try {
     const url = new URL(globalThis.location.href);
@@ -51,51 +71,10 @@ function stripDeepLinkUrlParams(): void {
     globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
   } catch { /* ignore */ }
 }
-
-function formatAgentInfoLabel(init: unknown): string {
+const formatAgentInfoLabel = (init: unknown): string => {
   const info = isRecord(init) && isRecord(init.agentInfo) ? init.agentInfo : null;
   return `${(info && optStr(info.name)) || 'ACP'} ${(info && optStr(info.version)) || ''}`.trim();
-}
-
-function parseSavedState(raw: unknown): SavedClientState | null {
-  if (!isRecord(raw)) return null;
-  const lastByAgent: Record<string, string> = {};
-  if (isRecord(raw.last_sessions_by_agent)) {
-    for (const [k, v] of Object.entries(raw.last_sessions_by_agent)) {
-      if (typeof v === 'string' && v) lastByAgent[k] = v;
-    }
-  }
-  return {
-    active_agent_id: optStr(raw.active_agent_id),
-    active_session_id: optStr(raw.active_session_id),
-    active_cwd: optStr(raw.active_cwd),
-    busy_send_mode: optStr(raw.busy_send_mode),
-    last_sessions_by_agent: lastByAgent,
-  };
-}
-
-function parseAgentCatalog(
-  raw: unknown,
-): { agents: AgentDescriptor[]; defaultAgent: string | null } {
-  if (!isRecord(raw)) return { agents: [], defaultAgent: null };
-  const agents: AgentDescriptor[] = Array.isArray(raw.agents)
-    ? raw.agents
-      .filter((i): i is Record<string, unknown> & { id: string } =>
-        isRecord(i) && typeof i.id === 'string' && Boolean(i.id)
-      )
-      .map((i) => ({
-        id: i.id,
-        label: optStr(i.label) ?? undefined,
-        name: optStr(i.name) ?? undefined,
-        binary: optStr(i.binary) ?? undefined,
-        available: typeof i.available === 'boolean' ? i.available : undefined,
-        remote_host_id: optStr(i.remote_host_id) ?? undefined,
-        remote_host_name: optStr(i.remote_host_name) ?? undefined,
-        remote_agent_id: optStr(i.remote_agent_id) ?? undefined,
-      }))
-    : [];
-  return { agents, defaultAgent: optStr(raw.default) || null };
-}
+};
 
 function setConnStatus(text: string, isHealthy = false): void {
   setText('rs-conn-status', text);
@@ -157,12 +136,9 @@ export function connectAgent(
   appHooks.ttsStop();
   state.silentSnapshotPending = false;
   const connectLoadSeq = ++state.loadSeq;
-  state.loadingSessions.clear();
-  hs.resetReplayState();
   state.reconnectSendPromise = null;
   state.reconnectSendTarget = null;
-  rejectPendingRpcs('Connection switched');
-  closeWsQuietly(state.ws);
+  resetConnectionTransientState('Connection switched');
   state.activeAgentId = agentId;
   pendingConnectTarget = { agent: agentId, session: targetSession };
   st.applyAgentAccentTheme(agentId);
@@ -186,7 +162,6 @@ export function connectAgent(
   state.expandedTopLevelDetails.clear();
   state.pendingPermissions.clear();
   state.pendingElicitations.clear();
-  state.resolvedInteractiveIds.clear();
   clearLocalAgentTabStatus();
   plan.renderPlanBar();
   plan.updateJumpLatestBtn();
@@ -228,11 +203,7 @@ export function connectAgent(
   syncTabStatus();
   syncTopbarHostAgent();
   setConnStatus('Connecting…', false);
-  const ws = new WebSocket(wsUrlForAgent(agentId));
-  state.ws = ws;
-  ws.onmessage = (ev: MessageEvent) => {
-    if (state.ws === ws) handleWsMessage(ev.data);
-  };
+  const ws = openAgentSocket(agentId);
   ws.onclose = () => handleWsClosed(ws);
   ws.onopen = async () => {
     if (state.ws !== ws) return;
@@ -259,10 +230,10 @@ export function connectAgent(
             syncTabStatus();
           }
         }
-        void refreshUnifiedSessions();
+        void refreshUnifiedSessions({ force: true });
       } else {
         const [, catalogOk] = await Promise.all([plan.syncActiveTurns(), refreshSessions()]);
-        void refreshUnifiedSessions();
+        void refreshUnifiedSessions({ force: true });
         if (state.ws !== ws) return;
         if (state.loadSeq === connectLoadSeq) {
           pendingConnectTarget = null;
@@ -337,16 +308,8 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
       }
       resolve(ok);
     };
-    rejectPendingRpcs('Reconnecting');
-    state.loadingSessions.clear();
-    hs.resetReplayState();
-    state.resolvedInteractiveIds.clear();
-    closeWsQuietly(state.ws);
-    const ws = new WebSocket(wsUrlForAgent(targetAgent));
-    state.ws = ws;
-    ws.onmessage = (ev: MessageEvent) => {
-      if (state.ws === ws) handleWsMessage(ev.data);
-    };
+    resetConnectionTransientState('Reconnecting');
+    const ws = openAgentSocket(targetAgent);
     ws.onclose = () => {
       finish(false);
       handleWsClosed(ws);
@@ -360,7 +323,7 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
           if (state.ws === ws) closeWsQuietly(ws);
           return finish(false);
         }
-        const catalogOk = await refreshSessions();
+        const catalogOk = await refreshSessions(true);
         if (state.ws !== ws) return finish(false);
         if (targetSessionId) {
           const stillTargetsSame = state.sessionId === targetSessionId ||
@@ -411,7 +374,7 @@ export async function boot(): Promise<void> {
       apiGet('/agents'),
       apiGet('/api/state').catch(() => null),
     ]);
-    const saved = parseSavedState(rawSaved);
+    const saved = hs.parseSavedState(rawSaved);
     if (saved) {
       state.savedState = saved;
       if (saved.active_cwd) state.cwd = saved.active_cwd;
@@ -420,7 +383,7 @@ export async function boot(): Promise<void> {
       }
     }
     appHooks.updateTopbarCwd();
-    const { agents, defaultAgent } = parseAgentCatalog(rawCat);
+    const { agents, defaultAgent } = hs.parseAgentCatalog(rawCat);
     state.agents = agents;
     const deepLinkAgent = readDeepLinkAgentId();
     const deepLinkSession = readDeepLinkSessionId();

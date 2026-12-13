@@ -11,6 +11,7 @@
     "@rs/dom": "./assets/ts/dom.ts",
     "@rs/state": "./assets/ts/state.ts",
     "@rs/api": "./assets/ts/api.ts",
+    "@rs/catalog_rev": "./assets/ts/catalog_rev.ts",
     "@rs/interactive_state": "./assets/ts/interactive_state.ts",
     "@rs/diff_parse": "./assets/ts/diff_parse.ts",
     "@rs/code_fold": "./assets/ts/code_fold.ts",

@@ -18,6 +18,7 @@ data class SessionCatalogUi(
     val archivedIds: Set<String>,
     val activeTurns: Map<String, ActiveTurnUi>,
     val sessionMeta: Map<String, SessionCatalogMetaUi> = emptyMap(),
+    val catalogRev: Long = 0L,
 )
 
 data class SessionSnapshotUi(
@@ -32,6 +33,7 @@ data class SessionSnapshotUi(
     val availableCommands: List<SlashCommandInfo> = emptyList(),
     val activeTurn: ActiveTurnUi?,
     val usage: SessionUsageUi? = null,
+    val catalogRev: Long = 0L,
 )
 
 /**
@@ -122,6 +124,7 @@ object SessionHostApi {
         return SessionCatalogUi(
             agentId = agentId, sessions = sessions, pinnedIds = pinned,
             archivedIds = archived, activeTurns = turns, sessionMeta = meta,
+            catalogRev = obj.optLong("catalog_rev", 0L).coerceAtLeast(0L),
         )
     }
 
@@ -196,6 +199,7 @@ object SessionHostApi {
             availableCommands = availableCommands,
             activeTurn = activeTurn,
             usage = usage,
+            catalogRev = obj.optLong("catalog_rev", 0L).coerceAtLeast(0L),
         )
     }
 

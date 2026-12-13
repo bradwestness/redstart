@@ -1,5 +1,6 @@
 /** Session list rendering, metadata updates, permission responses, and catalog sync. */
 import { apiGet, apiPost } from '@rs/api';
+import { acceptCatalogResponseRev, parseCatalogRev, resetCatalogRevs } from '@rs/catalog_rev';
 import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import * as interactive from '@rs/interactive_state';
 import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
@@ -17,18 +18,13 @@ import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import * as badges from '@rs/session_badges';
 import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
-import type {
-  ActiveTurnInfo,
-  PermissionOption,
-  PermissionTimelineItem,
-  SessionMetaRecord,
-  SessionRecord,
-} from '@rs/types';
+import type * as T from '@rs/types';
 
 export const RECENT_SESSION_LIMIT = 5;
 export interface SessionCatalogPayload {
-  sessions?: SessionMetaRecord[];
-  active_turns?: ActiveTurnInfo[];
+  catalog_rev?: number;
+  sessions?: T.SessionMetaRecord[];
+  active_turns?: T.ActiveTurnInfo[];
 }
 
 function closestElement(target: EventTarget | null, selector: string): HTMLElement | null {
@@ -39,7 +35,7 @@ export { normalizeSession, sanitizeSessionTitle, sessionRecencyScore };
 
 export function upsertLocalSession(
   sessionId: string,
-  patch: Partial<SessionRecord> = {},
+  patch: Partial<T.SessionRecord> = {},
   bumpRecency = false,
 ): void {
   if (!sessionId) return;
@@ -47,7 +43,7 @@ export function upsertLocalSession(
   const cleanTitle = patch.title !== undefined ? sanitizeSessionTitle(patch.title) : undefined;
   const idx = state.sessions.findIndex((s) => s.sessionId === sessionId);
   const existing = idx >= 0 ? state.sessions[idx] : undefined;
-  const record: SessionRecord = {
+  const record: T.SessionRecord = {
     ...(existing ?? {}),
     ...patch,
     sessionId,
@@ -60,8 +56,8 @@ export function upsertLocalSession(
 }
 
 export function respondPermission(
-  item: PermissionTimelineItem | null | undefined,
-  opt: PermissionOption | null,
+  item: T.PermissionTimelineItem | null | undefined,
+  opt: T.PermissionOption | null,
   answers?: Record<string, string>,
 ): boolean {
   if (!item || item.resolved) return false;
@@ -121,6 +117,7 @@ let delegatedSessionLists = new WeakSet<HTMLElement>();
 export function resetSessionsUiForTest(): void {
   delegatedSessionLists = new WeakSet<HTMLElement>();
   latestRefreshInFlight = null;
+  resetCatalogRevs();
 }
 
 async function handleSessionListClick(ev: Event): Promise<void> {
@@ -166,7 +163,7 @@ export function ensureSessionListDelegation(list: HTMLElement | null): void {
 const SESSION_ROW_HTML =
   '<div class="rs-session-meta"><div class="rs-session-title"></div><div class="rs-session-cwd" hidden></div><div class="rs-session-submeta" hidden></div><div class="rs-session-wt" hidden></div><div class="rs-session-live" hidden></div><div class="rs-session-snippet" hidden></div></div><div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button><button type="button" class="rs-mini-icon-btn" data-action="pin"></button><button type="button" class="rs-mini-icon-btn" data-action="archive"></button></div>';
 
-function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
+function patchSessionRow(row: HTMLElement, s: T.SessionRecord): void {
   const m = state.meta[s.sessionId];
   row.classList.toggle('active', s.sessionId === state.sessionId);
   const title = s.title || (m?.title && m.title.trim()) ||
@@ -216,8 +213,7 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
     if (!btn) return;
     if (active !== undefined) btn.classList.toggle('active', active);
     if (btn.title !== title || !btn.innerHTML) {
-      btn.title = title;
-      btn.innerHTML = lucideSvg(icon, 14);
+      (btn.title = title, btn.innerHTML = lucideSvg(icon, 14));
     }
   };
   setIconBtn('pin', m?.pinned ? 'Unpin session' : 'Pin session', 'pin', Boolean(m?.pinned));
@@ -332,7 +328,7 @@ export async function updateMeta(
   sessionId: string,
   patch: Record<string, unknown>,
 ): Promise<void> {
-  const res = await apiPost<SessionMetaRecord>('/api/meta', { session_id: sessionId, ...patch });
+  const res = await apiPost<T.SessionMetaRecord>('/api/meta', { session_id: sessionId, ...patch });
   if (res) state.meta[sessionId] = res;
   renderSessions();
   void unifiedMenu.refreshUnifiedSessions({ force: true });
@@ -397,7 +393,8 @@ export function applySessionCatalog(
   activeSeqBefore?: number,
 ): boolean {
   if (!isRecord(catalog) || !Array.isArray(catalog.sessions)) return false;
-  const nextList: SessionRecord[] = [];
+  if (!acceptCatalogResponseRev(parseCatalogRev(catalog.catalog_rev))) return false;
+  const nextList: T.SessionRecord[] = [];
   state.meta = {};
   for (const rawEntry of catalog.sessions) {
     if (!isRecord(rawEntry) || typeof rawEntry.session_id !== 'string' || !rawEntry.session_id) {

@@ -1,5 +1,11 @@
 /** Stage 3: Unified cross-host + cross-agent Recents menu, Filter popover, and topbar context. */
 import { apiGet } from '@rs/api';
+import {
+  acceptFleetResponseRev,
+  getCatalogRevResetGen,
+  parseCatalogRev,
+  resetCatalogRevs,
+} from '@rs/catalog_rev';
 import { $, getShellEl } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { openTeleportDialog } from '@rs/worktree_teleport';
@@ -32,13 +38,19 @@ export * from '@rs/unified_menu_logic';
 
 type UnifiedFetchStatus = 'idle' | 'loading' | 'ready' | 'unsupported';
 
+interface UnifiedInFlight {
+  promise: Promise<void>;
+  includeArchived: boolean;
+  resetGen: number;
+  ws: WebSocket | null;
+}
+
 let unifiedPayload: FleetSessionsPayload | null = null;
 let unifiedPayloadActiveTurnsSeq = 0;
 let unifiedPayloadSyncedSeq = 0;
 let unifiedFetchGen = 0;
 let unifiedFetchStatus: UnifiedFetchStatus = 'idle';
-let unifiedInFlightPromise: Promise<void> | null = null;
-let unifiedInFlightArchived: boolean | null = null;
+let unifiedInFlight: UnifiedInFlight | null = null;
 let menuInitialized = false;
 const remoteMetaQueue = new RemoteSessionMetaQueue();
 const filters: UnifiedMenuFilters = {
@@ -48,20 +60,22 @@ const filters: UnifiedMenuFilters = {
   includeArchived: false,
 };
 
+/** Invalidates any in-flight `/api/fleet/sessions` fetch across reconnects or agent switches. */
+export function invalidateUnifiedRefresh(): void {
+  unifiedFetchGen += 1;
+  unifiedInFlight = null;
+}
+
 export function resetUnifiedMenuForTest(): void {
   unifiedPayload = null;
   unifiedPayloadActiveTurnsSeq = 0;
   unifiedPayloadSyncedSeq = 0;
-  unifiedFetchGen += 1;
+  invalidateUnifiedRefresh();
   unifiedFetchStatus = 'idle';
-  unifiedInFlightPromise = null;
-  unifiedInFlightArchived = null;
   menuInitialized = false;
   remoteMetaQueue.reset();
-  filters.tab = 'live';
-  filters.hostId = null;
-  filters.agentId = null;
-  filters.includeArchived = false;
+  resetCatalogRevs();
+  Object.assign(filters, { tab: 'live', hostId: null, agentId: null, includeArchived: false });
 }
 
 export const getUnifiedPayload = (): FleetSessionsPayload | null => unifiedPayload;
@@ -179,29 +193,37 @@ export function syncFilterUi(): void {
 
 export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void> {
   const includeArchived = Boolean(filters.includeArchived);
-  if (unifiedInFlightPromise && !opts?.force && unifiedInFlightArchived === includeArchived) {
-    return unifiedInFlightPromise;
+  const resetGen = getCatalogRevResetGen();
+  const ws = state.ws;
+  if (
+    unifiedInFlight && !opts?.force &&
+    unifiedInFlight.includeArchived === includeArchived &&
+    unifiedInFlight.resetGen === resetGen &&
+    unifiedInFlight.ws === ws
+  ) {
+    return unifiedInFlight.promise;
   }
   const gen = ++unifiedFetchGen;
   const activeTurnsSeqAtFetch = state.activeTurnsSeq || 0;
   const activeTurnsSyncedSeqAtFetch = state.activeTurnsSyncedSeq || 0;
-  const archived = includeArchived ? 'true' : 'false';
+  const isStaleFetch = (): boolean =>
+    gen !== unifiedFetchGen || state.ws !== ws || getCatalogRevResetGen() !== resetGen;
+  const markUnsupportedIfEmpty = (): void => {
+    if (!unifiedPayload) {
+      unifiedFetchStatus = 'unsupported';
+      appHooks.renderSessions();
+    }
+  };
   if (!unifiedPayload && unifiedFetchStatus === 'idle') unifiedFetchStatus = 'loading';
-  unifiedInFlightArchived = includeArchived;
   const promise = (async (): Promise<void> => {
     try {
       const raw = await apiGet<unknown>(
-        `/api/fleet/sessions?limit=60&include_archived=${archived}`,
+        `/api/fleet/sessions?limit=60&include_archived=${includeArchived ? 'true' : 'false'}`,
       );
-      if (gen !== unifiedFetchGen) return;
+      if (isStaleFetch()) return;
       const parsed = parseFleetSessionsPayload(raw);
-      if (!parsed) {
-        if (!unifiedPayload) {
-          unifiedFetchStatus = 'unsupported';
-          appHooks.renderSessions();
-        }
-        return;
-      }
+      if (!parsed) return markUnsupportedIfEmpty();
+      if (!acceptFleetResponseRev(parseCatalogRev(parsed.catalog_rev), resetGen)) return;
       unifiedPayload = remoteMetaQueue.applyPendingOverrides(parsed);
       unifiedPayloadActiveTurnsSeq = activeTurnsSeqAtFetch;
       unifiedPayloadSyncedSeq = activeTurnsSyncedSeqAtFetch;
@@ -210,20 +232,13 @@ export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void
       syncTopbarHostAgent();
       appHooks.renderSessions();
     } catch {
-      if (gen !== unifiedFetchGen) return;
-      // Older server without /api/fleet/sessions: sessions.ts falls back cleanly to local state.sessions.
-      if (!unifiedPayload) {
-        unifiedFetchStatus = 'unsupported';
-        appHooks.renderSessions();
-      }
+      if (isStaleFetch()) return;
+      markUnsupportedIfEmpty();
     } finally {
-      if (gen === unifiedFetchGen) {
-        unifiedInFlightPromise = null;
-        unifiedInFlightArchived = null;
-      }
+      if (gen === unifiedFetchGen) unifiedInFlight = null;
     }
   })();
-  unifiedInFlightPromise = promise;
+  unifiedInFlight = { promise, includeArchived, resetGen, ws };
   return promise;
 }
 
@@ -365,11 +380,7 @@ const remoteMetaQueueHost: RemoteMetaQueueHost = {
     unifiedPayload = next;
   },
   invalidatePendingRefresh: () => {
-    if (unifiedInFlightPromise) {
-      unifiedFetchGen += 1;
-      unifiedInFlightPromise = null;
-      unifiedInFlightArchived = null;
-    }
+    if (unifiedInFlight) invalidateUnifiedRefresh();
   },
   renderSessions: () => appHooks.renderSessions(),
   refreshForce: () => {

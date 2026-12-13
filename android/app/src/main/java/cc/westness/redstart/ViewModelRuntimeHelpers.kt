@@ -138,8 +138,12 @@ internal fun ViewModelRuntime.commitSnapshotFromReplay(
     snapshot: SessionSnapshotUi,
     myGen: Long,
     myEpoch: Long,
-): List<TimelineItem>? = replayBuffer.commitSnapshotItems(state, sessionId, snapshot) {
-    isSelectionCurrent(myGen, myEpoch)
+): List<TimelineItem>? {
+    if (!isSelectionCurrent(myGen, myEpoch)) return null
+    if (!catalogRevTracker.acceptSnapshotRev(sessionId, snapshot.catalogRev, expectedEpoch = myEpoch)) return null
+    return replayBuffer.commitSnapshotItems(state, sessionId, snapshot) {
+        isSelectionCurrent(myGen, myEpoch)
+    }
 }
 
 internal fun ViewModelRuntime.commitReconciledFromReplay(
@@ -205,6 +209,7 @@ internal fun ViewModelRuntime.teardownActiveHostEpochLocked(reason: String): Red
     connectJob?.cancel()
     selectSessionJob?.cancel()
     silentSnapshotGate.cancelAndReset()
+    catalogRevTracker.reset(nextEpoch)
     replayBuffer.discard()
     activePromptOwner.set(null)
     activePromptJob?.cancel(CancellationException(reason))

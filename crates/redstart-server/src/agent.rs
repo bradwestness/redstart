@@ -225,6 +225,10 @@ impl AgentHandle {
         self.sessions.snapshot()
     }
 
+    pub(crate) fn attach_catalog_rev(&self, clock: crate::catalog_rev::CatalogRevClock) {
+        self.sessions.set_catalog_rev(clock);
+    }
+
     /// Subscribes to atomic session lifecycle snapshot revisions.
     #[must_use]
     pub fn subscribe_session_snapshot(&self) -> watch::Receiver<Arc<AgentSessionSnapshot>> {

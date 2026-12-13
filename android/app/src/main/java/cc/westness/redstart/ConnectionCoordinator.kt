@@ -216,7 +216,7 @@ internal class ConnectionCoordinator(
         rt.turnGeneration.incrementAndGet()
         bindEpochHost(epoch, connHostId)
         rt.pendingConnectActions.markConnectStarted(epoch, clearPending = switchingTarget)
-        val previousConnectJob = prepareForReconnectLocked(prevSnap, switchingTarget, switchingHost, skipSaveCurrentDraft)
+        val previousConnectJob = prepareForReconnectLocked(epoch, prevSnap, switchingTarget, switchingHost, skipSaveCurrentDraft)
         val detachedClient = rt.clientHolder.takeForDisconnect()
         rt.suppressErrorDialog = isAutoReconnect || p.quietFailure
         rt.hostManager.commitConnectStart(resolvedHost, trimmedUrl, p.cwd, effectiveToken, isAutoReconnect, switchingTarget, switchingHost)
@@ -270,6 +270,7 @@ internal class ConnectionCoordinator(
     }
 
     private fun prepareForReconnectLocked(
+        epoch: Long,
         prevSnap: RedstartUiState,
         switchingTarget: Boolean,
         switchingHost: Boolean,
@@ -281,6 +282,7 @@ internal class ConnectionCoordinator(
         previousConnectJob?.cancel()
         rt.selectSessionJob?.cancel()
         rt.silentSnapshotGate.cancelAndReset()
+        rt.catalogRevTracker.reset(epoch)
         rt.replayBuffer.discard()
         rt.activePromptOwner.set(null)
         rt.activePromptJob?.cancel(CancellationException("Connection interrupted"))
@@ -337,6 +339,7 @@ internal class ConnectionCoordinator(
         rt.pendingConnectActions.finishConnectWithoutDrain(epoch)
         rt.clientHolder.clearIfSame(nextClient)
         if (claimed) {
+            rt.catalogRevTracker.reset(nextEpoch)
             rt.reconnectCoordinator.cancel(resetAttempts = true)
             val queued = rt.pendingPromptAfterConnect?.takeIf { it.targetUrl == trimmedUrl }
                 ?.also { rt.pendingPromptAfterConnect = null }

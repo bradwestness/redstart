@@ -1,5 +1,6 @@
 /** WebSocket JSON-RPC message dispatcher and session/update timeline reducer. */
 import { apiGet, formatRpcErrorMessage } from '@rs/api';
+import { type CatalogSessionDelta, handleCatalogChangedPush } from '@rs/catalog_rev';
 import { renderConfigOptions } from '@rs/config_popover';
 import { $, isRecord } from '@rs/dom';
 import * as elicitation from '@rs/elicitation';
@@ -243,6 +244,26 @@ function handlePhoneAction(params: Record<string, unknown>): void {
     void refreshSessions();
     void plan.syncActiveTurns();
     appHooks.refreshAttentionInbox();
+  } else if (action === 'session_catalog_changed') {
+    handleCatalogChangedPush(params, {
+      activeAgentId: state.activeAgentId,
+      upsertLocalSession,
+      patchLocalMeta: (delta: CatalogSessionDelta) => {
+        const prev = state.meta[delta.session_id];
+        state.meta[delta.session_id] = {
+          session_id: delta.session_id,
+          pinned: delta.pinned ?? prev?.pinned ?? false,
+          archived: delta.archived ?? prev?.archived ?? false,
+          title: delta.title !== undefined ? delta.title : (prev?.title ?? null),
+          cwd: delta.cwd !== undefined ? delta.cwd : (prev?.cwd ?? null),
+          updated_at: delta.updated_at ?? prev?.updated_at ?? 0,
+        };
+        appHooks.renderSessions();
+      },
+      refreshSessions: (forceUnified) => void refreshSessions(forceUnified),
+      syncActiveTurns: () => void plan.syncActiveTurns(),
+      refreshAttentionInbox: () => appHooks.refreshAttentionInbox(),
+    });
   } else if (action === 'refresh_schedules') {
     if ($<HTMLDialogElement>('rs-schedules-dialog')?.open) appHooks.refreshSchedules();
   } else if (action === 'refresh_queue') {

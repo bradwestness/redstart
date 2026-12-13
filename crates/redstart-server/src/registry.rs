@@ -3,119 +3,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::agent::AgentHandle;
 pub use crate::agent_discovery::discover_local_agents;
+pub use crate::registry_types::{AgentActiveTurn, AgentDescriptor, AgentSpec, AgentsResponse};
 
 const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(15);
-
-fn is_valid_agent_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-        && !matches!(
-            id,
-            "ui" | "pair"
-                | "pair.svg"
-                | "agents"
-                | "mcp"
-                | "healthz"
-                | "ws"
-                | "acp"
-                | "api"
-                | "assets"
-                | "workspace"
-                | "host"
-                | "favicon.ico"
-        )
-}
-
-/// Static definition of a configured ACP agent backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentSpec {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub cwd: Option<PathBuf>,
-}
-
-impl AgentSpec {
-    /// Parses a CLI `--agent` spec of the form `id=cmd arg1 arg2` (or `id:Label=cmd arg1`).
-    #[must_use]
-    pub fn parse_cli(spec: &str, cwd: Option<PathBuf>) -> Option<Self> {
-        let (lhs, rhs) = spec.split_once('=')?;
-        let (raw_id, raw_label) = match lhs.split_once(':') {
-            Some((id, label)) => (id.trim(), label.trim()),
-            None => (lhs.trim(), lhs.trim()),
-        };
-        let normalized_id = raw_id.to_ascii_lowercase();
-        if !is_valid_agent_id(&normalized_id) {
-            return None;
-        }
-        let mut parts = rhs.split_whitespace();
-        let command = parts.next()?.to_owned();
-        let args: Vec<String> = parts.map(str::to_owned).collect();
-        let label = if raw_label.is_empty() {
-            raw_id.to_owned()
-        } else {
-            raw_label.to_owned()
-        };
-        Some(Self {
-            id: normalized_id,
-            label,
-            command,
-            args,
-            cwd,
-        })
-    }
-
-    /// Returns a human-readable command summary (e.g. `qwen --acp`).
-    #[must_use]
-    pub fn command_summary(&self) -> String {
-        if self.args.is_empty() {
-            self.command.clone()
-        } else {
-            format!("{} {}", self.command, self.args.join(" "))
-        }
-    }
-}
-
-/// Public metadata returned by `GET /agents`.
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentDescriptor {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-    pub running: bool,
-    pub ws_path: String,
-    pub latest_seq: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_host_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_host_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_agent_id: Option<String>,
-}
-
-/// Response payload for `GET /agents`.
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-pub struct AgentActiveTurn {
-    pub agent_id: String,
-    pub session_id: String,
-    pub label: String,
-    pub started_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentsResponse {
-    pub default: String,
-    pub agents: Vec<AgentDescriptor>,
-}
 
 #[derive(Default)]
 struct RegistryHooks {
@@ -154,40 +48,51 @@ pub struct AgentRegistry {
     handles: Arc<Mutex<HashMap<String, AgentHandle>>>,
     last_discover: Arc<Mutex<Option<Instant>>>,
     hooks: Arc<Mutex<RegistryHooks>>,
+    catalog_rev: crate::catalog_rev::CatalogRevClock,
 }
 
 impl AgentRegistry {
+    fn build_with_default(
+        default_id: String,
+        default_handle: AgentHandle,
+        specs: Vec<AgentSpec>,
+        auto_discover: bool,
+        default_cwd: Option<PathBuf>,
+        last_discover: Option<Instant>,
+    ) -> Self {
+        let catalog_rev = crate::catalog_rev::CatalogRevClock::new();
+        default_handle
+            .interactive()
+            .set_agent_id(default_id.clone());
+        default_handle.attach_catalog_rev(catalog_rev.clone());
+        Self {
+            default_id: default_id.clone(),
+            auto_discover,
+            default_cwd,
+            specs: Arc::new(Mutex::new(specs)),
+            remote_specs: crate::remote_agent_catalog::RemoteAgentStore::default(),
+            handles: Arc::new(Mutex::new(HashMap::from([(default_id, default_handle)]))),
+            last_discover: Arc::new(Mutex::new(last_discover)),
+            hooks: Arc::new(Mutex::new(RegistryHooks::default())),
+            catalog_rev,
+        }
+    }
+
     /// Creates a registry from a single already-spawned `AgentHandle` (preserves backwards compatibility).
     #[must_use]
     pub fn single(id: impl Into<String>, label: impl Into<String>, handle: AgentHandle) -> Self {
         let id = id.into().to_ascii_lowercase();
-        let label = label.into();
         let spec = AgentSpec {
             id: id.clone(),
-            label,
+            label: label.into(),
             command: id.clone(),
             args: Vec::new(),
             cwd: None,
         };
-        handle.interactive().set_agent_id(id.clone());
-        let mut map = HashMap::new();
-        map.insert(id.clone(), handle);
-        Self {
-            default_id: id,
-            auto_discover: false,
-            default_cwd: None,
-            specs: Arc::new(Mutex::new(vec![spec])),
-            remote_specs: crate::remote_agent_catalog::RemoteAgentStore::default(),
-            handles: Arc::new(Mutex::new(map)),
-            last_discover: Arc::new(Mutex::new(None)),
-            hooks: Arc::new(Mutex::new(RegistryHooks::default())),
-        }
+        Self::build_with_default(id, handle, vec![spec], false, None, None)
     }
 
     /// Creates a multi-agent registry and eagerly spawns the default (first) agent.
-    /// Secondary agents are spawned lazily on first WebSocket connection.
-    /// When `auto_discover` is true, newly installed ACP CLIs on `$PATH` are detected live
-    /// on `/agents` queries and `/acp/{agent}` connections without restarting the server.
     #[must_use]
     pub fn from_specs(
         mut specs: Vec<AgentSpec>,
@@ -209,21 +114,20 @@ impl AgentRegistry {
             default_spec.args.clone(),
             default_spec.cwd.clone(),
         );
-        default_handle
-            .interactive()
-            .set_agent_id(default_id.clone());
-        let mut map = HashMap::new();
-        map.insert(default_id.clone(), default_handle);
-        Self {
+        Self::build_with_default(
             default_id,
+            default_handle,
+            specs,
             auto_discover,
             default_cwd,
-            specs: Arc::new(Mutex::new(specs)),
-            remote_specs: crate::remote_agent_catalog::RemoteAgentStore::default(),
-            handles: Arc::new(Mutex::new(map)),
-            last_discover: Arc::new(Mutex::new(Some(Instant::now()))),
-            hooks: Arc::new(Mutex::new(RegistryHooks::default())),
-        }
+            Some(Instant::now()),
+        )
+    }
+
+    /// Returns the host-wide strictly monotonic session catalog revision clock.
+    #[must_use]
+    pub fn catalog_rev(&self) -> &crate::catalog_rev::CatalogRevClock {
+        &self.catalog_rev
     }
 
     fn lock_handles(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgentHandle>> {
@@ -374,11 +278,10 @@ impl AgentRegistry {
         }
         self.refresh_discovered(false);
         let local_spec = self.lock_specs().iter().find(|s| s.id == key).cloned();
-        let remote_spec = if local_spec.is_none() {
-            self.remote_specs.find(&key)
-        } else {
-            None
-        };
+        let remote_spec = local_spec
+            .is_none()
+            .then(|| self.remote_specs.find(&key))
+            .flatten();
         if local_spec.is_none() && remote_spec.is_none() {
             return None;
         }
@@ -392,6 +295,7 @@ impl AgentRegistry {
             (None, None) => return None,
         };
         handle.interactive().set_agent_id(key.clone());
+        handle.attach_catalog_rev(self.catalog_rev.clone());
         self.hooks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
