@@ -481,6 +481,42 @@ impl ServerDb {
         })
     }
 
+    /// Persists a newly created user session (`session/new` / `session/fork`) with its `agent_id`,
+    /// `cwd`, and current timestamp so it immediately surfaces in the session catalog before any
+    /// prompt is sent without clobbering existing title/pin/archive state.
+    pub async fn record_user_session_created(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<()> {
+        let sid = session_id.trim();
+        let aid = agent_id.trim().to_ascii_lowercase();
+        if sid.is_empty() || sid.len() > 256 || aid.is_empty() || aid.len() > 128 {
+            return Ok(());
+        }
+        let clean_cwd = cwd
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| truncate_utf8_bytes(c, 4096));
+        let now = now_epoch_secs();
+        sqlx::query(
+            "INSERT INTO session_meta (session_id, pinned, archived, cwd, agent_id, updated_at)
+             VALUES (?1, 0, 0, ?2, ?3, ?4)
+             ON CONFLICT(session_id) DO UPDATE SET
+                 agent_id = ?3,
+                 cwd = COALESCE(session_meta.cwd, excluded.cwd),
+                 updated_at = MAX(session_meta.updated_at, excluded.updated_at)",
+        )
+        .bind(sid)
+        .bind(clean_cwd)
+        .bind(&aid)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Indexes a message body for `session_id` into `FTS5`.
     pub async fn index_turn(&self, session_id: &str, sender: &str, body: &str) -> Result<()> {
         let sid = session_id.trim();

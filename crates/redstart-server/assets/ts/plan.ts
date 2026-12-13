@@ -4,7 +4,7 @@ import { $, escapeHtml, isRecord, lucideSvg } from '@rs/dom';
 import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
 import { appHooks, state } from '@rs/state';
 import { notifyTurnReady } from '@rs/tab_status';
-import type { ActiveTurnInfo, PlanStep } from '@rs/types';
+import type { ActiveTurnInfo, PlanStep, SessionDraft } from '@rs/types';
 
 export interface PlanStepEntry extends PlanStep {
   title: string;
@@ -384,19 +384,40 @@ export async function syncActiveTurns(): Promise<void> {
   }
 }
 
+const MAX_DRAFTS = 20;
+
+export function saveDraft(sessionId: string, draft: SessionDraft): void {
+  if (!sessionId) return;
+  if (!draft.text.trim() && !draft.images.length && !draft.files.length) {
+    state.drafts.delete(sessionId);
+    return;
+  }
+  const agentId = draft.agentId !== undefined ? draft.agentId : state.activeAgentId;
+  state.drafts.delete(sessionId);
+  state.drafts.set(sessionId, { ...draft, agentId });
+  while (state.drafts.size > MAX_DRAFTS) {
+    const oldest = state.drafts.keys().next().value;
+    if (oldest === undefined) break;
+    state.drafts.delete(oldest);
+  }
+}
+
 export function saveCurrentDraft(): void {
   if (!state.sessionId) return;
   const inp = $<HTMLTextAreaElement>('rs-prompt-input');
   const text = inp ? inp.value : '';
   const images = state.pendingImages.slice();
   const files = state.pendingFiles.slice();
-  if (!text && !images.length && !files.length) state.drafts.delete(state.sessionId);
-  else state.drafts.set(state.sessionId, { text, images, files });
+  saveDraft(state.sessionId, { text, images, files, agentId: state.activeAgentId });
 }
 
 export function restoreDraft(sessionId: string | null | undefined): void {
   const inp = $<HTMLTextAreaElement>('rs-prompt-input');
-  const draft = (sessionId && state.drafts.get(sessionId)) || null;
+  const raw = (sessionId && state.drafts.get(sessionId)) || null;
+  const draft = raw &&
+      (raw.agentId == null || !state.activeAgentId || raw.agentId === state.activeAgentId)
+    ? raw
+    : null;
   if (inp) inp.value = draft ? draft.text : '';
   state.pendingImages = draft ? draft.images.slice() : [];
   state.pendingFiles = draft && Array.isArray(draft.files) ? draft.files.slice() : [];
@@ -433,7 +454,7 @@ export function finishTurnForSession(sid: string | null | undefined, stopReason?
 
 export function saveSessionCache(): void {
   const sid = state.sessionId;
-  if (!sid || !state.items.length) return;
+  if (!sid || !state.items.length || state.isReplaying) return;
   const el = $('rs-timeline');
   state.sessionCache.delete(sid);
   state.sessionCache.set(sid, {

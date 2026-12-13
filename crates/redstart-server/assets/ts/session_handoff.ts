@@ -1,6 +1,7 @@
 /** v2 Mid-Session Handoff ("Continue with another agent...") modal controller. */
 import { apiGet, apiPost } from '@rs/api';
 import { $, getErrorMessage, isRecord } from '@rs/dom';
+import { saveDraft } from '@rs/plan';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import type { AgentDescriptor } from '@rs/types';
 
@@ -175,7 +176,12 @@ async function submitHandoffForm(): Promise<void> {
     $<HTMLDialogElement>('rs-handoff-dialog')?.close();
     const via = res.remote_host_name ? ` (via ${res.remote_host_name})` : '';
     if (!res.seeded && res.seed_prompt) {
-      state.drafts.set(res.session_id, { text: res.seed_prompt, images: [], files: [] });
+      saveDraft(res.session_id, {
+        text: res.seed_prompt,
+        images: [],
+        files: [],
+        agentId: res.agent_id,
+      });
     }
     await appHooks.jumpToAgentSession(res.agent_id, {
       sessionId: res.session_id,

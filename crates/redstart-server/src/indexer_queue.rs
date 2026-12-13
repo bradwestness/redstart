@@ -32,6 +32,11 @@ pub enum IndexEvent {
         session_id: String,
         agent_id: String,
     },
+    SessionCreated {
+        session_id: String,
+        agent_id: String,
+        cwd: Option<String>,
+    },
     Outbound {
         line: String,
         finished_session_id: Option<String>,
@@ -123,6 +128,7 @@ impl IndexEvent {
             | Self::InboundPrompt { .. }
             | Self::InboundCancel { .. }
             | Self::SessionAgent { .. }
+            | Self::SessionCreated { .. }
             | Self::TurnUsage { .. }
             | Self::TurnFinished { .. }
             | Self::ChildExited(_)
@@ -154,6 +160,11 @@ impl IndexEvent {
                 session_id,
                 agent_id,
             } => session_id.len() + agent_id.len(),
+            Self::SessionCreated {
+                session_id,
+                agent_id,
+                cwd,
+            } => session_id.len() + agent_id.len() + cwd.as_ref().map_or(0, String::len),
             Self::Outbound { line, .. } => line.len(),
             Self::TurnUsage { session_id, .. } => session_id.len() + 64,
             Self::TurnFinished {

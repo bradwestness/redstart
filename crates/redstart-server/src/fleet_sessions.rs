@@ -20,14 +20,14 @@ pub use crate::fleet_sessions_types::{
     CreateSessionRequest, CreateSessionResponse, FleetSessionAgentSummary, FleetSessionHostSummary,
     FleetSessionsResponse, HostAgentSessionEntry, HostAllSessionsResponse, UnifiedSessionItem,
 };
-use crate::fleet_sessions_types::{sort_host_entries, sort_unified_sessions};
+use crate::fleet_sessions_types::{
+    RunningAgentCatalog, entry_from_catalog, sort_host_entries, sort_unified_sessions,
+};
 use crate::fleet_store::FleetPeerRecord;
 use crate::mcp_fleet::parse_fleet_hop;
 use crate::registry::AgentActiveTurn;
 use crate::server::RouterState;
-use crate::session_catalog::{
-    CatalogSessionEntry, fetch_agent_session_list, merge_and_enrich_session_catalog,
-};
+use crate::session_catalog::{fetch_agent_session_list, merge_and_enrich_session_catalog};
 use crate::session_list_paging::ListPagingLimits;
 use crate::session_omp_disk::collect_omp_disk_snapshot;
 use crate::session_omp_enrich::is_omp_agent_id;
@@ -48,27 +48,6 @@ fn parse_include_archived(query: &HashMap<String, String>) -> bool {
     query
         .get("include_archived")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-}
-
-fn entry_from_catalog(
-    agent_id: &str,
-    agent_label: &str,
-    e: CatalogSessionEntry,
-) -> HostAgentSessionEntry {
-    HostAgentSessionEntry {
-        agent_id: agent_id.to_owned(),
-        agent_label: agent_label.to_owned(),
-        session_id: e.session_id,
-        title: e.title,
-        cwd: e.cwd,
-        updated_at: e.updated_at,
-        pinned: e.pinned,
-        archived: e.archived,
-        active_turn: e.active_turn,
-        live_state: e.live_state,
-        message_count: e.message_count,
-        revision_count: e.revision_count,
-    }
 }
 
 /// Collects sessions across all configured agents on THIS host without cold-spawning idle agents.
@@ -112,70 +91,96 @@ pub(crate) async fn collect_host_all_sessions(
     let mut seen_keys: HashSet<(String, String)> = HashSet::new();
     let mut seen_session_ids: HashSet<String> = HashSet::new();
 
-    let running_results: Vec<(String, String, Vec<String>, Vec<CatalogSessionEntry>)> =
-        stream::iter(running_handles)
-            .map(|(agent_id, agent_label, handle)| {
-                let state = state.clone();
-                let meta_list = meta_list.clone();
-                let turns: Vec<AgentActiveTurn> = all_active_turns
+    let running_results: Vec<RunningAgentCatalog> = stream::iter(running_handles)
+        .map(|(agent_id, agent_label, handle)| {
+            let state = state.clone();
+            let meta_list = meta_list.clone();
+            let turns: Vec<AgentActiveTurn> = all_active_turns
+                .iter()
+                .filter(|t| t.agent_id == agent_id)
+                .cloned()
+                .collect();
+            async move {
+                let mut raw = fetch_agent_session_list(&state, &agent_id, &handle, paging).await;
+                crate::agent_live_empty::append_missing_live_empty_raw_sessions(
+                    &mut raw,
+                    &handle.live_empty().user_sessions(),
+                );
+                let raw_ids: Vec<String> = raw
                     .iter()
-                    .filter(|t| t.agent_id == agent_id)
-                    .cloned()
+                    .filter_map(|item| {
+                        item.get("sessionId")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
                     .collect();
-                async move {
-                    let raw = fetch_agent_session_list(&state, &agent_id, &handle, paging).await;
-                    let raw_ids: Vec<String> = raw
-                        .iter()
-                        .filter_map(|item| {
-                            item.get("sessionId")
-                                .or_else(|| item.get("id"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                        })
-                        .collect();
-                    let loaded: HashSet<String> = handle
-                        .interactive()
-                        .loaded_sessions_except("")
-                        .into_iter()
-                        .collect();
-                    let omp_disk = if is_omp_agent_id(&agent_id) {
-                        let sids = raw_ids.clone();
-                        tokio::task::spawn_blocking(move || collect_omp_disk_snapshot(&sids))
-                            .await
-                            .ok()
-                    } else {
-                        None
-                    };
-                    let mut merged = merge_and_enrich_session_catalog(
-                        &raw,
-                        &meta_list,
-                        &turns,
-                        &loaded,
-                        omp_disk.as_ref(),
-                    );
-                    crate::session_claude_disk::filter_claude_sessions_if_applicable(
-                        &agent_id,
-                        &mut merged,
-                    )
-                    .await;
-                    crate::session_auto_archive::apply_auto_archive_cutoff(
-                        &mut merged,
-                        auto_archive_days,
-                        now_secs,
-                    );
-                    (agent_id, agent_label, raw_ids, merged)
+                let hidden_ids = handle.live_empty().non_user_session_ids();
+                let mut loaded: HashSet<String> = handle
+                    .interactive()
+                    .loaded_sessions_except("")
+                    .into_iter()
+                    .collect();
+                for sid in &hidden_ids {
+                    loaded.remove(sid);
                 }
-            })
-            .buffer_unordered(4)
-            .collect()
-            .await;
+                let omp_disk = if is_omp_agent_id(&agent_id) {
+                    let sids = raw_ids.clone();
+                    tokio::task::spawn_blocking(move || collect_omp_disk_snapshot(&sids))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                let mut merged = merge_and_enrich_session_catalog(
+                    &raw,
+                    &meta_list,
+                    &turns,
+                    &loaded,
+                    omp_disk.as_ref(),
+                );
+                crate::session_claude_disk::filter_claude_sessions_if_applicable(
+                    &agent_id,
+                    &mut merged,
+                )
+                .await;
+                crate::session_auto_archive::apply_auto_archive_cutoff(
+                    &mut merged,
+                    auto_archive_days,
+                    now_secs,
+                );
+                RunningAgentCatalog {
+                    agent_id,
+                    agent_label,
+                    raw_ids,
+                    hidden_ids,
+                    loaded,
+                    merged,
+                }
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
 
-    for (agent_id, agent_label, raw_ids, merged) in running_results {
-        // Record ALL raw session IDs (including filtered subagents and folded revisions) so the
-        // SQLite `meta_list` fallback never resurrects hidden or superseded sessions.
+    let mut loaded_by_agent: HashMap<String, HashSet<String>> = HashMap::new();
+    for RunningAgentCatalog {
+        agent_id,
+        agent_label,
+        raw_ids,
+        hidden_ids,
+        loaded,
+        merged,
+    } in running_results
+    {
+        // Record ALL raw session IDs (including filtered subagents and folded revisions) and
+        // hidden internal background empty sessions so the SQLite `meta_list` fallback never
+        // resurrects hidden or superseded sessions.
         seen_session_ids.extend(raw_ids);
+        seen_session_ids.extend(hidden_ids);
+        loaded_by_agent.insert(agent_id.clone(), loaded);
         for item in merged {
             if !include_archived && item.archived {
                 continue;
@@ -195,20 +200,6 @@ pub(crate) async fn collect_host_all_sessions(
             .iter()
             .find(|t| t.session_id == meta.session_id)
             .cloned();
-        let effective_archived = meta.archived
-            || auto_cutoff.is_some_and(|cutoff| {
-                crate::session_auto_archive::is_entry_auto_archivable(
-                    meta.pinned,
-                    meta.archived,
-                    active_turn.is_some(),
-                    None,
-                    meta.updated_at,
-                    cutoff,
-                )
-            });
-        if !include_archived && effective_archived {
-            continue;
-        }
         let agent_id = meta
             .agent_id
             .as_deref()
@@ -216,6 +207,31 @@ pub(crate) async fn collect_host_all_sessions(
             .filter(|s| !s.is_empty() && label_by_id.contains_key(*s))
             .unwrap_or(default_agent_id.as_str())
             .to_owned();
+        let agent_turn = active_turn.filter(|t| t.agent_id == agent_id);
+        let live_state = if agent_turn.is_some() {
+            Some("active_turn".to_owned())
+        } else if loaded_by_agent
+            .get(&agent_id)
+            .is_some_and(|set| set.contains(&meta.session_id))
+        {
+            Some("live_local".to_owned())
+        } else {
+            None
+        };
+        let effective_archived = meta.archived
+            || auto_cutoff.is_some_and(|cutoff| {
+                crate::session_auto_archive::is_entry_auto_archivable(
+                    meta.pinned,
+                    meta.archived,
+                    agent_turn.is_some(),
+                    live_state.as_deref(),
+                    meta.updated_at,
+                    cutoff,
+                )
+            });
+        if !include_archived && effective_archived {
+            continue;
+        }
         let agent_label = label_by_id
             .get(&agent_id)
             .cloned()
@@ -223,7 +239,6 @@ pub(crate) async fn collect_host_all_sessions(
         if !seen_keys.insert((agent_id.clone(), meta.session_id.clone())) {
             continue;
         }
-        let agent_turn = active_turn.filter(|t| t.agent_id == agent_id);
         entries.push(HostAgentSessionEntry {
             agent_id,
             agent_label,
@@ -234,7 +249,7 @@ pub(crate) async fn collect_host_all_sessions(
             pinned: meta.pinned,
             archived: effective_archived,
             active_turn: agent_turn,
-            live_state: None,
+            live_state,
             message_count: None,
             revision_count: None,
         });

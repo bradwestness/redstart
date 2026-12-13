@@ -306,8 +306,12 @@ async fn session_catalog_handler(
         (default_id, state.app.registry.default_agent())
     };
 
-    let raw_sessions =
+    let mut raw_sessions =
         fetch_agent_session_list(&state, &agent_id, &agent_handle, ListPagingLimits::CATALOG).await;
+    crate::agent_live_empty::append_missing_live_empty_raw_sessions(
+        &mut raw_sessions,
+        &agent_handle.live_empty().user_sessions(),
+    );
     let meta_list = if let Some(db) = state.db().await {
         match db.list_meta().await {
             Ok(list) => list,

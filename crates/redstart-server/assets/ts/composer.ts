@@ -137,13 +137,18 @@ function buildPromptPayload(
 
 export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void> {
   const { text, images = [], files = [], interrupt = false } = opts;
-  if (appHooks.isHardIncompatibleServer()) {
-    return restoreFailedComposerDraft(text, images, files, state.sessionId);
-  }
   const originSid = state.sessionId;
+  const originAgentId = state.activeAgentId;
+  if (appHooks.isHardIncompatibleServer()) {
+    return restoreFailedComposerDraft(text, images, files, originSid, originAgentId);
+  }
   const ready = await appHooks.ensureSessionConnectedForSend();
-  if (!ready || !state.sessionId || (originSid && state.sessionId !== originSid)) {
-    return restoreFailedComposerDraft(text, images, files, originSid);
+  if (
+    !ready || !state.sessionId ||
+    (originSid && state.sessionId !== originSid) ||
+    (originAgentId && state.activeAgentId && state.activeAgentId !== originAgentId)
+  ) {
+    return restoreFailedComposerDraft(text, images, files, originSid, originAgentId);
   }
   const isBusyNow = state.isGenerating || state.activeTurns.has(state.sessionId);
   if (isBusyNow && !interrupt && prefs.busySendMode !== 'interrupt') {
@@ -151,8 +156,11 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
   }
   const useSteerExt = Boolean(isBusyNow && (interrupt || prefs.busySendMode === 'interrupt'));
   const { blocks, displayText, attachments } = buildPromptPayload(text, images, files);
-  if (!blocks.length) return restoreFailedComposerDraft(text, images, files);
+  if (!blocks.length) {
+    return restoreFailedComposerDraft(text, images, files, state.sessionId, state.activeAgentId);
+  }
   const [token, sid, promptCwd] = [++state.promptDispatchSeq, state.sessionId, state.cwd];
+  const sendAgentId = state.activeAgentId;
   const [savedImages, savedFiles] = [images.slice(), files.slice()];
   const optimisticItem: UserTimelineItem = {
     type: 'user',
@@ -162,7 +170,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
     _dispatchToken: token,
   };
   const setActive = (label: string): void => {
-    plan.setSessionActiveTurn(sid, label, state.activeAgentId);
+    plan.setSessionActiveTurn(sid, label, sendAgentId);
     setLiveActivity(label);
   };
   Object.assign(state, {
@@ -222,7 +230,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
       transientBusy = true;
       if (isLatest()) {
         removeOptimisticPromptItem(sid, optimisticItem, token);
-        restoreFailedComposerDraft(text, savedImages, savedFiles, sid);
+        restoreFailedComposerDraft(text, savedImages, savedFiles, sid, sendAgentId);
       }
     } else if (state.sessionId === sid && isLatest()) {
       state.items.push({ type: 'agent', thought: '', body: `Error: ${msg}` });
@@ -312,6 +320,7 @@ export function bindComposerEvents(): void {
   if (inputEl) {
     inputEl.addEventListener('input', () => {
       if (inputEl.value.trim().length > 0) appHooks.hideActiveNudge();
+      plan.saveCurrentDraft();
       resetComposerHistoryNav();
       mentions.renderSlashPopup();
       syncComposerActionButton();

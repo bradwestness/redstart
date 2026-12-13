@@ -19,6 +19,7 @@ import type {
 export interface AppHooks {
   apiPost: (path: string, body: unknown) => Promise<unknown>;
   renderTimeline: (scroll?: boolean) => void;
+  syncTimelinePinnedBottom: (force?: boolean) => void;
   renderConfigOptions: () => void;
   renderSessions: () => void;
   renderPlanBar: () => void;
@@ -38,7 +39,7 @@ export interface AppHooks {
   openFileHistory: (path: string) => void;
   openWorkspaceInspector: (skipPolling?: boolean) => void;
   refreshInspector: (force?: boolean) => Promise<void> | void;
-  refreshSessions: () => Promise<boolean | void>;
+  refreshSessions: (forceUnified?: boolean) => Promise<boolean | void>;
   refreshCurrentSessionSnapshotSilently: () => Promise<void>;
   selectSession: (meta: SessionRecord, silent?: boolean) => Promise<void>;
   startNewSession: (cwd?: string | null) => Promise<string | null>;
@@ -112,6 +113,7 @@ export interface AppHooks {
 export const appHooks: AppHooks = {
   apiPost: () => Promise.resolve(null),
   renderTimeline: () => {},
+  syncTimelinePinnedBottom: () => {},
   renderConfigOptions: () => {},
   renderSessions: () => {},
   renderPlanBar: () => {},
@@ -289,6 +291,16 @@ export const state: WebState = createInitialState();
 export function resetState(): void {
   if (state.activeTurnsTimer !== null) clearTimeout(state.activeTurnsTimer);
   Object.assign(state, createInitialState());
+}
+
+export function hasDraftForAgent(
+  sessionId: string,
+  agentId: string | null,
+  allowUnscoped = false,
+): boolean {
+  const d = state.drafts.get(sessionId);
+  if (!d || (!d.text.trim() && !d.images.length && !d.files.length)) return false;
+  return d.agentId != null ? d.agentId === agentId : (!agentId || allowUnscoped);
 }
 
 export function getTabSessionForAgent(agentId: string | null): string | null {

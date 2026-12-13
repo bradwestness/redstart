@@ -1,14 +1,11 @@
 /** Session list rendering, metadata updates, permission responses, and catalog sync. */
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
-import {
-  markInteractiveItemsResolvedForSession,
-  markInteractiveResolved,
-  resumeWaitingActivityIfIdle,
-} from '@rs/interactive_state';
+import * as interactive from '@rs/interactive_state';
 import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
 import {
   appHooks,
+  hasDraftForAgent,
   normalizeSession,
   sanitizeSessionTitle,
   sessionRecencyScore,
@@ -17,11 +14,7 @@ import {
 } from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
-import {
-  legacySessionEmptyMessage,
-  matchesLegacySessionFilter,
-  patchSessionLiveAndMetaUi,
-} from '@rs/session_badges';
+import * as badges from '@rs/session_badges';
 import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
 import type {
@@ -54,21 +47,15 @@ export function upsertLocalSession(
   const cleanTitle = patch.title !== undefined ? sanitizeSessionTitle(patch.title) : undefined;
   const idx = state.sessions.findIndex((s) => s.sessionId === sessionId);
   const existing = idx >= 0 ? state.sessions[idx] : undefined;
-  if (existing) {
-    state.sessions[idx] = {
-      ...existing,
-      ...patch,
-      sessionId,
-      title: cleanTitle !== undefined ? cleanTitle : existing.title,
-      cwd: patch.cwd !== undefined ? patch.cwd : existing.cwd,
-    };
-  } else {
-    state.sessions.unshift({
-      sessionId,
-      title: cleanTitle || null,
-      cwd: patch.cwd || state.cwd || null,
-    });
-  }
+  const record: SessionRecord = {
+    ...(existing ?? {}),
+    ...patch,
+    sessionId,
+    title: cleanTitle !== undefined ? cleanTitle : (existing?.title ?? null),
+    cwd: patch.cwd !== undefined ? patch.cwd : (existing?.cwd ?? state.cwd ?? null),
+  };
+  if (idx >= 0) state.sessions[idx] = record;
+  else state.sessions.unshift(record);
   renderSessions();
 }
 
@@ -90,8 +77,8 @@ export function respondPermission(
     ? Object.values(answers).join(' · ')
     : (opt ? opt.name : 'Denied');
   const permSid = item.sessionId || state.sessionId;
-  markInteractiveResolved(permSid, 'p', item.requestId);
-  markInteractiveItemsResolvedForSession(
+  interactive.markInteractiveResolved(permSid, 'p', item.requestId);
+  interactive.markInteractiveItemsResolvedForSession(
     permSid,
     (it) => it.type === 'permission' && it.requestId === item.requestId,
     item.resolved,
@@ -113,7 +100,7 @@ export function respondPermission(
       clearSessionNeedsInput(permSid);
     }
   }
-  resumeWaitingActivityIfIdle(permSid);
+  interactive.resumeWaitingActivityIfIdle(permSid);
   syncTabStatus();
   appHooks.syncComposerActionButton();
   renderTimeline();
@@ -207,7 +194,7 @@ function patchSessionRow(row: HTMLElement, s: SessionRecord): void {
   wt.patchSessionWorktreeUi(row, s);
 
   const activeTurn = state.activeTurns.get(s.sessionId);
-  patchSessionLiveAndMetaUi(row, s, activeTurn);
+  badges.patchSessionLiveAndMetaUi(row, s, activeTurn);
 
   const snippet = state.searchSnippets[s.sessionId] || '';
   const snipEl = row.querySelector<HTMLElement>('.rs-session-snippet');
@@ -258,7 +245,12 @@ export function renderSessions(): void {
           (s.sessionId || '').toLowerCase().includes(q) ||
           Boolean(state.searchSnippets[s.sessionId]);
       }
-      return matchesLegacySessionFilter(s, m, state.filter, state.activeTurns.has(s.sessionId));
+      return badges.matchesLegacySessionFilter(
+        s,
+        m,
+        state.filter,
+        state.activeTurns.has(s.sessionId),
+      );
     })
     .map((s, idx) => ({ s, idx }))
     .sort((a, b) => {
@@ -278,7 +270,7 @@ export function renderSessions(): void {
   }
 
   if (!visible.length) {
-    const emptyMsg = legacySessionEmptyMessage(state.filter, Boolean(q));
+    const emptyMsg = badges.legacySessionEmptyMessage(state.filter, Boolean(q));
     const html = `<div class="rs-muted" style="padding:0.5rem">${emptyMsg}</div>`;
     if (list.innerHTML !== html) list.innerHTML = html;
     return;
@@ -443,13 +435,23 @@ export function applySessionCatalog(
     syncCatalogActiveTurns(catalog.active_turns, agentId);
   }
   const prevById = new Map(state.sessions.map((s) => [s.sessionId, s]));
-  if (state.sessionId && !nextList.some((s) => s.sessionId === state.sessionId)) {
-    const prev = prevById.get(state.sessionId);
-    const m = state.meta[state.sessionId];
+  const nextIds = new Set(nextList.map((s) => s.sessionId));
+  const preserveIds = new Set<string>();
+  for (const sid of state.drafts.keys()) {
+    if (hasDraftForAgent(sid, agentId, prevById.has(sid))) preserveIds.add(sid);
+  }
+  if (state.sessionId) preserveIds.add(state.sessionId);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  for (const sid of preserveIds) {
+    if (nextIds.has(sid)) continue;
+    const prev = prevById.get(sid);
+    const m = state.meta[sid];
     nextList.unshift({
-      sessionId: state.sessionId,
+      sessionId: sid,
       title: prev?.title || m?.title || null,
-      cwd: prev?.cwd || m?.cwd || state.cwd || null,
+      cwd: prev?.cwd || m?.cwd || (sid === state.sessionId ? state.cwd : null),
+      updated_at: prev?.updated_at ?? m?.updated_at ?? nowSecs,
+      liveState: prev?.liveState ?? 'live_local',
     });
   }
   state.sessions = nextList;
@@ -464,7 +466,7 @@ let latestRefreshInFlight: {
   promise: Promise<boolean>;
 } | null = null;
 
-export function refreshSessions(): Promise<boolean> {
+export function refreshSessions(forceUnified = false): Promise<boolean> {
   const ws = state.ws;
   const agentId = state.activeAgentId;
   const reqSeq = ++state.refreshSessionsSeq;
@@ -482,7 +484,7 @@ export function refreshSessions(): Promise<boolean> {
     }
     if (!applySessionCatalog(catalog, agentId, activeSeqBefore)) return false;
     void wt.refreshWorktrees();
-    void unifiedMenu.refreshUnifiedSessions();
+    void unifiedMenu.refreshUnifiedSessions(forceUnified ? { force: true } : undefined);
     return true;
   })();
   latestRefreshInFlight = { seq: reqSeq, ws, agentId, promise: run };

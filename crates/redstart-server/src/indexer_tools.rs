@@ -78,3 +78,28 @@ pub(crate) async fn index_live_tool_call(
         deps.notify_wake();
     }
 }
+
+pub(crate) async fn index_live_plan_update(
+    db: &ServerDb,
+    deps: IndexerDeps<'_>,
+    buf: &mut IndexerBuffer,
+    val: &Value,
+) {
+    if val.get("method").and_then(Value::as_str) == Some("session/update")
+        && let Some(params) = val.get("params")
+        && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
+        && let Some(update) = params.get("update")
+        && update.get("sessionUpdate").and_then(Value::as_str) == Some("plan")
+        && let Ok(raw_plan) = serde_json::to_string(update)
+    {
+        buf.clear_user_echo_suppression(sid);
+        buf.flush_session(db, sid, false).await;
+        let _ = db.upsert_plan_event(sid, &raw_plan).await;
+        if let Some(runs) = deps.runs
+            && let Some(step_label) = crate::tool_classify::extract_active_plan_step_label(update)
+        {
+            runs.on_step_progress(db, sid, "plan_update", &step_label)
+                .await;
+        }
+    }
+}

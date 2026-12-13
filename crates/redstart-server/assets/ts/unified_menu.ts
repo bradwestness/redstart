@@ -4,7 +4,7 @@ import { $, escapeHtml, getShellEl, lucideSvg } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { openTeleportDialog } from '@rs/worktree_teleport';
 import { openHandoffDialog } from '@rs/session_handoff';
-import { appHooks, state } from '@rs/state';
+import { appHooks, hasDraftForAgent, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
 import {
   countActiveAdvancedFilters,
@@ -382,9 +382,11 @@ function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedS
       const meta = state.meta[s.sessionId];
       const localTurn = state.activeTurns.get(s.sessionId) ?? null;
       const cleared = isActiveTurnsAuth || wasClearedAfterFleetFetch(s.sessionId);
+      const isLiveDraft = s.sessionId === state.sessionId ||
+        hasDraftForAgent(s.sessionId, activeAgent, true);
       const liveState = cleared && !localTurn && s.liveState === 'active_turn'
         ? null
-        : (s.liveState ?? null);
+        : (s.liveState ?? (isLiveDraft ? 'live_local' : null));
       updated.unshift({
         host_id: unifiedPayload.self_host_id,
         host_name: unifiedPayload.self_host_name,

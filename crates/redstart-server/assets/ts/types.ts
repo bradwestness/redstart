@@ -286,6 +286,7 @@ export interface SessionDraft {
   text: string;
   images: PendingImage[];
   files: PendingFile[];
+  agentId?: string | null;
 }
 
 export interface SessionCacheEntry {
