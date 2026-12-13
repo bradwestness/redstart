@@ -48,6 +48,8 @@ impl PtyEventListener for ChannelListener {
         let _ = self.tx.send(RecordedPtyEvent::ScreenUpdated(snapshot));
     }
 
+    fn on_foreground_process_changed(&self, _process: Option<String>) {}
+
     fn on_exited(&self, exit_code: i32) {
         let _ = self.tx.send(RecordedPtyEvent::Exited(exit_code));
     }

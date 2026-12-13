@@ -166,6 +166,24 @@ fn deterministic_vector_for_webcrypto_interop() {
         server.open_frame(&ka_wire).expect("open ka"),
         PtyFrame::Keepalive
     );
+    let act_busy = server
+        .seal_frame(&PtyFrame::Activity {
+            process: Some("vim\n\x1b".to_owned()),
+        })
+        .expect("activity busy");
+    assert_eq!(
+        client.open_frame(&act_busy).expect("open activity busy"),
+        PtyFrame::Activity {
+            process: Some("vim".to_owned()),
+        }
+    );
+    let act_idle = server
+        .seal_frame(&PtyFrame::Activity { process: None })
+        .expect("activity idle");
+    assert_eq!(
+        client.open_frame(&act_idle).expect("open activity idle"),
+        PtyFrame::Activity { process: None }
+    );
 }
 
 #[test]

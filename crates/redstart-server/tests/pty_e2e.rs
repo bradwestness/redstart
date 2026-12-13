@@ -228,7 +228,7 @@ async fn pty_e2ee_round_trip_scrubs_osc52_and_never_persists_to_sqlite() {
                     saw_exit_zero = true;
                     break;
                 }
-                PtyFrame::Keepalive | PtyFrame::Resize { .. } => {}
+                PtyFrame::Keepalive | PtyFrame::Resize { .. } | PtyFrame::Activity { .. } => {}
             },
             WsMsg::Close(_) => break,
             _ => {}

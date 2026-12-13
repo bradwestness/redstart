@@ -405,6 +405,13 @@ where
                         }
                         LoopAction::Break
                     }
+                    PtyFrame::Activity { process } => {
+                        let next = process.take();
+                        if ctx.epoch.load(Ordering::SeqCst) == ctx.my_epoch {
+                            ctx.listener.on_foreground_process_changed(next);
+                        }
+                        LoopAction::Continue
+                    }
                     PtyFrame::Keepalive | PtyFrame::Resize { .. } => LoopAction::Continue,
                 },
                 Err(err) => LoopAction::Error(format!("PTY decryption failed: {err}")),

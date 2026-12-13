@@ -249,6 +249,67 @@ export function mountXtermInstance(
   };
 }
 
+export function setPtyStatus(
+  label: string,
+  kind: 'idle' | 'connecting' | 'connected' | 'error',
+): void {
+  const el = document.getElementById('rs-pty-status');
+  if (!el) return;
+  el.textContent = label;
+  el.dataset.state = kind;
+}
+
+export function setPtyDimsLabel(cols: number, rows: number): void {
+  const el = document.getElementById('rs-pty-dims');
+  if (el) el.textContent = `${cols}×${rows}`;
+}
+
+export function hidePtyCloseConfirm(): void {
+  const bar = document.getElementById('rs-pty-close-confirm');
+  if (bar) bar.hidden = true;
+}
+
+export function showPtyCloseConfirm(procName: string): boolean {
+  const bar = document.getElementById('rs-pty-close-confirm');
+  const msg = document.getElementById('rs-pty-close-confirm-msg');
+  if (!bar || !msg) return false;
+  msg.textContent = `Running process (${procName}) will be terminated if you close Private Shell.`;
+  bar.hidden = false;
+  (document.getElementById('rs-pty-close-force-btn') as HTMLButtonElement | null)?.focus();
+  return true;
+}
+
+export function syncPtySuggestionButtons(connected: boolean): void {
+  const insertBtn = document.getElementById('rs-pty-suggest-insert-btn') as
+    | HTMLButtonElement
+    | null;
+  const runBtn = document.getElementById('rs-pty-suggest-run-btn') as HTMLButtonElement | null;
+  if (insertBtn) insertBtn.disabled = !connected;
+  if (runBtn) runBtn.disabled = !connected;
+}
+
+export function renderPtySuggestionBar(
+  cleanCmd: string | null,
+  cleanReason: string | null,
+  connected: boolean,
+): void {
+  const bar = document.getElementById('rs-pty-suggest-bar');
+  const cmdEl = document.getElementById('rs-pty-suggest-cmd');
+  const reasonEl = document.getElementById('rs-pty-suggest-reason');
+  if (!bar || !cmdEl) return;
+  if (!cleanCmd) {
+    bar.hidden = true;
+    return;
+  }
+  cmdEl.textContent = cleanCmd;
+  if (reasonEl) {
+    reasonEl.textContent = cleanReason || '';
+    reasonEl.hidden = !cleanReason;
+  }
+  syncPtySuggestionButtons(connected);
+  bar.hidden = false;
+}
+
 export function bindPtyPaneResizer(
   pane: HTMLElement,
   resizer: HTMLElement,

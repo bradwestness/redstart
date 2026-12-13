@@ -18,6 +18,9 @@ use redstart_protocol::clamp_pty_dimensions;
 use tokio::sync::mpsc;
 use zeroize::Zeroize;
 
+#[path = "pty_process.rs"]
+mod pty_process;
+
 use crate::pty_osc_filter::Osc52QueryScrubber;
 
 const PTY_READ_CHUNK_BYTES: usize = 8 * 1024;
@@ -180,6 +183,21 @@ impl PtySession {
         }
     }
 
+    /// Returns the short executable name of the active foreground process if a child job is
+    /// currently running in the PTY, or `None` when idle at the shell prompt.
+    #[must_use]
+    pub fn foreground_process(&self) -> Option<String> {
+        #[cfg(unix)]
+        let fg_pgrp = self
+            .master
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|m| m.process_group_leader()));
+        #[cfg(not(unix))]
+        let fg_pgrp = None;
+        pty_process::detect_foreground_process(fg_pgrp, self.child_pid)
+    }
+
     /// Explicitly terminates the foreground job, shell process group, and PTY descriptors.
     pub fn terminate(&mut self) {
         self.stdin_tx.take();
@@ -192,7 +210,7 @@ impl PtySession {
             .and_then(|g| g.as_ref().and_then(|m| m.process_group_leader()));
 
         #[cfg(unix)]
-        terminate_unix_process_groups(fg_pgrp, self.child_pid);
+        pty_process::terminate_unix_process_groups(fg_pgrp, self.child_pid);
 
         if let Ok(mut guard) = self.killer.lock()
             && let Some(mut killer) = guard.take()
@@ -217,27 +235,6 @@ fn kill_and_reap_child(child: &mut Box<dyn Child + Send + Sync>) {
     let _ = child.wait();
 }
 
-#[cfg(unix)]
-fn terminate_unix_process_groups(fg_pgrp: Option<i32>, child_pid: Option<u32>) {
-    let mut pgrps = Vec::with_capacity(2);
-    if let Some(fg) = fg_pgrp
-        && fg > 0
-    {
-        pgrps.push(fg);
-    }
-    if let Some(pid) = child_pid.and_then(|p| i32::try_from(p).ok())
-        && pid > 0
-        && !pgrps.contains(&pid)
-    {
-        pgrps.push(pid);
-    }
-    for raw in &pgrps {
-        if let Some(pgid) = rustix::process::Pid::from_raw(*raw) {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::HUP);
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-        }
-    }
-}
 
 fn spawn_pty_reader_thread(
     mut reader: Box<dyn Read + Send>,

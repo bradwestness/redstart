@@ -36,6 +36,7 @@ const PTY_OUTBOUND_CHANNEL_CAPACITY: usize = 128;
 pub trait PtyEventListener: Send + Sync {
     fn on_connected(&self, shell: String, cwd: String, fingerprint: String);
     fn on_screen_updated(&self, snapshot: PtyScreenSnapshot);
+    fn on_foreground_process_changed(&self, process: Option<String>);
     fn on_exited(&self, exit_code: i32);
     fn on_error(&self, message: String);
     fn on_closed(&self);

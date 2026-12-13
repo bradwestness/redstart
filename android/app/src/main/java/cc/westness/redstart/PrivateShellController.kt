@@ -48,6 +48,7 @@ data class PrivateShellUiState(
     val cwd: String = "",
     val fingerprint: String = "",
     val snapshot: PtyScreenSnapshot? = null,
+    val foregroundProcess: String? = null,
     val exitCode: Int? = null,
     val ctrlArmed: Boolean = false,
 )
@@ -132,6 +133,11 @@ internal class PrivateShellController(
         override fun onScreenUpdated(snapshot: PtyScreenSnapshot) {
             if (connectEpoch.get() != myEpoch) return
             _uiState.update { it.copy(snapshot = snapshot) }
+        }
+
+        override fun onForegroundProcessChanged(process: String?) {
+            if (connectEpoch.get() != myEpoch) return
+            _uiState.update { it.copy(foregroundProcess = process?.takeIf { p -> p.isNotBlank() }) }
         }
 
         override fun onExited(exitCode: Int) {

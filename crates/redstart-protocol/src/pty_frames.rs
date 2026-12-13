@@ -25,6 +25,8 @@ const TAG_DATA: u8 = 0x01;
 const TAG_RESIZE: u8 = 0x02;
 const TAG_EXIT: u8 = 0x03;
 const TAG_KEEPALIVE: u8 = 0x04;
+const TAG_ACTIVITY: u8 = 0x05;
+const MAX_PTY_ACTIVITY_NAME_CHARS: usize = 64;
 
 /// Errors produced by `/ws/pty` cryptographic handshake or AEAD framing.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -95,6 +97,9 @@ pub enum PtyFrame {
     Exit { code: i32 },
     /// Encrypted keepalive heartbeat.
     Keepalive,
+    /// Foreground process activity update (server -> client): `None` when idle at shell prompt,
+    /// `Some(name)` with the short binary basename (never arguments) when a foreground job runs.
+    Activity { process: Option<String> },
 }
 
 impl Drop for PtyFrame {
@@ -133,6 +138,24 @@ impl PtyFrame {
                 buf
             }
             Self::Keepalive => vec![TAG_KEEPALIVE],
+            Self::Activity { process } => {
+                let clean = process
+                    .as_deref()
+                    .map(|raw| {
+                        raw.trim()
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(MAX_PTY_ACTIVITY_NAME_CHARS)
+                            .collect::<String>()
+                    })
+                    .filter(|s| !s.is_empty());
+                let mut buf = Vec::with_capacity(1 + clean.as_ref().map_or(0, String::len));
+                buf.push(TAG_ACTIVITY);
+                if let Some(name) = clean {
+                    buf.extend_from_slice(name.as_bytes());
+                }
+                buf
+            }
         };
         if out.len() > MAX_PTY_PLAINTEXT_BYTES {
             out.zeroize();

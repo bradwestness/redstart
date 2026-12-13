@@ -21,6 +21,7 @@ const TAG_DATA = 0x01;
 const TAG_RESIZE = 0x02;
 const TAG_EXIT = 0x03;
 const TAG_KEEPALIVE = 0x04;
+const TAG_ACTIVITY = 0x05;
 
 export type PtyRole = 'client' | 'server';
 
@@ -28,7 +29,8 @@ export type PtyFrame =
   | { kind: 'data'; bytes: Uint8Array }
   | { kind: 'resize'; cols: number; rows: number }
   | { kind: 'exit'; code: number }
-  | { kind: 'keepalive' };
+  | { kind: 'keepalive' }
+  | { kind: 'activity'; process: string | null };
 
 export interface PtyHandshakeKeypair {
   privateKey: CryptoKey;
@@ -180,6 +182,14 @@ export function encodePtyFrame(frame: PtyFrame): Uint8Array {
     view.setInt32(1, frame.code, false);
     return out;
   }
+  if (frame.kind === 'activity') {
+    const name = frame.process ? frame.process.trim().slice(0, 64) : '';
+    const enc = name ? new TextEncoder().encode(name) : new Uint8Array(0);
+    const out = new Uint8Array(1 + enc.length);
+    out[0] = TAG_ACTIVITY;
+    out.set(enc, 1);
+    return out;
+  }
   return new Uint8Array([TAG_KEEPALIVE]);
 }
 
@@ -202,6 +212,11 @@ export function decodePtyFrame(bytes: Uint8Array): PtyFrame {
   }
   if (tag === TAG_KEEPALIVE && bytes.length === 1) {
     return { kind: 'keepalive' };
+  }
+  if (tag === TAG_ACTIVITY) {
+    if (bytes.length === 1) return { kind: 'activity', process: null };
+    const decoded = new TextDecoder().decode(bytes.subarray(1)).trim().slice(0, 64);
+    return { kind: 'activity', process: decoded || null };
   }
   throw new Error('Unknown PTY frame tag');
 }

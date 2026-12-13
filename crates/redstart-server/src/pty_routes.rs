@@ -194,6 +194,7 @@ async fn handle_pty_socket(
     let mut out_handle = tokio::spawn(run_outbound_loop(
         ws_tx,
         seal_half,
+        Arc::clone(&session),
         pty_out_rx,
         ctrl_rx,
         Arc::clone(&awaiting_pong),
@@ -233,12 +234,17 @@ async fn handle_pty_socket(
 async fn run_outbound_loop(
     mut ws_tx: futures_util::stream::SplitSink<WebSocket, Message>,
     mut seal: PtySealHalf,
+    session: Arc<std::sync::Mutex<Option<PtySession>>>,
     mut pty_out_rx: mpsc::Receiver<PtyOutputEvent>,
     mut ctrl_rx: mpsc::Receiver<OutboundControl>,
     awaiting_pong: Arc<AtomicBool>,
 ) -> Option<i32> {
     let mut ping_interval = tokio::time::interval(PTY_WS_PING_INTERVAL);
     ping_interval.tick().await;
+    let mut activity_interval = tokio::time::interval(Duration::from_millis(750));
+    activity_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    activity_interval.tick().await;
+    let mut last_fg_process: Option<String> = None;
     let mut exit_code_opt = None;
 
     loop {
@@ -282,6 +288,21 @@ async fn run_outbound_loop(
                         }
                     }
                     None => break,
+                }
+            }
+            _ = activity_interval.tick() => {
+                let current_fg = session
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(PtySession::foreground_process));
+                if current_fg != last_fg_process {
+                    last_fg_process.clone_from(&current_fg);
+                    let frame = PtyFrame::Activity { process: current_fg };
+                    if let Ok(wire) = seal.seal_frame(&frame)
+                        && !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await
+                    {
+                        break;
+                    }
                 }
             }
             _ = ping_interval.tick() => {
@@ -344,6 +365,7 @@ async fn run_inbound_loop(
                         }
                     }
                     Ok(PtyFrame::Exit { .. }) => break,
+                    Ok(PtyFrame::Activity { .. }) => {}
                     Err(err) => {
                         warn!(error = %err, "Private Shell AEAD verification failed; terminating session");
                         break;

@@ -173,6 +173,59 @@ section.rs-pty-pane.is-maximized .rs-pty-resizer {
   display: none !important;
 }
 
+.rs-pty-close-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.85rem;
+  border-bottom: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.12);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.rs-pty-close-confirm-msg {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--rs-text);
+}
+
+.rs-pty-close-confirm-btns {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.rs-pty-close-confirm-btns button.rs-sm-btn {
+  padding: 0.28rem 0.68rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  border-radius: 0.45rem;
+  border: 1px solid var(--rs-border-strong, var(--rs-border));
+  background: var(--rs-surface);
+  color: var(--rs-text);
+  margin: 0;
+  width: auto;
+}
+
+.rs-pty-close-confirm-btns button.rs-pty-danger-btn {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+
+#rs-pty-btn.is-pty-live::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #34d399;
+  margin-left: 0.15rem;
+  flex-shrink: 0;
+}
+
 .rs-pty-suggest-bar {
   display: flex;
   align-items: center;

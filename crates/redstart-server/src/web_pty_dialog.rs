@@ -11,6 +11,7 @@ const ICON_ERASER: &str = r#"<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1
 const ICON_PLUG_ZAP: &str = r#"<path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="m2 22 3-3"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m18 3-4 4h6l-4 4"/>"#;
 const ICON_MAXIMIZE: &str = r#"<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/>"#;
 const ICON_MINIMIZE: &str = r#"<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>"#;
+const ICON_CHEVRON_DOWN: &str = r#"<path d="m6 9 6 6 6-6"/>"#;
 
 /// Renders the Private Shell `<section id="rs-pty-pane">` docked at the bottom of `.rs-main`
 /// (resizable via top splitter, toggleable to full-screen) with fingerprinted vendored `xterm.js`
@@ -55,6 +56,9 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
                     button type="button" class="rs-icon-btn" id="rs-pty-reconnect-btn" title="Restart shell (new E2EE session)" aria-label="Restart shell" {
                         (lucide(ICON_PLUG_ZAP, 14))
                     }
+                    button type="button" class="rs-icon-btn" id="rs-pty-hide-btn" title="Hide pane (keep shell running)" aria-label="Hide Private Shell pane" {
+                        (lucide(ICON_CHEVRON_DOWN, 15))
+                    }
                     button type="button" class="rs-icon-btn" id="rs-pty-max-btn" title="Maximize to full screen" aria-label="Maximize Private Shell" aria-pressed="false" {
                         span class="rs-pty-icon-max" { (lucide(ICON_MAXIMIZE, 14)) }
                         span class="rs-pty-icon-min" hidden { (lucide(ICON_MINIMIZE, 14)) }
@@ -62,6 +66,15 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
                     button type="button" class="rs-icon-btn" id="rs-pty-close-btn" title="Close Private Shell (Ctrl+Shift+Q)" aria-label="Close Private Shell" {
                         (lucide(ICON_X, 15))
                     }
+                }
+            }
+            div class="rs-pty-close-confirm" id="rs-pty-close-confirm" role="alertdialog" aria-label="Confirm closing active Private Shell" hidden {
+                span class="rs-pty-close-confirm-msg" id="rs-pty-close-confirm-msg" {
+                    "A process is still running in this shell. Closing will terminate it."
+                }
+                div class="rs-pty-close-confirm-btns" {
+                    button type="button" class="outline secondary rs-sm-btn" id="rs-pty-close-keep-btn" { "Keep running" }
+                    button type="button" class="rs-sm-btn rs-pty-danger-btn" id="rs-pty-close-force-btn" { "Terminate & Close" }
                 }
             }
             div class="rs-pty-suggest-bar" id="rs-pty-suggest-bar" hidden {

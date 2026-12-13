@@ -54,6 +54,14 @@ Deno.test('P-256 ECDH + HKDF-SHA256 + AES-256-GCM round-trip and replay/directio
   tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0x01;
   await assertRejects(() => serverSide.cipher.openFrame(tampered), 'tampered');
 
+  // Activity frames round-trip with short process name or null.
+  const actWire0 = await serverSide.cipher.sealFrame({ kind: 'activity', process: 'omp' });
+  const actWire1 = await serverSide.cipher.sealFrame({ kind: 'activity', process: null });
+  const actOpen0 = await clientSide.cipher.openFrame(actWire0);
+  const actOpen1 = await clientSide.cipher.openFrame(actWire1);
+  assertDeepEqual(actOpen0, { kind: 'activity', process: 'omp' });
+  assertDeepEqual(actOpen1, { kind: 'activity', process: null });
+
   // Valid frame 0 succeeds, then replay is rejected.
   const opened0 = await serverSide.cipher.openFrame(wire0);
   assertStrictEqual(opened0.kind, 'data');

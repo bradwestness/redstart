@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ElectricalServices
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +79,7 @@ internal fun PrivateShellDialog(
     var suggestion by remember(initialSuggestion) { mutableStateOf(initialSuggestion) }
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
     var imeEditText by remember { mutableStateOf<EditText?>(null) }
+    var confirmClose by remember { mutableStateOf(false) }
 
     DisposableEffect(controller) {
         controller.connect()
@@ -127,8 +129,12 @@ internal fun PrivateShellDialog(
                         }
                     },
                     onClose = {
-                        controller.disconnect()
-                        onDismiss()
+                        if (ui.status == PrivateShellStatus.CONNECTED && !ui.foregroundProcess.isNullOrBlank()) {
+                            confirmClose = true
+                        } else {
+                            controller.disconnect()
+                            onDismiss()
+                        }
                     },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -196,7 +202,44 @@ internal fun PrivateShellDialog(
                 }
             }
         }
+        if (confirmClose) {
+            PrivateShellCloseConfirmDialog(
+                processName = ui.foregroundProcess,
+                onKeepRunning = { confirmClose = false },
+                onTerminate = {
+                    confirmClose = false
+                    controller.disconnect()
+                    onDismiss()
+                },
+            )
+        }
     }
+}
+
+@Composable
+private fun PrivateShellCloseConfirmDialog(
+    processName: String?,
+    onKeepRunning: () -> Unit,
+    onTerminate: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onKeepRunning,
+        title = { Text("Close Private Shell?") },
+        text = {
+            Text(
+                "A process (${processName ?: "running job"}) is still running in this shell. " +
+                    "Closing now will terminate it on the host.",
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onTerminate) {
+                Text("Terminate & Close", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onKeepRunning) { Text("Keep running") }
+        },
+    )
 }
 
 @Composable
@@ -311,8 +354,9 @@ private fun PrivateShellHeader(
             if (ui.status != PrivateShellStatus.CONNECTED) {
                 PrivateShellStatusPill(status = ui.status)
             }
+            val procPrefix = ui.foregroundProcess?.let { "Running $it · " }.orEmpty()
             val sub = if (ui.shell.isNotBlank()) {
-                "${ui.shell} · ${ui.cwd}"
+                "$procPrefix${ui.shell} · ${ui.cwd}"
             } else {
                 "${ui.statusMessage} · Agent-blind · No history"
             }
