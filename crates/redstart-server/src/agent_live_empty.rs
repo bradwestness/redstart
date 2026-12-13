@@ -2,12 +2,13 @@
 //! ACP child process.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tracing::debug;
 
-use crate::agent_frame_security::{has_jsonrpc_method, rpc_ids_equal};
+use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method, rpc_ids_equal};
 use crate::agent_load_tracker::{MAX_RPC_SESSION_ID_BYTES, is_reserved_internal_rpc_id_str};
 
 const MAX_LIVE_EMPTY_SESSIONS: usize = 64;
@@ -31,59 +32,19 @@ struct EmptySessionRecord {
 }
 
 #[derive(Default)]
-struct LiveEmptyState {
+pub(crate) struct LiveEmptyState {
     pending_new_ids: Vec<(Value, Option<String>, bool)>,
     pending_config_ids: Vec<(Value, String)>,
     empty_sessions: HashMap<String, EmptySessionRecord>,
     insertion_order: VecDeque<String>,
 }
 
-fn is_user_create_rpc_id(id: &Value) -> bool {
-    match id.as_str() {
-        None => true,
-        Some(s) => {
-            !is_reserved_internal_rpc_id_str(s)
-                || s.starts_with("rs-launch-")
-                || s.starts_with("rs-handoff-")
-        }
-    }
-}
-
-/// Tracks newly created `session/new` sessions that have not yet run a prompt on the current
-/// ACP child process.
-///
-/// Agents like `qwen --acp` (`0.28.0`) hold fresh sessions only in memory until the first prompt
-/// persists a transcript file, causing `session/load` or `session/resume` on an empty session to
-/// fail with `-32023` (`session_writer_unavailable`) and omitting them from `session/list`.
-/// Short-circuiting load calls locally with cached `session/new` metadata and surfacing user-created
-/// empty sessions in the catalog keeps switching away and returning error-free.
-#[derive(Clone, Default)]
-pub(crate) struct LiveEmptySessionCache {
-    inner: Arc<Mutex<LiveEmptyState>>,
-}
-
-impl LiveEmptySessionCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, LiveEmptyState> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn observe_stdin_line(&self, line: &str) {
-        if !line.contains("\"session/new\"")
-            && !line.contains("\"session/prompt\"")
-            && !line.contains("\"session/close\"")
-            && !line.contains("\"session/set_config_option\"")
-        {
-            return;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
+impl LiveEmptyState {
+    /// Observes a parsed inbound ACP request; returns `true` if `empty_sessions` changed.
+    pub(crate) fn observe_stdin_value(&mut self, value: &Value) -> bool {
         let Some(method) = value.get("method").and_then(Value::as_str) else {
-            return;
+            return false;
         };
-        let mut guard = self.lock();
         match method {
             "session/new" => {
                 if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() {
@@ -95,11 +56,12 @@ impl LiveEmptySessionCache {
                         .filter(|s| !s.is_empty() && s.len() <= MAX_CWD_BYTES)
                         .map(str::to_owned);
                     let is_user = is_user_create_rpc_id(&id);
-                    if guard.pending_new_ids.len() >= MAX_PENDING_NEW_IDS {
-                        guard.pending_new_ids.remove(0);
+                    if self.pending_new_ids.len() >= MAX_PENDING_NEW_IDS {
+                        self.pending_new_ids.remove(0);
                     }
-                    guard.pending_new_ids.push((id, cwd, is_user));
+                    self.pending_new_ids.push((id, cwd, is_user));
                 }
+                false
             }
             "session/prompt" | "session/close" => {
                 if let Some(sid) = value
@@ -107,9 +69,13 @@ impl LiveEmptySessionCache {
                     .and_then(|p| p.get("sessionId"))
                     .and_then(Value::as_str)
                 {
-                    guard.empty_sessions.remove(sid);
-                    guard.insertion_order.retain(|s| s != sid);
+                    let removed = self.empty_sessions.remove(sid).is_some();
+                    if removed {
+                        self.insertion_order.retain(|s| s != sid);
+                    }
+                    return removed;
                 }
+                false
             }
             "session/set_config_option" => {
                 if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned()
@@ -117,42 +83,36 @@ impl LiveEmptySessionCache {
                         .get("params")
                         .and_then(|p| p.get("sessionId"))
                         .and_then(Value::as_str)
-                    && guard.empty_sessions.contains_key(sid)
+                    && self.empty_sessions.contains_key(sid)
                 {
-                    if guard.pending_config_ids.len() >= MAX_PENDING_NEW_IDS {
-                        guard.pending_config_ids.remove(0);
+                    if self.pending_config_ids.len() >= MAX_PENDING_NEW_IDS {
+                        self.pending_config_ids.remove(0);
                     }
-                    guard.pending_config_ids.push((id, sid.to_owned()));
+                    self.pending_config_ids.push((id, sid.to_owned()));
                 }
+                false
             }
-            _ => {}
+            _ => false,
         }
     }
 
-    pub(crate) fn observe_stdout_line(&self, line: &str) {
-        {
-            let guard = self.lock();
-            if guard.pending_new_ids.is_empty() && guard.pending_config_ids.is_empty() {
-                return;
-            }
+    /// Observes a parsed outbound ACP JSON-RPC response; returns `true` if `empty_sessions` changed.
+    pub(crate) fn observe_stdout_value(&mut self, value: &Value) -> bool {
+        if self.pending_new_ids.is_empty() && self.pending_config_ids.is_empty() {
+            return false;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        if has_jsonrpc_method(&value) {
-            return;
+        if has_jsonrpc_method(value) {
+            return false;
         }
         let Some(id) = value.get("id") else {
-            return;
+            return false;
         };
-        let mut guard = self.lock();
-
-        if let Some(pos) = guard
+        if let Some(pos) = self
             .pending_new_ids
             .iter()
             .position(|(p, _, _)| rpc_ids_equal(p, id))
         {
-            let (_, cwd, is_user) = guard.pending_new_ids.remove(pos);
+            let (_, cwd, is_user) = self.pending_new_ids.remove(pos);
             if let Some(result) = value.get("result").filter(|r| r.is_object())
                 && let Some(sid) = result
                     .get("sessionId")
@@ -160,19 +120,19 @@ impl LiveEmptySessionCache {
                     .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_SESSION_ID_BYTES)
             {
                 let sid_owned = sid.to_owned();
-                let prev_user = guard
+                let prev_user = self
                     .empty_sessions
                     .get(&sid_owned)
                     .is_some_and(|r| r.is_user);
-                if !guard.empty_sessions.contains_key(&sid_owned) {
-                    while guard.empty_sessions.len() >= MAX_LIVE_EMPTY_SESSIONS
-                        && let Some(evicted) = guard.insertion_order.pop_front()
+                if !self.empty_sessions.contains_key(&sid_owned) {
+                    while self.empty_sessions.len() >= MAX_LIVE_EMPTY_SESSIONS
+                        && let Some(evicted) = self.insertion_order.pop_front()
                     {
-                        guard.empty_sessions.remove(&evicted);
+                        self.empty_sessions.remove(&evicted);
                     }
-                    guard.insertion_order.push_back(sid_owned.clone());
+                    self.insertion_order.push_back(sid_owned.clone());
                 }
-                guard.empty_sessions.insert(
+                self.empty_sessions.insert(
                     sid_owned,
                     EmptySessionRecord {
                         result: result.clone(),
@@ -181,30 +141,34 @@ impl LiveEmptySessionCache {
                         is_user: is_user || prev_user,
                     },
                 );
+                return true;
             }
-            return;
+            return false;
         }
-
-        if let Some(pos) = guard
+        if let Some(pos) = self
             .pending_config_ids
             .iter()
             .position(|(p, _)| rpc_ids_equal(p, id))
         {
-            let (_, sid) = guard.pending_config_ids.remove(pos);
+            let (_, sid) = self.pending_config_ids.remove(pos);
             if let Some(new_opts) = value
                 .get("result")
                 .and_then(|r| r.get("configOptions"))
                 .filter(|v| v.is_array())
-                && let Some(rec) = guard.empty_sessions.get_mut(&sid)
+                && let Some(rec) = self.empty_sessions.get_mut(&sid)
                 && let Some(obj) = rec.result.as_object_mut()
             {
                 obj.insert("configOptions".to_owned(), new_opts.clone());
             }
         }
+        false
     }
 
     pub(crate) fn try_handle_load_or_resume(&self, line: &str) -> Option<String> {
-        if !line.contains("\"session/load\"") && !line.contains("\"session/resume\"") {
+        if !frame_has_json_escapes(line)
+            && !line.contains("\"session/load\"")
+            && !line.contains("\"session/resume\"")
+        {
             return None;
         }
         let value = serde_json::from_str::<Value>(line).ok()?;
@@ -218,7 +182,7 @@ impl LiveEmptySessionCache {
             .and_then(|p| p.get("sessionId"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())?;
-        let mut cached = self.lock().empty_sessions.get(sid)?.result.clone();
+        let mut cached = self.empty_sessions.get(sid)?.result.clone();
         if let Some(obj) = cached.as_object_mut() {
             obj.insert("_redstartLiveEmpty".to_owned(), Value::Bool(true));
         }
@@ -234,51 +198,48 @@ impl LiveEmptySessionCache {
         .ok()
     }
 
-    pub(crate) fn update_config_options(&self, session_id: &str, config_options: &Value) {
+    pub(crate) fn update_config_options(&mut self, session_id: &str, config_options: &Value) {
         if !config_options.is_array() {
             return;
         }
-        let mut guard = self.lock();
-        if let Some(rec) = guard.empty_sessions.get_mut(session_id)
+        if let Some(rec) = self.empty_sessions.get_mut(session_id)
             && let Some(obj) = rec.result.as_object_mut()
         {
             obj.insert("configOptions".to_owned(), config_options.clone());
         }
     }
 
-    pub(crate) fn mark_user_created(&self, session_id: &str) {
-        let mut guard = self.lock();
-        if let Some(rec) = guard.empty_sessions.get_mut(session_id.trim()) {
+    pub(crate) fn mark_user_created(&mut self, session_id: &str) -> bool {
+        if let Some(rec) = self.empty_sessions.get_mut(session_id.trim())
+            && !rec.is_user
+        {
             rec.is_user = true;
+            return true;
         }
+        false
     }
 
     #[must_use]
     pub(crate) fn is_user_live_empty(&self, session_id: &str) -> bool {
-        self.lock()
-            .empty_sessions
+        self.empty_sessions
             .get(session_id.trim())
             .is_some_and(|rec| rec.is_user)
     }
 
     #[must_use]
     pub(crate) fn session_cwd(&self, session_id: &str) -> Option<String> {
-        self.lock()
-            .empty_sessions
+        self.empty_sessions
             .get(session_id.trim())
             .and_then(|rec| rec.cwd.clone())
     }
 
-    /// Returns user-created live empty sessions, most recently created first.
     #[must_use]
     pub(crate) fn user_sessions(&self) -> Vec<LiveEmptyUserSession> {
-        let guard = self.lock();
-        guard
-            .insertion_order
+        self.insertion_order
             .iter()
             .rev()
             .filter_map(|sid| {
-                let rec = guard.empty_sessions.get(sid)?;
+                let rec = self.empty_sessions.get(sid)?;
                 rec.is_user.then(|| LiveEmptyUserSession {
                     session_id: sid.clone(),
                     cwd: rec.cwd.clone(),
@@ -288,21 +249,83 @@ impl LiveEmptySessionCache {
             .collect()
     }
 
-    /// Returns internal/background live empty session IDs (`is_user == false`) that must not
-    /// surface as live user sessions while still unsent.
     #[must_use]
     pub(crate) fn non_user_session_ids(&self) -> Vec<String> {
-        let guard = self.lock();
-        guard
-            .empty_sessions
+        self.empty_sessions
             .iter()
             .filter(|(_, rec)| !rec.is_user)
             .map(|(sid, _)| sid.clone())
             .collect()
     }
 
-    pub(crate) fn reset(&self) {
-        *self.lock() = LiveEmptyState::default();
+    #[must_use]
+    pub(crate) fn cwd_map(&self) -> HashMap<String, String> {
+        self.empty_sessions
+            .iter()
+            .filter_map(|(sid, rec)| rec.cwd.as_ref().map(|c| (sid.clone(), c.clone())))
+            .collect()
+    }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn is_user_create_rpc_id(id: &Value) -> bool {
+    match id.as_str() {
+        None => true,
+        Some(s) => {
+            !is_reserved_internal_rpc_id_str(s)
+                || s.starts_with("rs-launch-")
+                || s.starts_with("rs-handoff-")
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct LiveEmptySessionCache {
+    inner: Arc<Mutex<LiveEmptyState>>,
+}
+
+#[cfg(test)]
+impl LiveEmptySessionCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveEmptyState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn observe_stdin_line(&self, line: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            self.lock().observe_stdin_value(&value);
+        }
+    }
+
+    pub(crate) fn observe_stdout_line(&self, line: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            self.lock().observe_stdout_value(&value);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_user_live_empty(&self, session_id: &str) -> bool {
+        self.lock().is_user_live_empty(session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn session_cwd(&self, session_id: &str) -> Option<String> {
+        self.lock().session_cwd(session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn user_sessions(&self) -> Vec<LiveEmptyUserSession> {
+        self.lock().user_sessions()
+    }
+
+    #[must_use]
+    pub(crate) fn non_user_session_ids(&self) -> Vec<String> {
+        self.lock().non_user_session_ids()
     }
 }
 
@@ -311,14 +334,12 @@ impl LiveEmptySessionCache {
 pub(crate) fn emit_user_session_created(
     sup: &crate::agent_supervisor_state::SupervisorState,
     session_id: &str,
+    live_cwd: Option<String>,
 ) {
     let Some(aid) = sup.agent_id.as_deref() else {
         return;
     };
-    let cwd = sup
-        .live_empty
-        .session_cwd(session_id)
-        .or_else(|| sup.canonical.session_cwd(session_id));
+    let cwd = live_cwd.or_else(|| sup.canonical.session_cwd(session_id));
     crate::indexer_queue::emit_index(
         &sup.indexer_tx,
         crate::indexer_queue::IndexEvent::SessionCreated {

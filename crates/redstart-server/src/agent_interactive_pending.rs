@@ -72,20 +72,177 @@ struct HostAttentionContext {
     push_dispatcher: Option<crate::push_dispatch::PushDispatcher>,
 }
 
-/// Bounded per-agent store for unresolved permission/elicitation prompts and host attention pushes.
+/// Pure, lock-free bounded queue of unresolved permission/elicitation prompts owned directly by
+/// [`crate::agent_session_world::AgentSessionWorld`] so prompt mutations serialize atomically with
+/// session lifecycle transitions (`observe_stdout_line`, `session/cancel`, `session/close`,
+/// `is_idle_closeable`, and `reset_for_new_child`).
+#[derive(Default)]
+pub(crate) struct PendingInteractiveState {
+    entries: VecDeque<PendingInteractiveEntry>,
+}
+
+impl PendingInteractiveState {
+    /// Records an unresolved permission or elicitation request; returns `Some(session_id)` when
+    /// stored so callers can dispatch attention/push notifications outside any lock.
+    pub(crate) fn record(&mut self, kind: InteractiveKind, val: &Value) -> Option<String> {
+        let req_id = val
+            .get("id")
+            .filter(|v| is_valid_interactive_rpc_id(v))
+            .cloned()?;
+        let req_id_json = serde_json::to_string(&req_id).ok()?;
+        let sid = extract_param_session_id(val).map(str::to_owned)?;
+        let elicitation_id = val
+            .get("params")
+            .and_then(|p| p.get("elicitationId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        self.entries.retain(|e| e.request_id_json != req_id_json);
+        if self.entries.len() >= MAX_PENDING_INTERACTIVE {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(PendingInteractiveEntry {
+            kind,
+            session_id: sid.clone(),
+            request_id_json: req_id_json,
+            request_id: req_id,
+            elicitation_id,
+            frame: val.clone(),
+            created_at_ms: crate::db_attention::now_epoch_millis(),
+        });
+        Some(sid)
+    }
+
+    pub(crate) fn remove_by_elicitation_id(&mut self, eid: &str) -> Option<String> {
+        let sid = self
+            .entries
+            .iter()
+            .find(|e| e.elicitation_id.as_deref() == Some(eid))
+            .map(|e| e.session_id.clone());
+        self.entries
+            .retain(|e| e.elicitation_id.as_deref() != Some(eid));
+        sid
+    }
+
+    pub(crate) fn clear_session(&mut self, session_id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.session_id != session_id);
+        self.entries.len() != before
+    }
+
+    #[must_use]
+    pub(crate) fn resolve_by_request_id_json(
+        &mut self,
+        resp_id_json: &str,
+    ) -> Option<ResolvedInteractive> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|e| e.request_id_json == resp_id_json)?;
+        let entry = self.entries.remove(pos)?;
+        Some(ResolvedInteractive {
+            session_id: entry.session_id,
+            kind: entry.kind,
+            request_id: entry.request_id,
+            elicitation_id: entry.elicitation_id,
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn peek(
+        &self,
+        kind: InteractiveKind,
+        session_id: &str,
+        request_id_json: &str,
+    ) -> Option<PendingInteractiveSnapshot> {
+        self.entries
+            .iter()
+            .find(|e| {
+                e.kind == kind && e.session_id == session_id && e.request_id_json == request_id_json
+            })
+            .map(entry_to_snapshot)
+    }
+
+    #[must_use]
+    pub(crate) fn resolve_by_key(
+        &mut self,
+        kind: InteractiveKind,
+        session_id: &str,
+        request_id_json: &str,
+    ) -> Option<ResolvedInteractive> {
+        let pos = self.entries.iter().position(|e| {
+            e.kind == kind && e.session_id == session_id && e.request_id_json == request_id_json
+        })?;
+        let entry = self.entries.remove(pos)?;
+        Some(ResolvedInteractive {
+            session_id: entry.session_id,
+            kind: entry.kind,
+            request_id: entry.request_id,
+            elicitation_id: entry.elicitation_id,
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn pending_for_session(&self, session_id: &str) -> (Vec<Value>, Vec<Value>) {
+        let mut elicitations = Vec::new();
+        let mut permissions = Vec::new();
+        for entry in &self.entries {
+            if entry.session_id == session_id {
+                match entry.kind {
+                    InteractiveKind::Elicitation => elicitations.push(entry.frame.clone()),
+                    InteractiveKind::Permission => permissions.push(entry.frame.clone()),
+                }
+            }
+        }
+        (elicitations, permissions)
+    }
+
+    #[must_use]
+    pub(crate) fn all_pending(&self) -> Vec<PendingInteractiveSnapshot> {
+        self.entries.iter().map(entry_to_snapshot).collect()
+    }
+
+    #[must_use]
+    pub(crate) fn has_for_session(&self, session_id: &str) -> bool {
+        self.entries.iter().any(|e| e.session_id == session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn reset(&mut self) -> bool {
+        let was_non_empty = !self.entries.is_empty();
+        self.entries.clear();
+        was_non_empty
+    }
+}
+
+/// Parses an inbound JSON-RPC response line outside any lock and returns its serialized request ID
+/// if it is a valid interactive response frame.
+#[must_use]
+pub(crate) fn extract_client_response_id_json(line: &str) -> Option<String> {
+    let val = serde_json::from_str::<Value>(line).ok()?;
+    if val.get("method").is_some()
+        || (val.get("result").is_none() && val.get("error").is_none_or(Value::is_null))
+    {
+        return None;
+    }
+    let resp_id = val.get("id").filter(|v| is_valid_interactive_rpc_id(v))?;
+    serde_json::to_string(resp_id).ok()
+}
+
+/// Leaf host notification sink (attention broadcasts + push dispatches) invoked strictly outside
+/// [`crate::agent_session_world::AgentSessionWorld`].
 #[derive(Clone, Default)]
-pub(crate) struct PendingInteractiveStore {
-    entries: Arc<Mutex<VecDeque<PendingInteractiveEntry>>>,
+pub(crate) struct HostAttentionSink {
     host_ctx: Arc<Mutex<HostAttentionContext>>,
 }
 
-impl PendingInteractiveStore {
-    fn lock_entries(&self) -> std::sync::MutexGuard<'_, VecDeque<PendingInteractiveEntry>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
+impl HostAttentionSink {
     pub(crate) fn set_agent_id(&self, agent_id: String) {
         self.host_ctx
             .lock()
@@ -129,45 +286,12 @@ impl PendingInteractiveStore {
         }
     }
 
-    pub(crate) fn record(&self, kind: InteractiveKind, val: &Value) {
-        let Some(req_id) = val
-            .get("id")
-            .filter(|v| is_valid_interactive_rpc_id(v))
-            .cloned()
-        else {
-            return;
-        };
-        let Ok(req_id_json) = serde_json::to_string(&req_id) else {
-            return;
-        };
-        let Some(sid) = extract_param_session_id(val).map(str::to_owned) else {
-            return;
-        };
-        let elicitation_id = val
-            .get("params")
-            .and_then(|p| p.get("elicitationId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        {
-            let mut entries = self.lock_entries();
-            entries.retain(|e| e.request_id_json != req_id_json);
-            if entries.len() >= MAX_PENDING_INTERACTIVE {
-                entries.pop_front();
-            }
-            entries.push_back(PendingInteractiveEntry {
-                kind,
-                session_id: sid.clone(),
-                request_id_json: req_id_json,
-                request_id: req_id,
-                elicitation_id,
-                frame: val.clone(),
-                created_at_ms: crate::db_attention::now_epoch_millis(),
-            });
-        }
-        self.notify_attention_changed(Some(&sid));
+    pub(crate) fn dispatch_interactive_push(
+        &self,
+        kind: InteractiveKind,
+        session_id: String,
+        val: &Value,
+    ) {
         let (push, agent_id) = {
             let guard = self
                 .host_ctx
@@ -186,143 +310,77 @@ impl PendingInteractiveStore {
                 title,
                 body,
                 agent_id,
-                session_id: Some(sid),
+                session_id: Some(session_id),
                 priority: Some(crate::push_dispatch::PushPriority::High),
             });
         }
     }
+}
+
+/// Standalone pending-interactive store retained for unit tests over
+/// [`crate::agent_interactive::AgentInteractiveTracker`].
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct PendingInteractiveStore {
+    state: Arc<Mutex<PendingInteractiveState>>,
+    attention: HostAttentionSink,
+}
+
+#[cfg(test)]
+impl PendingInteractiveStore {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, PendingInteractiveState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn record(&self, kind: InteractiveKind, val: &Value) {
+        let Some(sid) = self.lock_state().record(kind, val) else {
+            return;
+        };
+        self.attention.notify_attention_changed(Some(&sid));
+        self.attention.dispatch_interactive_push(kind, sid, val);
+    }
 
     pub(crate) fn remove_by_elicitation_id(&self, eid: &str) {
-        let removed_sid = {
-            let mut entries = self.lock_entries();
-            let sid = entries
-                .iter()
-                .find(|e| e.elicitation_id.as_deref() == Some(eid))
-                .map(|e| e.session_id.clone());
-            entries.retain(|e| e.elicitation_id.as_deref() != Some(eid));
-            sid
-        };
-        if let Some(sid) = removed_sid {
-            self.notify_attention_changed(Some(&sid));
+        if let Some(sid) = self.lock_state().remove_by_elicitation_id(eid) {
+            self.attention.notify_attention_changed(Some(&sid));
         }
     }
 
     pub(crate) fn clear_session(&self, session_id: &str) {
-        let removed = {
-            let mut entries = self.lock_entries();
-            let before = entries.len();
-            entries.retain(|e| e.session_id != session_id);
-            entries.len() != before
-        };
-        if removed {
-            self.notify_attention_changed(Some(session_id));
+        if self.lock_state().clear_session(session_id) {
+            self.attention.notify_attention_changed(Some(session_id));
         }
     }
 
     #[must_use]
     pub(crate) fn resolve_by_client_response(&self, line: &str) -> Option<ResolvedInteractive> {
-        if self.lock_entries().is_empty() || !line.contains("\"id\"") {
+        if !line.contains("\"id\"") || self.lock_state().is_empty() {
             return None;
         }
-        let val = serde_json::from_str::<Value>(line).ok()?;
-        if val.get("method").is_some()
-            || (val.get("result").is_none() && val.get("error").is_none_or(Value::is_null))
-        {
-            return None;
-        }
-        let resp_id = val.get("id").filter(|v| is_valid_interactive_rpc_id(v))?;
-        let resp_id_json = serde_json::to_string(resp_id).ok()?;
-        let entry = {
-            let mut entries = self.lock_entries();
-            let pos = entries
-                .iter()
-                .position(|e| e.request_id_json == resp_id_json)?;
-            entries.remove(pos)?
-        };
-        self.notify_attention_changed(Some(&entry.session_id));
-        Some(ResolvedInteractive {
-            session_id: entry.session_id,
-            kind: entry.kind,
-            request_id: entry.request_id,
-            elicitation_id: entry.elicitation_id,
-        })
-    }
-
-    #[must_use]
-    pub(crate) fn peek(
-        &self,
-        kind: InteractiveKind,
-        session_id: &str,
-        request_id_json: &str,
-    ) -> Option<PendingInteractiveSnapshot> {
-        self.lock_entries()
-            .iter()
-            .find(|e| {
-                e.kind == kind && e.session_id == session_id && e.request_id_json == request_id_json
-            })
-            .map(entry_to_snapshot)
-    }
-
-    #[must_use]
-    pub(crate) fn resolve_by_key(
-        &self,
-        kind: InteractiveKind,
-        session_id: &str,
-        request_id_json: &str,
-    ) -> Option<ResolvedInteractive> {
-        let entry = {
-            let mut entries = self.lock_entries();
-            let pos = entries.iter().position(|e| {
-                e.kind == kind && e.session_id == session_id && e.request_id_json == request_id_json
-            })?;
-            entries.remove(pos)?
-        };
-        self.notify_attention_changed(Some(&entry.session_id));
-        Some(ResolvedInteractive {
-            session_id: entry.session_id,
-            kind: entry.kind,
-            request_id: entry.request_id,
-            elicitation_id: entry.elicitation_id,
-        })
+        let resp_id_json = extract_client_response_id_json(line)?;
+        let resolved = self
+            .lock_state()
+            .resolve_by_request_id_json(&resp_id_json)?;
+        self.attention
+            .notify_attention_changed(Some(&resolved.session_id));
+        Some(resolved)
     }
 
     #[must_use]
     pub(crate) fn pending_for_session(&self, session_id: &str) -> (Vec<Value>, Vec<Value>) {
-        let entries = self.lock_entries();
-        let mut elicitations = Vec::new();
-        let mut permissions = Vec::new();
-        for entry in entries.iter() {
-            if entry.session_id == session_id {
-                match entry.kind {
-                    InteractiveKind::Elicitation => elicitations.push(entry.frame.clone()),
-                    InteractiveKind::Permission => permissions.push(entry.frame.clone()),
-                }
-            }
-        }
-        (elicitations, permissions)
-    }
-
-    #[must_use]
-    pub(crate) fn all_pending(&self) -> Vec<PendingInteractiveSnapshot> {
-        self.lock_entries().iter().map(entry_to_snapshot).collect()
+        self.lock_state().pending_for_session(session_id)
     }
 
     #[must_use]
     pub(crate) fn has_for_session(&self, session_id: &str) -> bool {
-        self.lock_entries()
-            .iter()
-            .any(|e| e.session_id == session_id)
+        self.lock_state().has_for_session(session_id)
     }
 
     pub(crate) fn reset(&self) {
-        let had = {
-            let mut entries = self.lock_entries();
-            let was_non_empty = !entries.is_empty();
-            entries.clear();
-            was_non_empty
-        };
-        if had {
-            self.notify_attention_changed(None);
+        if self.lock_state().reset() {
+            self.attention.notify_attention_changed(None);
         }
     }
 }

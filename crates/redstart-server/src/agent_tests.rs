@@ -107,10 +107,8 @@ async fn initial_spawn_preserves_immediate_stdin_line() {
 #[test]
 fn guard_defers_turn_finished_across_retries_and_aborted_steers_and_ignores_stale_reset() {
     let (tx, mut rx) = crate::indexer::IndexerHandle::test_channel();
-    let tracker = ActiveTurnTracker::with_deps(
-        Arc::new(Mutex::new(Some(tx))),
-        AgentInteractiveTracker::default(),
-    );
+    let tracker =
+        ActiveTurnTracker::with_deps(Arc::new(Mutex::new(Some(tx))), AgentSessionActor::default());
     let guard = tracker.begin_transition("s-1", false);
     tracker.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":"rs-prompt-1-0","method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
@@ -175,27 +173,23 @@ fn make_test_supervisor_state() -> (
 ) {
     let (stdin_tx, stdin_rx) = mpsc::channel::<String>(16);
     let (stdout_tx, stdout_rx) = broadcast::channel::<OutboundFrame>(32);
-    let (child_gen_tx, _) = watch::channel(0u64);
     let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
-    let interactive = AgentInteractiveTracker::default();
-    let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), interactive.clone());
+    let sessions = AgentSessionActor::default();
+    sessions.set_running(true);
+    let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), sessions.clone());
     let state = SupervisorState {
         agent_id: Some("omp".to_owned()),
         auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
         stdin_tx,
         stdout_tx,
-        running: Arc::new(AtomicBool::new(true)),
-        child_gen_tx,
+        sessions,
         init_cache: InitCache::default(),
-        live_empty: LiveEmptySessionCache::default(),
         canonical: CanonicalSessionTracker::new("omp", None),
         replay_ring: EventRingBuffer::default(),
         active_turns,
-        interactive,
         pending_rpcs: PendingRpcMap::default(),
         preempt: SessionPreemptTracker::default(),
         indexer_tx,
-        auto_close: AutoCloseCoordinator::default(),
     };
     (state, stdin_rx, stdout_rx)
 }
@@ -210,19 +204,20 @@ fn expect_in_flight_steer(tracker: &ActiveTurnTracker, sid: &str) -> SteerTransi
 
 #[test]
 fn live_empty_session_cache_updates_config_and_evicts_on_prompt() {
-    let cache = LiveEmptySessionCache::default();
-    cache.observe_stdin_line(
+    let sessions = AgentSessionActor::default();
+    sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":10,"method":"session/new","params":{"cwd":"/tmp"}}"#,
     );
-    cache.observe_stdout_line(
+    let _ = sessions.observe_stdout_line(
         r#"{"jsonrpc":"2.0","id":10,"result":{"sessionId":"qwen-1","configOptions":[{"id":"mode","name":"Mode","currentValue":"auto","options":[{"value":"auto","name":"Auto"}]}]}}"#,
+        false,
     );
-    cache.update_config_options(
+    sessions.update_live_empty_config_options(
         "qwen-1",
         &json!([{"id":"fast_model","name":"Fast Model","currentValue":"llama-fast","options":[]}]),
     );
-    let load = cache
-        .try_handle_load_or_resume(
+    let load = sessions
+        .try_handle_live_empty_load(
             r#"{"jsonrpc":"2.0","id":11,"method":"session/load","params":{"sessionId":"qwen-1","cwd":"/tmp"}}"#,
         )
         .expect("cached");
@@ -231,12 +226,12 @@ fn live_empty_session_cache_updates_config_and_evicts_on_prompt() {
         parsed["result"]["configOptions"][0]["currentValue"],
         "llama-fast"
     );
-    cache.observe_stdin_line(
+    sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":12,"method":"session/prompt","params":{"sessionId":"qwen-1","prompt":[]}}"#,
     );
     assert!(
-        cache
-            .try_handle_load_or_resume(
+        sessions
+            .try_handle_live_empty_load(
                 r#"{"jsonrpc":"2.0","id":13,"method":"session/load","params":{"sessionId":"qwen-1","cwd":"/tmp"}}"#,
             )
             .is_none()
@@ -416,7 +411,7 @@ async fn native_steer_retry_notifies_client_on_child_restart_or_closed_stdin() {
     assert_eq!(v2["error"]["code"], -32000);
 
     // Case 3: Closed stdin channel -> broadcasts -32000 error.
-    let current_gen = *st.child_gen_tx.borrow();
+    let current_gen = st.sessions.current_child_gen();
     drop(stdin_rx);
     let retry_closed = RetryStdinRequest {
         req_id: json!(52),
@@ -464,7 +459,7 @@ async fn reset_after_committed_prompt_required_fallback_notifies_client_once() {
     assert!(stdout_rx.try_recv().is_err(), "no duplicate error");
 
     // Case 2: Fallback prompt completes normally -> later child reset emits NO error for it.
-    let gen2 = *st.child_gen_tx.borrow();
+    let gen2 = st.sessions.current_child_gen();
     st.active_turns.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-f2","prompt":[]}}"#,
     );

@@ -173,6 +173,28 @@ impl ActiveTurnState {
         entry.touch(label);
         entry
     }
+
+    /// Removes `id` from `session_id`'s in-flight prompt list, evicting the entry when idle;
+    /// returns `true` when `session_id` has no remaining in-flight prompt IDs.
+    pub(crate) fn remove_prompt(&mut self, session_id: &str, id: &Value) -> bool {
+        let (empty, remove) = self
+            .entries
+            .get_mut(session_id)
+            .map_or((false, false), |e| {
+                e.prompt_ids.retain(|p| p != id);
+                let empty = e.prompt_ids.is_empty();
+                (empty, empty && e.steer_pending == 0)
+            });
+        if remove {
+            self.entries.remove(session_id);
+        }
+        empty
+    }
+
+    pub(crate) fn drain_for_reset(&mut self) -> Vec<String> {
+        self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.entries.drain().map(|(sid, _)| sid).collect()
+    }
 }
 
 /// Lightweight non-owning handle to clear stale `suppressed_finish` outside `canonical.inner`.
@@ -212,7 +234,7 @@ impl SteerFinishHandle {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
     use crate::indexer::{IndexEvent, IndexerHandle};
 
@@ -221,7 +243,7 @@ mod tests {
         let (tx, mut rx) = IndexerHandle::test_channel();
         let tracker = ActiveTurnTracker::with_deps(
             Arc::new(Mutex::new(Some(tx))),
-            AgentInteractiveTracker::default(),
+            AgentSessionActor::default(),
         );
 
         let sched_guard = tracker
@@ -251,7 +273,7 @@ mod tests {
         let (tx, mut rx) = IndexerHandle::test_channel();
         let tracker = ActiveTurnTracker::with_deps(
             Arc::new(Mutex::new(Some(tx))),
-            AgentInteractiveTracker::default(),
+            AgentSessionActor::default(),
         );
 
         // Immediate completion emits TurnUsage before TurnFinished.

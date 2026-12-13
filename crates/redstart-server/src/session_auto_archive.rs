@@ -170,7 +170,7 @@ async fn run_auto_archive_pass_inner(
         .map(|t| t.session_id)
         .collect();
     for (_, _, handle) in registry.running_handles_with_labels() {
-        active_ids.extend(handle.interactive().loaded_sessions_except(""));
+        active_ids.extend(handle.session_snapshot().loaded_sessions.iter().cloned());
     }
     let has_omp = registry
         .list_agents()

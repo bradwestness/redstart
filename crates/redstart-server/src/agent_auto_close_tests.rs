@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 #[test]
@@ -397,8 +399,26 @@ fn concurrent_failing_opens_for_same_session_restore_committed_keep() {
     let (keep_after_drops, _, _) = coord.snapshot_for_pass().expect("restored after drops");
     assert_eq!(keep_after_drops, "s-good");
 
-    // Clearing keep via try_authorize_hibernation also clears committed_keep.
+    // Clearing keep via try_authorize_hibernation also clears committed_keep even if another
+    // session open is currently in flight (so failed open cannot restore hibernated session).
+    let g_mid_open =
+        coord.begin_session_open_at(None, "s-mid-open", t1 + Duration::from_millis(25));
     assert!(coord.try_authorize_hibernation("s-good", false, true));
+    assert!(
+        coord
+            .finish_session_open(g_mid_open, false, true, None)
+            .is_none()
+    );
+    assert!(coord.snapshot_for_pass().is_none());
+
+    // Direct hibernation of active committed_keep also clears committed_keep.
+    let g_good_2 = coord.begin_session_open_at(None, "s-good-2", t1 + Duration::from_millis(28));
+    assert!(
+        coord
+            .finish_session_open(g_good_2, true, false, None)
+            .is_none()
+    );
+    assert!(coord.try_authorize_hibernation("s-good-2", false, true));
     let g_after_hib = coord.begin_session_open_at(None, "s-bad-2", t1 + Duration::from_millis(30));
     assert!(
         coord

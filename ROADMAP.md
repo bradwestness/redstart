@@ -4,6 +4,12 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
+### Pre-1.0 Architecture: Single-Writer Actors & Shared Rust Core
+- **Track 1 — Finish Server `AgentActor` & WS Catalog Push (`redstart-server`):** Fold the remaining per-agent trackers (`active_turns`, `init_cache`, `canonical`, `pending_rpcs`, `replay_ring`) into the single-writer session actor, expose monotonic `rev: u64` on `/api/sessions` and `/api/fleet/sessions`, and push `session_catalog_changed` notifications over WebSocket so clients stop polling/guessing freshness.
+- **Track 2 — Server Infrastructure Actors & Shared Protocol Domain Logic (`redstart-server`, `redstart-protocol`):** Convert `TerminalManager`, `RemoteTunnelHostRegistry`, and `AgentRegistry` / `MeshRegistry` to single-writer actor managers with `watch` snapshots, and lift duplicated unified-menu, smart-launch, and structured diff/fold logic into `redstart-protocol` with shared golden test fixtures.
+- **Track 3 — Web UI Thin Single-Writer Store (`redstart-server/assets/ts/`):** Replace direct global `state.*` mutations and ad-hoc `*Seq` / `*InFlight` globals with a small zero-Node `Store<S, A>` + keyed `AbortController` effect slots driven by server `rev`.
+- **Track 4 — Mobile Shared Rust Core & Thin Android Shell (`redstart-core`, `android/`):** Move mobile HTTP/JSON clients, duplicated timeline/diff/markdown/menu reducers, and a single-writer `ClientCoreActor` into `crates/redstart-core` exported over UniFFI—leaving Android a thin Compose + OS-bridge shell and making a future iOS SwiftUI client inherit 100% of core logic on day 1.
+
 ### Platform & Capabilities
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 
