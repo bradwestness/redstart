@@ -1,28 +1,32 @@
 /** Stage 3: Unified cross-host + cross-agent Recents menu, Filter popover, and topbar context. */
 import { apiGet } from '@rs/api';
-import { $, escapeHtml, getShellEl, lucideSvg } from '@rs/dom';
+import { $, getShellEl } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { openTeleportDialog } from '@rs/worktree_teleport';
 import { openHandoffDialog } from '@rs/session_handoff';
-import { appHooks, hasDraftForAgent, state } from '@rs/state';
+import { appHooks, hasDraftForAgent, showTransientNotice, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
 import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
   type FleetSessionsPayload,
-  formatUnifiedMetaParts,
-  formatUnifiedSessionTitle,
   parseFleetSessionsPayload,
   partitionUnifiedLiveRecent,
   readStoredUnifiedTab,
+  renderUnifiedErrorsHtml,
+  renderUnifiedRowHtml,
   resolveLocalSessionUpdatedAt,
   sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
-  unifiedSessionLiveRank,
   type UnifiedSessionRecord,
   writeStoredUnifiedTab,
 } from '@rs/unified_menu_logic';
+import {
+  type RemoteMetaPatch,
+  type RemoteMetaQueueHost,
+  RemoteSessionMetaQueue,
+} from '@rs/unified_remote_meta';
 
 export * from '@rs/unified_menu_logic';
 
@@ -36,6 +40,7 @@ let unifiedFetchStatus: UnifiedFetchStatus = 'idle';
 let unifiedInFlightPromise: Promise<void> | null = null;
 let unifiedInFlightArchived: boolean | null = null;
 let menuInitialized = false;
+const remoteMetaQueue = new RemoteSessionMetaQueue();
 const filters: UnifiedMenuFilters = {
   tab: 'live',
   hostId: null,
@@ -52,6 +57,7 @@ export function resetUnifiedMenuForTest(): void {
   unifiedInFlightPromise = null;
   unifiedInFlightArchived = null;
   menuInitialized = false;
+  remoteMetaQueue.reset();
   filters.tab = 'live';
   filters.hostId = null;
   filters.agentId = null;
@@ -77,6 +83,28 @@ export function syncTopbarHostAgent(): void {
   el.textContent = [hostName, agent].filter(Boolean).join(' · ') || 'Redstart';
 }
 
+function appendFilterChip(
+  parent: HTMLElement,
+  label: string,
+  active: boolean,
+  onClick: () => void,
+  attrs?: Record<string, string>,
+): void {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'rs-chip' + (active ? ' active' : '');
+  b.textContent = label;
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) b.setAttribute(k, v);
+  }
+  b.onclick = () => {
+    onClick();
+    syncFilterUi();
+    appHooks.renderSessions();
+  };
+  parent.appendChild(b);
+}
+
 function renderFilterPopoverControls(): void {
   const payload = unifiedPayload;
   const hostsWrap = $('rs-filter-hosts-wrap');
@@ -86,29 +114,21 @@ function renderFilterPopoverControls(): void {
     hostsWrap.hidden = !showHosts;
     if (showHosts && payload) {
       hostChips.innerHTML = '';
-      const allBtn = document.createElement('button');
-      allBtn.type = 'button';
-      allBtn.className = 'rs-chip' + (filters.hostId === null ? ' active' : '');
-      allBtn.textContent = 'All hosts';
-      allBtn.onclick = () => {
+      appendFilterChip(hostChips, 'All hosts', filters.hostId === null, () => {
         filters.hostId = null;
-        syncFilterUi();
-        appHooks.renderSessions();
-      };
-      hostChips.appendChild(allBtn);
+      });
       for (const h of payload.hosts) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'rs-chip' + (filters.hostId === h.host_id ? ' active' : '');
-        b.dataset.hostId = h.host_id;
-        if (h.is_self) b.dataset.isSelf = '1';
-        b.textContent = h.is_self ? `${h.host_name} (this)` : h.host_name;
-        b.onclick = () => {
-          filters.hostId = filters.hostId === h.host_id ? null : h.host_id;
-          syncFilterUi();
-          appHooks.renderSessions();
-        };
-        hostChips.appendChild(b);
+        const attrs: Record<string, string> = { 'data-host-id': h.host_id };
+        if (h.is_self) attrs['data-is-self'] = '1';
+        appendFilterChip(
+          hostChips,
+          h.is_self ? `${h.host_name} (this)` : h.host_name,
+          filters.hostId === h.host_id,
+          () => {
+            filters.hostId = filters.hostId === h.host_id ? null : h.host_id;
+          },
+          attrs,
+        );
       }
     }
   }
@@ -123,28 +143,19 @@ function renderFilterPopoverControls(): void {
     agentsWrap.hidden = !showAgents;
     if (showAgents) {
       agentChips.innerHTML = '';
-      const allBtn = document.createElement('button');
-      allBtn.type = 'button';
-      allBtn.className = 'rs-chip' + (filters.agentId === null ? ' active' : '');
-      allBtn.textContent = 'All agents';
-      allBtn.onclick = () => {
+      appendFilterChip(agentChips, 'All agents', filters.agentId === null, () => {
         filters.agentId = null;
-        syncFilterUi();
-        appHooks.renderSessions();
-      };
-      agentChips.appendChild(allBtn);
+      });
       for (const a of agents) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'rs-chip' + (filters.agentId === a.id ? ' active' : '');
-        b.setAttribute('data-agent-id', a.id);
-        b.textContent = a.label;
-        b.onclick = () => {
-          filters.agentId = filters.agentId === a.id ? null : a.id;
-          syncFilterUi();
-          appHooks.renderSessions();
-        };
-        agentChips.appendChild(b);
+        appendFilterChip(
+          agentChips,
+          a.label,
+          filters.agentId === a.id,
+          () => {
+            filters.agentId = filters.agentId === a.id ? null : a.id;
+          },
+          { 'data-agent-id': a.id },
+        );
       }
     }
   }
@@ -191,7 +202,7 @@ export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void
         }
         return;
       }
-      unifiedPayload = parsed;
+      unifiedPayload = remoteMetaQueue.applyPendingOverrides(parsed);
       unifiedPayloadActiveTurnsSeq = activeTurnsSeqAtFetch;
       unifiedPayloadSyncedSeq = activeTurnsSyncedSeqAtFetch;
       unifiedFetchStatus = 'ready';
@@ -237,17 +248,7 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
 
-  const errorsHtml = payload.errors.length
-    ? `<div class="rs-unified-errors" role="status">${
-      payload.errors.map((e) => {
-        const host = e.host_name || e.host_id;
-        const full = `${host}: ${e.error}`;
-        return `<div class="rs-unified-error-row" title="${escapeHtml(full)}">${
-          lucideSvg('alertTriangle', 13)
-        }<span><strong>${escapeHtml(host)}</strong> · ${escapeHtml(e.error)}</span></div>`;
-      }).join('')
-    }</div>`
-    : '';
+  const errorsHtml = renderUnifiedErrorsHtml(payload.errors);
 
   if (!matched.length) {
     const emptyCopy = query.trim()
@@ -260,71 +261,16 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     return true;
   }
 
-  const renderRow = (item: UnifiedSessionRecord): string => {
-    const isActive = item.is_self && item.session_id === state.sessionId &&
-      (!state.activeAgentId || item.agent_id === state.activeAgentId);
-    const liveRank = unifiedSessionLiveRank(item);
-    const title = escapeHtml(formatUnifiedSessionTitle(item.title, item.cwd, item.session_id));
-    const parts = formatUnifiedMetaParts(item, showHost, showAgent);
-    const metaBits: string[] = [];
-    if (parts.agent) {
-      metaBits.push(`<span class="rs-session-agent-tag">${escapeHtml(parts.agent)}</span>`);
-    }
-    if (parts.host) {
-      metaBits.push(`<span class="rs-session-host-tag rs-mono">${escapeHtml(parts.host)}</span>`);
-    }
-    if (parts.folder) metaBits.push(`<span class="rs-mono">${escapeHtml(parts.folder)}</span>`);
-    if (parts.age) metaBits.push(`<span>${escapeHtml(parts.age)}</span>`);
-    const pinPrefix = item.pinned
-      ? `<span class="rs-pin-mark" title="Pinned">${lucideSvg('pin', 12)}</span>`
-      : '';
-    const liveDot = liveRank === 2
-      ? '<span class="rs-live-dot" title="Running"></span>'
-      : liveRank === 1
-      ? `<span class="rs-live-dot is-live-ok" title="${
-        item.live_state === 'live_external' ? 'Live · CLI' : 'Live'
-      }"></span>`
-      : '';
-    const miniBtn = (act: string, title: string, icon: string, cls = ''): string =>
-      `<button type="button" class="rs-mini-icon-btn${cls}" data-action="${act}" title="${title}" aria-label="${title}">${icon}</button>`;
-    const handoffBtn = (showAgent || showHost)
-      ? miniBtn('handoff', 'Switch agent — continue in this workspace', lucideSvg('bot', 13))
-      : '';
-    const teleportBtn = showHost && item.cwd
-      ? miniBtn('teleport', 'Move to host — copy worktree', lucideSvg('monitorUp', 13))
-      : '';
-    const pinLabel = item.pinned ? 'Unpin session' : 'Pin session';
-    const archLabel = item.archived ? 'Restore session' : 'Archive session';
-    const actions = item.is_self
-      ? `<div class="rs-row-actions"><button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>` +
-        handoffBtn + teleportBtn +
-        miniBtn('pin', pinLabel, lucideSvg('pin', 14), item.pinned ? ' active' : '') +
-        miniBtn('archive', archLabel, lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)) +
-        `</div>`
-      : '';
-    const snippet = item.is_self && query.trim()
-      ? (state.searchSnippets[item.session_id] || '')
-      : '';
-    const snippetHtml = snippet
-      ? `<div class="rs-session-snippet">${escapeHtml(snippet)}</div>`
-      : '';
-    return (
-      `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0" data-unified="1"` +
-      ` data-session-id="${escapeHtml(item.session_id)}" data-agent-id="${
-        escapeHtml(item.agent_id)
-      }"` +
-      ` data-is-self="${item.is_self ? '1' : '0'}" data-pinned="${item.pinned ? '1' : '0'}"` +
-      ` data-archived="${item.archived ? '1' : '0'}" data-host-url="${
-        escapeHtml(item.host_web_url)
-      }"` +
-      ` data-cwd="${escapeHtml(item.cwd ?? '')}"><div class="rs-session-meta">` +
-      `<div class="rs-session-title">${liveDot}${pinPrefix}<span class="rs-session-title-text">${title}</span></div>` +
-      `<div class="rs-session-submeta">${
-        metaBits.join('<span class="rs-meta-sep">·</span>')
-      }</div>` +
-      `<div class="rs-session-wt" hidden></div>${snippetHtml}</div>${actions}</div>`
-    );
-  };
+  const renderRow = (item: UnifiedSessionRecord): string =>
+    renderUnifiedRowHtml(item, {
+      isActive: Boolean(
+        item.is_self && item.session_id === state.sessionId &&
+          (!state.activeAgentId || item.agent_id === state.activeAgentId),
+      ),
+      showHost,
+      showAgent,
+      snippet: item.is_self && query.trim() ? (state.searchSnippets[item.session_id] || '') : '',
+    });
 
   const groups = partitionUnifiedLiveRecent(matched, filters.tab);
   const rowsHtml = groups.showDividers
@@ -413,12 +359,54 @@ function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedS
   return updated;
 }
 
+const remoteMetaQueueHost: RemoteMetaQueueHost = {
+  getPayload: () => unifiedPayload,
+  setPayload: (next) => {
+    unifiedPayload = next;
+  },
+  invalidatePendingRefresh: () => {
+    if (unifiedInFlightPromise) {
+      unifiedFetchGen += 1;
+      unifiedInFlightPromise = null;
+      unifiedInFlightArchived = null;
+    }
+  },
+  renderSessions: () => appHooks.renderSessions(),
+  refreshForce: () => {
+    void refreshUnifiedSessions({ force: true });
+  },
+  showNotice: showTransientNotice,
+};
+
+export function updateRemoteSessionMeta(
+  hostId: string,
+  sessionId: string,
+  patch: RemoteMetaPatch,
+): Promise<boolean> {
+  return remoteMetaQueue.update(remoteMetaQueueHost, hostId, sessionId, patch);
+}
+
 export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Event): boolean {
   if (row.dataset.unified !== '1') return false;
   const sid = (row.dataset.sessionId || '').trim();
   if (!sid) return false;
   const targetEl = ev.target instanceof Element ? ev.target : null;
-  if (targetEl?.closest('button[data-action="handoff"]')) {
+  const isSelf = row.dataset.isSelf === '1';
+  if (!isSelf && targetEl?.closest('button[data-action="pin"]')) {
+    ev.stopPropagation();
+    const hostId = (row.dataset.hostId || '').trim();
+    if (hostId) void updateRemoteSessionMeta(hostId, sid, { pinned: row.dataset.pinned !== '1' });
+    return true;
+  }
+  if (!isSelf && targetEl?.closest('button[data-action="archive"]')) {
+    ev.stopPropagation();
+    const hostId = (row.dataset.hostId || '').trim();
+    if (hostId) {
+      void updateRemoteSessionMeta(hostId, sid, { archived: row.dataset.archived !== '1' });
+    }
+    return true;
+  }
+  if (isSelf && targetEl?.closest('button[data-action="handoff"]')) {
     ev.stopPropagation();
     void openHandoffDialog({
       cwd: row.dataset.cwd || state.cwd,
@@ -427,7 +415,7 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
     });
     return true;
   }
-  if (targetEl?.closest('button[data-action="teleport"]')) {
+  if (isSelf && targetEl?.closest('button[data-action="teleport"]')) {
     ev.stopPropagation();
     void openTeleportDialog({
       cwd: row.dataset.cwd || state.cwd,
@@ -437,7 +425,6 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
     return true;
   }
   const agentId = (row.dataset.agentId || '').trim() || null;
-  const isSelf = row.dataset.isSelf === '1';
   const hostUrl = (row.dataset.hostUrl || '').trim();
   const cwd = (row.dataset.cwd || '').trim() || undefined;
   getShellEl()?.classList.remove('show-mobile-sidebar');

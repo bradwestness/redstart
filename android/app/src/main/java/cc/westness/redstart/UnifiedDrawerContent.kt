@@ -323,7 +323,7 @@ private fun LazyListScope.unifiedSessionItems(
             snippet = snippet,
             worktree = sessionWt,
             onClick = { onSelect(item) },
-            onOpenActions = if (item.isSelf) { { onOpenLocalActions(item) } } else { null },
+            onOpenActions = { onOpenLocalActions(item) },
             onCleanupWorktree = sessionWt?.let { wt -> { onCleanupWorktree(wt, item.sessionId) } },
         )
     }

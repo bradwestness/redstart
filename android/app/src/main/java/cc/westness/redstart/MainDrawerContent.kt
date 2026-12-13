@@ -114,8 +114,12 @@ internal fun MainDrawerContent(
             onOpenLocalActions = { item ->
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 modals.sessionActionsItem = item
-                modals.sessionActionsTarget = state.sessions.firstOrNull { it.id == item.sessionId }
-                    ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
+                modals.sessionActionsTarget = if (item.isSelf) {
+                    state.sessions.firstOrNull { it.id == item.sessionId }
+                        ?: SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
+                } else {
+                    SessionInfo(id = item.sessionId, title = item.title, cwd = item.cwd)
+                }
             },
             onCleanupWorktree = { wt, sid -> modals.worktreeCleanupTarget = WorktreeCleanupTarget(wt, sid) },
             onJumpRemoteHit = { hit ->

@@ -436,29 +436,22 @@ internal fun SessionDrawerSheetsHost(
     onCloseDrawer: () -> Unit,
     sessionActionsItem: UnifiedSessionUi? = null,
     onSessionMetaMutated: () -> Unit = {},
+    onDispatchRemoteMeta: (UnifiedSessionUi, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onRequestTeleport: ((TeleportRequestTarget) -> Unit)? = null,
     onRequestHandoff: ((HandoffRequestTarget) -> Unit)? = null,
 ) {
     sessionActionsTarget?.let { target ->
-        val isOther = sessionActionsItem != null && sessionActionsItem.agentId.isNotBlank() && sessionActionsItem.agentId != state.activeAgentId
-        val isPinned = if (isOther) sessionActionsItem.pinned else target.id in state.pinnedSessionIds
-        val isArchived = if (isOther) sessionActionsItem.archived else target.id in state.archivedSessionIds
-        SessionActionsBottomSheet(
-            session = target,
-            isPinned = isPinned,
-            isArchived = isArchived,
-            canFork = !isOther && state.agentCapabilities?.forkSession == true,
-            canClose = !isOther && state.agentCapabilities?.closeSession == true,
-            onTogglePin = { vm.setSessionPinned(target, !isPinned, onSessionMetaMutated) },
-            onToggleArchive = {
-                if (isArchived) vm.unarchiveSession(target, onSessionMetaMutated)
-                else vm.archiveSession(target, onSessionMetaMutated)
-            },
-            onFork = { vm.forkSession(target); onCloseDrawer() },
-            onClose = { vm.closeSession(target) },
-            onTeleport = buildSessionTeleportAction(target, state, sessionActionsItem, onCloseDrawer, onRequestTeleport),
-            onHandoff = buildSessionHandoffAction(target, state, sessionActionsItem, onCloseDrawer, onRequestHandoff),
+        RenderSessionActionsSheetHost(
+            target = target,
+            state = state,
+            vm = vm,
+            item = sessionActionsItem,
+            onCloseDrawer = onCloseDrawer,
             onDismiss = onDismissSessionActions,
+            onSessionMetaMutated = onSessionMetaMutated,
+            onDispatchRemoteMeta = onDispatchRemoteMeta,
+            onRequestTeleport = onRequestTeleport,
+            onRequestHandoff = onRequestHandoff,
         )
     }
     if (showNewSessionSheet) {

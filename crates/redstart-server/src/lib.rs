@@ -65,6 +65,7 @@ pub mod fleet_matrix_types;
 pub mod fleet_ops_routes;
 pub mod fleet_prefs_store;
 pub mod fleet_routes;
+pub mod fleet_session_meta;
 pub mod fleet_sessions;
 pub mod fleet_sessions_types;
 pub mod fleet_store;

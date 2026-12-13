@@ -70,6 +70,10 @@ pub(crate) fn routes() -> Router<RouterState> {
             get(crate::fleet_sessions::fleet_sessions_handler),
         )
         .route(
+            "/sessions/meta",
+            post(crate::fleet_session_meta::fleet_session_meta_handler),
+        )
+        .route(
             "/launch-targets",
             get(crate::fleet_launch::launch_targets_handler),
         )
