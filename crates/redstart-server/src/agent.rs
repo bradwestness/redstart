@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,14 +10,13 @@ use tokio::sync::{
     Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch,
 };
 
-use crate::agent_auto_close::{AutoCloseCoordinator, AutoCloseRunningGuard};
+use crate::agent_auto_close::AutoCloseRunningGuard;
 pub use crate::agent_auto_close::{BgSessionCreateGuard, SessionOpenGuard};
 use crate::agent_canonical::CanonicalSessionTracker;
-use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_rpc_waiter::{PendingRpcMap, PreemptKind, PreemptRx, SessionPreemptTracker};
-use crate::agent_state::{
-    EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache, PendingInitGuard,
-};
+use crate::agent_session_actor::AgentSessionActor;
+pub use crate::agent_session_world::AgentSessionSnapshot;
+use crate::agent_state::{EventRingBuffer, InitAttempt, InitCache, PendingInitGuard};
 #[cfg(test)]
 pub(crate) use crate::agent_supervisor::SupervisorState;
 use crate::agent_supervisor::{SpawnTarget, SupervisorState as SupState, supervise_agent};
@@ -56,21 +55,17 @@ pub struct OutboundFrame {
 pub struct AgentHandle {
     stdin_tx: mpsc::Sender<String>,
     stdout_tx: broadcast::Sender<OutboundFrame>,
-    running: Arc<AtomicBool>,
     shutdown_tx: watch::Sender<bool>,
     restart_tx: watch::Sender<u64>,
-    child_gen_tx: watch::Sender<u64>,
+    sessions: AgentSessionActor,
     init_cache: InitCache,
-    live_empty: LiveEmptySessionCache,
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
     active_turns: ActiveTurnTracker,
-    interactive: AgentInteractiveTracker,
     pending_rpcs: PendingRpcMap,
     preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
     client_prompt_permits: Arc<Semaphore>,
-    auto_close: AutoCloseCoordinator,
     last_restart: Arc<Mutex<Option<Instant>>>,
 }
 
@@ -99,56 +94,43 @@ impl AgentHandle {
         let (stdout_tx, _) = broadcast::channel::<OutboundFrame>(BROADCAST_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (restart_tx, restart_rx) = watch::channel(0u64);
-        let (child_gen_tx, _) = watch::channel(0u64);
-        let running = Arc::new(AtomicBool::new(false));
+        let sessions = AgentSessionActor::default();
         let init_cache = InitCache::default();
-        let live_empty = LiveEmptySessionCache::default();
         let canonical = CanonicalSessionTracker::new(command_key, cwd);
         let replay_ring = EventRingBuffer::default();
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
-        let interactive = AgentInteractiveTracker::default();
-        let active_turns =
-            ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), interactive.clone());
+        let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), sessions.clone());
         let pending_rpcs = PendingRpcMap::default();
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
-        let auto_close = AutoCloseCoordinator::default();
         let sup_state = SupState {
             agent_id,
             auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
-            running: Arc::clone(&running),
-            child_gen_tx: child_gen_tx.clone(),
+            sessions: sessions.clone(),
             init_cache: init_cache.clone(),
-            live_empty: live_empty.clone(),
             canonical: canonical.clone(),
             replay_ring: replay_ring.clone(),
             active_turns: active_turns.clone(),
-            interactive: interactive.clone(),
             pending_rpcs: pending_rpcs.clone(),
             preempt: preempt.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
-            auto_close: auto_close.clone(),
         };
         let handle = Self {
             stdin_tx,
             stdout_tx,
-            running,
             shutdown_tx,
             restart_tx,
-            child_gen_tx,
+            sessions,
             init_cache,
-            live_empty,
             canonical,
             replay_ring,
             active_turns,
-            interactive,
             pending_rpcs,
             preempt,
             indexer_tx,
             client_prompt_permits,
-            auto_close,
             last_restart: Arc::new(Mutex::new(None)),
         };
         (handle, sup_state, stdin_rx, shutdown_rx, restart_rx)
@@ -239,7 +221,19 @@ impl AgentHandle {
     /// Subscribes to child-process generation bumps (incremented on every subprocess exit/restart).
     #[must_use]
     pub fn child_generation(&self) -> watch::Receiver<u64> {
-        self.child_gen_tx.subscribe()
+        self.sessions.child_generation()
+    }
+
+    /// Returns the latest immutable point-in-time session lifecycle snapshot without locking.
+    #[must_use]
+    pub fn session_snapshot(&self) -> Arc<AgentSessionSnapshot> {
+        self.sessions.snapshot()
+    }
+
+    /// Subscribes to atomic session lifecycle snapshot revisions.
+    #[must_use]
+    pub fn subscribe_session_snapshot(&self) -> watch::Receiver<Arc<AgentSessionSnapshot>> {
+        self.sessions.subscribe_snapshot()
     }
 
     /// Checks whether an inbound `initialize` request can be answered directly from cache,
@@ -273,8 +267,8 @@ impl AgentHandle {
 
     /// Updates cached `configOptions` for a live empty session after host-intercepted changes.
     pub fn update_live_empty_config_options(&self, session_id: &str, config_options: &Value) {
-        self.live_empty
-            .update_config_options(session_id, config_options);
+        self.sessions
+            .update_live_empty_config_options(session_id, config_options);
     }
 
     /// Returns a cancellation-safe RAII guard for a coalesced `initialize` reservation.
@@ -460,7 +454,7 @@ impl AgentHandle {
     pub fn active_turns(&self) -> Vec<ActiveTurnInfo> {
         crate::agent_prompt_wait::merge_active_and_bg_turns(
             self.active_turns.snapshot(),
-            self.interactive.open_background_turns(),
+            self.sessions.open_background_turns(),
         )
     }
 
@@ -502,8 +496,8 @@ impl AgentHandle {
 
     #[must_use]
     pub(crate) fn is_prompt_still_alive(&self, session_id: &str, idle_window: Duration) -> bool {
-        self.interactive.has_open_background_tool(session_id)
-            || self.interactive.has_pending_interactive(session_id)
+        self.sessions.has_open_background_tool(session_id)
+            || self.sessions.has_pending_interactive(session_id)
             || self
                 .active_turns
                 .last_activity(session_id)
@@ -516,7 +510,7 @@ impl AgentHandle {
     pub fn is_session_live(&self, session_id: &str) -> bool {
         self.active_turns.has_active_turn(session_id)
             || self.active_turns.has_active_load(session_id)
-            || self.interactive.has_open_background_tool(session_id)
+            || self.sessions.has_open_background_tool(session_id)
     }
 
     /// Short-circuits `session/load` requests for sessions with an active turn or open
@@ -524,13 +518,13 @@ impl AgentHandle {
     #[must_use]
     pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
         crate::agent_load_tracker::try_short_circuit_active_session_load(line, |sid| {
-            self.active_turns.has_active_turn(sid) || self.interactive.has_open_background_tool(sid)
+            self.active_turns.has_active_turn(sid) || self.sessions.has_open_background_tool(sid)
         })
         .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
 
-    pub(crate) fn interactive(&self) -> &AgentInteractiveTracker {
-        &self.interactive
+    pub(crate) fn interactive(&self) -> &AgentSessionActor {
+        &self.sessions
     }
 
     pub(crate) fn broadcast_synthetic_frame(&self, line: String) {
@@ -548,8 +542,8 @@ impl AgentHandle {
     /// on this live child process (avoiding Qwen `-32023` `session_writer_unavailable` errors).
     #[must_use]
     pub fn try_handle_live_empty_session_load(&self, line: &str) -> Option<String> {
-        self.live_empty
-            .try_handle_load_or_resume(line)
+        self.sessions
+            .try_handle_live_empty_load(line)
             .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
 
@@ -604,15 +598,10 @@ impl AgentHandle {
     }
     /// Returns the authoritative `cwd` reported by this agent for `session_id`, if known.
     #[must_use]
-    pub(crate) fn live_empty(&self) -> &LiveEmptySessionCache {
-        &self.live_empty
-    }
-
-    #[must_use]
     pub fn session_cwd(&self, session_id: &str) -> Option<String> {
         self.canonical
             .session_cwd(session_id)
-            .or_else(|| self.live_empty.session_cwd(session_id))
+            .or_else(|| self.sessions.live_empty_session_cwd(session_id))
     }
 
     /// Returns unique known session/workspace `cwd`s tracked by this agent (most recent first).
@@ -664,9 +653,8 @@ impl AgentHandle {
             Value::String(req_id.to_owned()),
             || {
                 let line = self.canonical.rewrite_inbound_phase2(line);
-                self.live_empty.observe_stdin_line(&line);
+                self.sessions.observe_stdin_line(&line);
                 cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
-                self.interactive.observe_stdin_line(&line);
                 permit.send(line);
             },
         );
@@ -722,11 +710,10 @@ impl AgentHandle {
             }
             let line = self.canonical.rewrite_session_cwd(line);
             let line = self.canonical.rewrite_inbound_phase2(line);
-            self.live_empty.observe_stdin_line(&line);
+            self.sessions.observe_stdin_line(&line);
             evicted_steer = self
                 .canonical
                 .observe_stdin_line_with_steer(&line, steer_ctx.take());
-            self.interactive.observe_stdin_line(&line);
             self.active_turns
                 .observe_stdin_and_commit(line, |l| permit.send(l));
         });
@@ -743,7 +730,7 @@ impl AgentHandle {
         match ev {
             crate::indexer::IndexEvent::InboundPrompt { session_id, .. }
             | crate::indexer::IndexEvent::InboundCancel { session_id } => {
-                self.interactive
+                self.sessions
                     .emit_session_agent(&self.indexer_tx, session_id);
             }
             _ => {}
@@ -770,9 +757,8 @@ impl AgentHandle {
         }
         let line = self.canonical.rewrite_session_cwd(line);
         let line = self.canonical.rewrite_inbound_phase2(line);
-        self.live_empty.observe_stdin_line(&line);
+        self.sessions.observe_stdin_line(&line);
         let cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
-        self.interactive.observe_stdin_line(&line);
         self.active_turns
             .observe_stdin_and_commit(line, |l| permit.send(l));
         self.settle_cancelled_steer(cancelled_steer);
@@ -787,23 +773,19 @@ impl AgentHandle {
     /// Returns whether the underlying ACP child process is currently running.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
+        self.sessions.is_running()
     }
 
     /// Waits up to `timeout` for the supervised ACP child process to finish spawning/restarting
     /// and enter the running state.
     pub async fn wait_until_running(&self, timeout: std::time::Duration) -> bool {
-        if self.is_running() {
+        let mut rx = self.sessions.subscribe_snapshot();
+        if rx.borrow().running {
             return true;
         }
-        let deadline = tokio::time::Instant::now() + timeout;
-        while tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            if self.is_running() {
-                return true;
-            }
-        }
-        self.is_running()
+        tokio::time::timeout(timeout, rx.wait_for(|s| s.running))
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 
     /// Returns whether the live ACP child advertised `sessionCapabilities.close`.
@@ -815,20 +797,19 @@ impl AgentHandle {
     /// Pins `session_id` across `/open` so auto-close sweeps cannot close it mid-open.
     #[must_use]
     pub fn begin_session_open(&self, session_id: &str) -> SessionOpenGuard {
-        self.auto_close
+        self.sessions
             .begin_session_open(Some(self.clone()), session_id)
     }
 
     /// Protects a newly created user session (`session/new`, `/create`, `/handoff`) from auto-close.
     pub fn note_user_session_created(&self, session_id: &str) {
-        self.live_empty.mark_user_created(session_id);
-        self.auto_close.note_session_created(session_id);
+        self.sessions.note_user_session_created(session_id);
     }
 
     /// Pins a background `session/new` RPC ID until `ActiveTurnTracker` acquires its reservation.
     #[must_use]
     pub fn begin_bg_session_create(&self, req_id: &str) -> BgSessionCreateGuard {
-        self.auto_close
+        self.sessions
             .begin_bg_session_create(Some(self.clone()), req_id)
     }
 
@@ -840,9 +821,9 @@ impl AgentHandle {
         db: Option<crate::db::ServerDb>,
     ) {
         let can_sweep = self.supports_session_close() && self.is_running();
-        if let Some(running) =
-            self.auto_close
-                .finish_session_open(guard, should_sweep, can_sweep, db)
+        if let Some(running) = self
+            .sessions
+            .finish_session_open(guard, should_sweep, can_sweep, db)
         {
             self.spawn_auto_close_sweep(running);
         }
@@ -852,7 +833,7 @@ impl AgentHandle {
         if !self.supports_session_close() || !self.is_running() {
             return;
         }
-        if let Some(running) = self.auto_close.request_resweep_current() {
+        if let Some(running) = self.sessions.request_resweep_current() {
             self.spawn_auto_close_sweep(running);
         }
     }
@@ -866,7 +847,7 @@ impl AgentHandle {
         if !self.supports_session_close() || !self.is_running() {
             return;
         }
-        if let Some(running) = self.auto_close.request_sweep(keep_session_id, db) {
+        if let Some(running) = self.sessions.request_sweep(keep_session_id, db) {
             self.spawn_auto_close_sweep(running);
         }
     }
@@ -879,15 +860,15 @@ impl AgentHandle {
     }
 
     async fn run_auto_close_sweep(&self, mut running: AutoCloseRunningGuard) {
-        let Some(mut pass_state) = self.auto_close.snapshot_for_pass() else {
+        let Some(mut pass_state) = self.sessions.snapshot_for_sweep_pass() else {
             return;
         };
         for _ in 0..AUTO_CLOSE_MAX_PASSES {
             let (keep_sid, handled_seq, db) = pass_state;
             if self.supports_session_close() && self.is_running() {
-                let start_gen = *self.child_generation().borrow();
+                let start_gen = self.sessions.current_child_gen();
                 let start_turn_gen = self.active_turns.current_reset_gen();
-                let candidates = self.interactive.loaded_sessions_except(&keep_sid);
+                let candidates = self.sessions.loaded_sessions_except(&keep_sid);
                 if !candidates.is_empty() {
                     let queued: HashSet<String> = match db.as_ref() {
                         Some(d) => crate::prompt_queue_store::list_queued_session_ids(d.pool())
@@ -901,13 +882,13 @@ impl AgentHandle {
                     for sid in candidates {
                         if attempted >= AUTO_CLOSE_MAX_PER_PASS
                             || !self.is_running()
-                            || *self.child_generation().borrow() != start_gen
+                            || self.sessions.current_child_gen() != start_gen
                         {
                             break;
                         }
                         if queued.contains(&sid)
-                            || self.auto_close.is_protected(&sid)
-                            || self.live_empty.is_user_live_empty(&sid)
+                            || self.sessions.is_protected(&sid)
+                            || self.sessions.is_user_live_empty(&sid)
                         {
                             continue;
                         }
@@ -934,7 +915,7 @@ impl AgentHandle {
             || !self.supports_session_close()
             || self.is_session_live(session_id)
             || !self
-                .auto_close
+                .sessions
                 .try_authorize_hibernation(session_id, has_connected_clients, false)
         {
             return false;
@@ -969,19 +950,14 @@ impl AgentHandle {
         let committed =
             self.active_turns
                 .try_commit_close_if_idle(expected_turn_gen, session_id, || {
-                    let allowed = match hibernation_clients {
-                        Some(has_clients) => {
-                            self.auto_close
-                                .try_authorize_hibernation(session_id, has_clients, true)
-                        }
-                        None => !self.auto_close.is_protected(session_id),
-                    };
-                    if !allowed {
+                    if !self.sessions.try_authorize_and_record_idle_close(
+                        session_id,
+                        &close_req,
+                        hibernation_clients,
+                    ) {
                         return false;
                     }
-                    self.live_empty.observe_stdin_line(&close_req);
                     cancelled_steer = self.canonical.observe_stdin_line_returning(&close_req);
-                    self.interactive.observe_stdin_line(&close_req);
                     permit.send(close_req);
                     true
                 });

@@ -5,12 +5,12 @@ use serde_json::Value;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_load_tracker::{STALE_LOAD_IDLE_THRESHOLD, SessionLoadTracker};
 pub use crate::agent_prompt_wait::ActiveTurnInfo;
 use crate::agent_rpc_waiter::{
     PreemptRx, compute_update_activity_label, extract_param_session_id, extract_turn_finish_info,
 };
+use crate::agent_session_actor::AgentSessionActor;
 pub(crate) use crate::agent_turn_state::SteerFinishHandle;
 use crate::agent_turn_state::{ActiveTurnState, SuppressedTurnFinish, is_scheduled_prompt_id};
 use crate::indexer::IndexEvent;
@@ -24,7 +24,7 @@ pub(crate) struct ActiveTurnTracker {
     loads: SessionLoadTracker,
     idle_notify: Arc<Notify>,
     indexer_tx: IndexerSlot,
-    interactive: AgentInteractiveTracker,
+    interactive: AgentSessionActor,
 }
 
 /// Result of probing whether a session can accept a native `_session/steering` RPC.
@@ -80,7 +80,7 @@ impl Drop for SteerTransitionGuard {
 }
 
 impl ActiveTurnTracker {
-    pub(crate) fn with_deps(indexer_tx: IndexerSlot, interactive: AgentInteractiveTracker) -> Self {
+    pub(crate) fn with_deps(indexer_tx: IndexerSlot, interactive: AgentSessionActor) -> Self {
         Self {
             indexer_tx,
             interactive,
@@ -183,21 +183,7 @@ impl ActiveTurnTracker {
     }
 
     pub(crate) fn unregister_pending_prompt(&self, session_id: &str, id: &Value) {
-        let became_idle = {
-            let mut state = self.lock_inner();
-            let (empty, remove) = state
-                .entries
-                .get_mut(session_id)
-                .map_or((false, false), |e| {
-                    e.prompt_ids.retain(|p| p != id);
-                    let empty = e.prompt_ids.is_empty();
-                    (empty, empty && e.steer_pending == 0)
-                });
-            if remove {
-                state.entries.remove(session_id);
-            }
-            empty
-        };
+        let became_idle = self.lock_inner().remove_prompt(session_id, id);
         self.interactive.unregister_pending_prompt(session_id, id);
         if became_idle {
             self.interactive.clear_session_pending(session_id);
@@ -477,12 +463,18 @@ impl ActiveTurnTracker {
             && commit()
     }
 
+    #[cfg(test)]
     pub(crate) fn reset(&self) {
-        let mut interrupted: Vec<String> = {
-            let mut state = self.lock_inner();
-            state.reset_gen = state.reset_gen.wrapping_add(1);
-            state.entries.drain().map(|(sid, _)| sid).collect()
-        };
+        self.reset_with_bg(Vec::new());
+    }
+
+    pub(crate) fn reset_with_bg(&self, extra_bg_sids: Vec<String>) {
+        let mut interrupted = self.lock_inner().drain_for_reset();
+        for sid in extra_bg_sids {
+            if !interrupted.contains(&sid) {
+                interrupted.push(sid);
+            }
+        }
         self.interactive
             .extend_background_session_ids(&mut interrupted);
         if !interrupted.is_empty() {

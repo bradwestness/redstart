@@ -102,9 +102,10 @@ pub(crate) async fn collect_host_all_sessions(
                 .collect();
             async move {
                 let mut raw = fetch_agent_session_list(&state, &agent_id, &handle, paging).await;
+                let snap = handle.session_snapshot();
                 crate::agent_live_empty::append_missing_live_empty_raw_sessions(
                     &mut raw,
-                    &handle.live_empty().user_sessions(),
+                    &snap.live_empty_user,
                 );
                 let raw_ids: Vec<String> = raw
                     .iter()
@@ -117,12 +118,8 @@ pub(crate) async fn collect_host_all_sessions(
                             .map(str::to_owned)
                     })
                     .collect();
-                let hidden_ids = handle.live_empty().non_user_session_ids();
-                let mut loaded: HashSet<String> = handle
-                    .interactive()
-                    .loaded_sessions_except("")
-                    .into_iter()
-                    .collect();
+                let hidden_ids: Vec<String> = snap.live_empty_hidden_ids.iter().cloned().collect();
+                let mut loaded: HashSet<String> = (*snap.loaded_sessions).clone();
                 for sid in &hidden_ids {
                     loaded.remove(sid);
                 }

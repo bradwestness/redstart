@@ -66,9 +66,10 @@ fn internal_background_session_new_tracks_loaded_and_emits_internal_bg_event() {
 
 #[test]
 fn unregister_pending_prompt_load_and_evict_session_restore_idle_closeable() {
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
 
-    let interactive = AgentInteractiveTracker::default();
+    let interactive = AgentSessionActor::default();
     let turns = ActiveTurnTracker::with_deps(Arc::new(Mutex::new(None)), interactive.clone());
 
     // Mark s-1 as loaded via session/new.

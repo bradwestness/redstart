@@ -308,9 +308,10 @@ async fn session_catalog_handler(
 
     let mut raw_sessions =
         fetch_agent_session_list(&state, &agent_id, &agent_handle, ListPagingLimits::CATALOG).await;
+    let session_snap = agent_handle.session_snapshot();
     crate::agent_live_empty::append_missing_live_empty_raw_sessions(
         &mut raw_sessions,
-        &agent_handle.live_empty().user_sessions(),
+        &session_snap.live_empty_user,
     );
     let meta_list = if let Some(db) = state.db().await {
         match db.list_meta().await {
@@ -329,11 +330,7 @@ async fn session_catalog_handler(
         .filter(|t| t.agent_id == agent_id)
         .cloned()
         .collect();
-    let loaded_sessions: HashSet<String> = agent_handle
-        .interactive()
-        .loaded_sessions_except("")
-        .into_iter()
-        .collect();
+    let loaded_sessions = &session_snap.loaded_sessions;
     let omp_disk = if is_omp_agent_id(&agent_id) {
         let session_ids: Vec<String> = raw_sessions
             .iter()
@@ -356,7 +353,7 @@ async fn session_catalog_handler(
         &raw_sessions,
         &meta_list,
         &agent_active_turns,
-        &loaded_sessions,
+        loaded_sessions,
         omp_disk.as_ref(),
     );
     crate::session_claude_disk::filter_claude_sessions_if_applicable(&agent_id, &mut sessions)

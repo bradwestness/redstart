@@ -6,7 +6,6 @@ use tokio::sync::Notify;
 use tracing::{debug, info};
 
 use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method, rpc_ids_equal};
-pub(crate) use crate::agent_live_empty::LiveEmptySessionCache;
 pub(crate) use crate::agent_rpc_waiter::read_bounded_line_lossy;
 
 const REPLAY_RING_CAPACITY: usize = 512;

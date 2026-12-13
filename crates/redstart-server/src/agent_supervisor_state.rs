@@ -2,24 +2,24 @@
 //! host-initiated retry commits, and child-restart state resets.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
 use crate::agent::OutboundFrame;
-use crate::agent_auto_close::AutoCloseCoordinator;
 use crate::agent_canonical::{CanonicalSessionTracker, CanonicalStdoutAction, RetryStdinRequest};
 use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
 use crate::agent_frame_security::frame_has_json_escapes;
-use crate::agent_interactive::{AgentInteractiveTracker, CreatedSessionEvent};
 use crate::agent_live_empty::emit_user_session_created;
 use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
-use crate::agent_state::{EventRingBuffer, InitCache, LiveEmptySessionCache};
+use crate::agent_session_actor::AgentSessionActor;
+use crate::agent_session_world::SessionWorldEffect;
+use crate::agent_state::{EventRingBuffer, InitCache};
 use crate::agent_turn_coord::ActiveTurnTracker;
 use crate::indexer_queue::{IndexerSlot, emit_index};
 use crate::terminal::TerminalManager;
@@ -47,30 +47,23 @@ pub(crate) struct SupervisorState {
     pub(crate) auto_auth_done_gen: Arc<AtomicU64>,
     pub(crate) stdin_tx: mpsc::Sender<String>,
     pub(crate) stdout_tx: broadcast::Sender<OutboundFrame>,
-    pub(crate) running: Arc<AtomicBool>,
-    pub(crate) child_gen_tx: watch::Sender<u64>,
+    pub(crate) sessions: AgentSessionActor,
     pub(crate) init_cache: InitCache,
-    pub(crate) live_empty: LiveEmptySessionCache,
     pub(crate) canonical: CanonicalSessionTracker,
     pub(crate) replay_ring: EventRingBuffer,
     pub(crate) active_turns: ActiveTurnTracker,
-    pub(crate) interactive: AgentInteractiveTracker,
     pub(crate) pending_rpcs: PendingRpcMap,
     pub(crate) preempt: SessionPreemptTracker,
     pub(crate) indexer_tx: IndexerSlot,
-    pub(crate) auto_close: AutoCloseCoordinator,
 }
 
 impl SupervisorState {
     pub(crate) fn reset_child_state(&self) {
-        let next_gen = self.child_gen_tx.borrow().wrapping_add(1);
-        self.child_gen_tx.send_replace(next_gen);
+        let (_next_gen, bg_sids) = self.sessions.reset_for_new_child();
         self.init_cache.reset();
-        self.live_empty.reset();
         self.pending_rpcs.reset();
-        self.active_turns.reset();
+        self.active_turns.reset_with_bg(bg_sids);
         let interrupted_steers = self.canonical.reset();
-        self.interactive.reset();
         for req_id in interrupted_steers {
             self.broadcast_retry_error(&req_id, "Agent connection interrupted");
         }
@@ -114,7 +107,7 @@ impl SupervisorState {
         expected_gen: u64,
         is_native_steer: bool,
     ) -> bool {
-        if *self.child_gen_tx.borrow() != expected_gen {
+        if self.sessions.current_child_gen() != expected_gen {
             return false;
         }
         let (ok, cancelled_steer) = self
@@ -123,11 +116,13 @@ impl SupervisorState {
         if !ok {
             return false;
         }
-        self.live_empty.observe_stdin_line(&line);
-        self.interactive.observe_stdin_line(&line);
         let sent = self
             .active_turns
-            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| permit.send(l));
+            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| {
+                if self.sessions.observe_stdin_line_if_gen(expected_gen, &l) {
+                    permit.send(l);
+                }
+            });
         if let Some(parked) = cancelled_steer {
             parked.settle(&self.pending_rpcs, |reply| {
                 self.broadcast_synthetic_rpc_reply(reply);
@@ -153,7 +148,7 @@ impl SupervisorState {
             ),
             None => (None, None),
         };
-        if *self.child_gen_tx.borrow() != expected_gen {
+        if self.sessions.current_child_gen() != expected_gen {
             self.broadcast_retry_error(&req_id, "Agent connection interrupted");
             drop(steer_guard);
             return;
@@ -192,11 +187,11 @@ impl SupervisorState {
     }
 
     pub(crate) fn mark_running(&self, is_running: bool) {
-        self.running.store(is_running, Ordering::Release);
+        self.sessions.set_running(is_running);
     }
 
     async fn send_reply_if_gen(&self, expected_gen: u64, reply: String) {
-        if *self.child_gen_tx.borrow() != expected_gen {
+        if self.sessions.current_child_gen() != expected_gen {
             return;
         }
         if let Ok(permit) = self.stdin_tx.reserve().await {
@@ -211,8 +206,11 @@ impl SupervisorState {
             return;
         }
         if TerminalManager::is_terminal_request(&line) {
-            let (mgr, st, expected_gen) =
-                (term_mgr.clone(), self.clone(), *self.child_gen_tx.borrow());
+            let (mgr, st, expected_gen) = (
+                term_mgr.clone(),
+                self.clone(),
+                self.sessions.current_child_gen(),
+            );
             tokio::spawn(async move {
                 if let Some(reply) = mgr.try_handle_agent_request(&line).await {
                     st.send_reply_if_gen(expected_gen, reply).await;
@@ -221,7 +219,7 @@ impl SupervisorState {
             return;
         }
         if let Some(reply) = try_handle_unsupported_agent_request(&line) {
-            let (st, expected_gen) = (self.clone(), *self.child_gen_tx.borrow());
+            let (st, expected_gen) = (self.clone(), self.sessions.current_child_gen());
             tokio::spawn(async move {
                 st.send_reply_if_gen(expected_gen, reply).await;
             });
@@ -242,7 +240,7 @@ impl SupervisorState {
             CanonicalStdoutAction::Forward(norm) => (norm, None),
             CanonicalStdoutAction::ForwardWithSidecar(norm, sidecar) => (norm, Some(sidecar)),
             CanonicalStdoutAction::RetryStdin(retry_req) => {
-                let (retry_st, expected_gen) = (self.clone(), *self.child_gen_tx.borrow());
+                let (retry_st, expected_gen) = (self.clone(), self.sessions.current_child_gen());
                 tokio::spawn(async move {
                     retry_st.commit_retry_stdin(expected_gen, retry_req).await;
                 });
@@ -250,7 +248,7 @@ impl SupervisorState {
             }
             CanonicalStdoutAction::Drop => return,
         };
-        let cur_gen = *self.child_gen_tx.borrow();
+        let cur_gen = self.sessions.current_child_gen();
         if sidecar_opt.is_none()
             && is_loading_update.is_none()
             && self.auto_auth_done_gen.load(Ordering::Acquire) != cur_gen
@@ -279,7 +277,7 @@ impl SupervisorState {
         .await
         .ok()
         .flatten();
-        if *self.child_gen_tx.borrow() != expected_gen {
+        if self.sessions.current_child_gen() != expected_gen {
             return;
         }
         let Some(method_id) = method_opt else {
@@ -297,7 +295,7 @@ impl SupervisorState {
         })
         .to_string();
         self.send_reply_if_gen(expected_gen, req_line).await;
-        let mut gen_rx = self.child_gen_tx.subscribe();
+        let mut gen_rx = self.sessions.child_generation();
         let auth_result = tokio::select! {
             res = tokio::time::timeout(AUTO_AUTH_TIMEOUT, rx) => Some(res),
             _ = gen_rx.wait_for(|g| *g != expected_gen) => None,
@@ -315,7 +313,7 @@ impl SupervisorState {
                 warn!(agent_id = ?self.agent_id, method_id, "ACP auto-authenticate timed out; delivering initialize response");
             }
         }
-        if *self.child_gen_tx.borrow() == expected_gen {
+        if self.sessions.current_child_gen() == expected_gen {
             self.deliver_stdout_frame(init_line, None, None);
         }
     }
@@ -327,24 +325,23 @@ impl SupervisorState {
         is_loading_update: Option<String>,
     ) {
         self.init_cache.observe_stdout_line(&line);
-        self.live_empty.observe_stdout_line(&line);
         let (finished_session_id, loading_session_id) =
             self.active_turns.observe_stdout_line(&line);
         let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
-        self.interactive
-            .observe_stdout_line_with(&line, is_loading, |ev| match ev {
-                CreatedSessionEvent::User(new_sid) => {
-                    emit_user_session_created(self, new_sid);
-                    self.auto_close.note_session_created(new_sid);
+        let (_created, effects) = self.sessions.observe_stdout_line(&line, is_loading);
+        for eff in effects {
+            match eff {
+                SessionWorldEffect::EmitUserSessionCreated { session_id, cwd } => {
+                    emit_user_session_created(self, &session_id, cwd);
                 }
-                CreatedSessionEvent::InternalBg { req_id, session_id } => {
-                    self.interactive
-                        .emit_session_agent(&self.indexer_tx, session_id);
-                    let _ = self
-                        .auto_close
-                        .pin_bg_created_if_waiting(req_id, session_id);
+                SessionWorldEffect::EmitSessionAgent { session_id } => {
+                    self.sessions
+                        .emit_session_agent(&self.indexer_tx, &session_id);
                 }
-            });
+                SessionWorldEffect::NotifyAttentionChanged { .. }
+                | SessionWorldEffect::DispatchInteractivePush { .. } => {}
+            }
+        }
         if let Some(sidecar) = sidecar_opt
             && !is_loading
         {
@@ -407,29 +404,25 @@ mod tests {
         let (phone_tx, _phone_rx) = broadcast::channel(16);
         let indexer = spawn_indexer(Arc::clone(&db_cell), phone_tx);
         let indexer_slot: IndexerSlot = Arc::new(Mutex::new(Some(indexer.clone())));
-        let interactive = AgentInteractiveTracker::default();
-        interactive.set_agent_id("claude".to_owned());
-        let active_turns = ActiveTurnTracker::with_deps(indexer_slot.clone(), interactive.clone());
+        let sessions = AgentSessionActor::default();
+        sessions.set_agent_id("claude".to_owned());
+        sessions.set_running(true);
+        let active_turns = ActiveTurnTracker::with_deps(indexer_slot.clone(), sessions.clone());
         let (stdin_tx, _stdin_rx) = mpsc::channel(16);
         let (stdout_tx, _stdout_rx) = broadcast::channel(16);
-        let (child_gen_tx, _child_gen_rx) = watch::channel(1u64);
         let sup = SupervisorState {
             agent_id: Some("claude".to_owned()),
             auto_auth_done_gen: Arc::new(AtomicU64::new(u64::MAX)),
             stdin_tx,
             stdout_tx,
-            running: Arc::new(AtomicBool::new(true)),
-            child_gen_tx,
+            sessions,
             init_cache: InitCache::default(),
-            live_empty: LiveEmptySessionCache::default(),
             canonical: CanonicalSessionTracker::default(),
             replay_ring: EventRingBuffer::default(),
             active_turns,
-            interactive,
             pending_rpcs: PendingRpcMap::default(),
             preempt: SessionPreemptTracker::default(),
             indexer_tx: indexer_slot,
-            auto_close: AutoCloseCoordinator::default(),
         };
         let terminals = TerminalManager::default();
         let sid = "sess-sup-exact-1";

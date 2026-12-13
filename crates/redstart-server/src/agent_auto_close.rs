@@ -1,20 +1,19 @@
-//! Single-flight idle-session auto-close coordinator and open-pin guards.
+//! Single-flight idle-session auto-close coordinator and RAII open/bg-create guards.
+//!
+//! Pure state transitions live in [`crate::agent_auto_close_state::AutoCloseState`], which is
+//! embedded directly inside [`crate::agent_session_world::AgentSessionWorld`] in production and
+//! wrapped by [`AutoCloseCoordinator`] for standalone unit tests.
 
-use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Instant;
 
 use crate::agent::AgentHandle;
+#[cfg(test)]
+use crate::agent_auto_close_state::{AutoCloseState, CREATED_GRACE, MAX_SUPERSEDED_KEEPS};
+use crate::agent_session_actor::AgentSessionActor;
 use crate::db::ServerDb;
-
-/// Grace window protecting a newly created `session/new` or `session/fork` session (and recently
-/// superseded `keep` sessions) from a slightly delayed `POST /api/state` update for a prior
-/// session.
-const CREATED_GRACE: Duration = Duration::from_secs(3);
-
-/// Maximum number of recently superseded `keep` session IDs retained to reject delayed
-/// `POST /api/state` requests after `opening_pins` empties.
-const MAX_SUPERSEDED_KEEPS: usize = 16;
 
 /// Resolves `(agent_id, session_id)` for auto-close after `POST /api/state`.
 /// Always prefers the request's own `req_agent_id` over `committed_agent_id` so a concurrent
@@ -33,36 +32,76 @@ pub(crate) fn resolve_state_update_target<'a>(
     Some((aid, sid))
 }
 
-#[derive(Default)]
-struct AutoCloseState {
-    keep: Option<String>,
-    committed_keep: Option<String>,
-    keep_seq: u64,
-    sweep_seq: u64,
-    running: bool,
-    db: Option<ServerDb>,
-    opening_pins: HashMap<String, usize>,
-    pending_created: Option<(String, Instant)>,
-    superseded_keeps: VecDeque<(String, Instant)>,
-    next_bg_waiter_id: u64,
-    bg_create_waiters: HashMap<String, (u64, Option<String>)>,
-    bg_pins: HashMap<String, usize>,
+#[derive(Clone)]
+enum GuardBackend {
+    Actor(AgentSessionActor),
+    #[cfg(test)]
+    Standalone(AutoCloseCoordinator),
 }
 
-/// Coordinates single-flight background `session/close` sweeps, monotonic session-keep tracking,
-/// and active-open pins so concurrent `/open`, `session/new`, and `/api/state` requests never
-/// lose a sweep wakeup or close a newly opened or created session.
-#[derive(Clone, Default)]
-pub(crate) struct AutoCloseCoordinator {
-    inner: Arc<Mutex<AutoCloseState>>,
+impl GuardBackend {
+    fn unpin_open_on_drop(&self, sid: &str, open_seq: u64) -> bool {
+        match self {
+            Self::Actor(actor) => actor.unpin_open_on_drop(sid, open_seq),
+            #[cfg(test)]
+            Self::Standalone(coord) => coord.lock().unpin_open_on_drop(sid, open_seq),
+        }
+    }
+
+    fn unpin_bg_create_on_drop(&self, req_id: &str, waiter_id: u64, reserved: bool) -> bool {
+        match self {
+            Self::Actor(actor) => actor.unpin_bg_create_on_drop(req_id, waiter_id, reserved),
+            #[cfg(test)]
+            Self::Standalone(coord) => coord
+                .lock()
+                .unpin_bg_create_on_drop(req_id, waiter_id, reserved),
+        }
+    }
+
+    fn try_finish_or_next(&self, handled_seq: u64) -> Option<(String, u64, Option<ServerDb>)> {
+        match self {
+            Self::Actor(actor) => actor.try_finish_or_next_sweep_pass(handled_seq),
+            #[cfg(test)]
+            Self::Standalone(coord) => coord.lock().try_finish_or_next(handled_seq),
+        }
+    }
+
+    fn clear_running(&self) {
+        match self {
+            Self::Actor(actor) => actor.clear_sweep_running(),
+            #[cfg(test)]
+            Self::Standalone(coord) => coord.lock().clear_running(),
+        }
+    }
 }
 
 /// RAII guard pinning a session open across `open_session_handler`.
 pub struct SessionOpenGuard {
-    coordinator: AutoCloseCoordinator,
+    backend: GuardBackend,
     agent: Option<AgentHandle>,
-    session_id: Option<String>,
-    open_seq: u64,
+    pub(crate) session_id: Option<String>,
+    pub(crate) open_seq: u64,
+}
+
+impl SessionOpenGuard {
+    pub(crate) fn for_actor(
+        actor: AgentSessionActor,
+        agent: Option<AgentHandle>,
+        session_id: Option<String>,
+        open_seq: u64,
+    ) -> Self {
+        Self {
+            backend: GuardBackend::Actor(actor),
+            agent,
+            session_id,
+            open_seq,
+        }
+    }
+
+    pub(crate) fn disarm_for_finish(&mut self) -> (Option<String>, u64) {
+        self.agent = None;
+        (self.session_id.take(), self.open_seq)
+    }
 }
 
 impl Drop for SessionOpenGuard {
@@ -70,7 +109,7 @@ impl Drop for SessionOpenGuard {
         let Some(sid) = self.session_id.take() else {
             return;
         };
-        let superseded = self.coordinator.unpin_on_drop(&sid, self.open_seq);
+        let superseded = self.backend.unpin_open_on_drop(&sid, self.open_seq);
         if superseded
             && let Some(agent) = self.agent.take()
             && tokio::runtime::Handle::try_current().is_ok()
@@ -82,7 +121,7 @@ impl Drop for SessionOpenGuard {
 
 /// RAII guard pinning a background-created (`sched-*`/`delegate-*`) session until reserved.
 pub struct BgSessionCreateGuard {
-    coordinator: AutoCloseCoordinator,
+    backend: GuardBackend,
     agent: Option<AgentHandle>,
     req_id: Option<String>,
     waiter_id: u64,
@@ -90,18 +129,34 @@ pub struct BgSessionCreateGuard {
 }
 
 impl BgSessionCreateGuard {
+    pub(crate) fn for_actor(
+        actor: AgentSessionActor,
+        agent: Option<AgentHandle>,
+        req_id: Option<String>,
+        waiter_id: u64,
+    ) -> Self {
+        Self {
+            backend: GuardBackend::Actor(actor),
+            agent,
+            req_id,
+            waiter_id,
+            reserved: false,
+        }
+    }
+
     /// Marks that `ActiveTurnTracker` now holds the dispatch reservation.
     pub fn mark_reserved(&mut self) {
         self.reserved = true;
     }
 }
+
 impl Drop for BgSessionCreateGuard {
     fn drop(&mut self) {
         let Some(req_id) = self.req_id.take() else {
             return;
         };
         let should_resweep =
-            self.coordinator
+            self.backend
                 .unpin_bg_create_on_drop(&req_id, self.waiter_id, self.reserved);
         if should_resweep
             && let Some(agent) = self.agent.take()
@@ -114,14 +169,14 @@ impl Drop for BgSessionCreateGuard {
 
 /// RAII single-flight token ensuring `AutoCloseState::running` is cleared on exit/unwind.
 pub(crate) struct AutoCloseRunningGuard {
-    coordinator: AutoCloseCoordinator,
+    backend: GuardBackend,
     active: bool,
 }
 
 impl AutoCloseRunningGuard {
-    fn new(coordinator: AutoCloseCoordinator) -> Self {
+    pub(crate) fn for_actor(actor: AgentSessionActor) -> Self {
         Self {
-            coordinator,
+            backend: GuardBackend::Actor(actor),
             active: true,
         }
     }
@@ -131,76 +186,30 @@ impl AutoCloseRunningGuard {
         &mut self,
         handled_seq: u64,
     ) -> Option<(String, u64, Option<ServerDb>)> {
-        let mut st = self.coordinator.lock();
-        if st.sweep_seq != handled_seq
-            && let Some(keep) = st.keep.clone()
-        {
-            return Some((keep, st.sweep_seq, st.db.clone()));
+        let next = self.backend.try_finish_or_next(handled_seq);
+        if next.is_none() {
+            self.active = false;
         }
-        st.running = false;
-        self.active = false;
-        None
+        next
     }
 }
 
 impl Drop for AutoCloseRunningGuard {
     fn drop(&mut self) {
         if self.active {
-            self.coordinator.lock().running = false;
+            self.backend.clear_running();
         }
     }
 }
 
-fn decrement_pin(pins: &mut HashMap<String, usize>, sid: &str) -> bool {
-    let Some(count) = pins.get_mut(sid) else {
-        return false;
-    };
-    if *count <= 1 {
-        pins.remove(sid);
-        true
-    } else {
-        *count -= 1;
-        false
-    }
+/// Standalone wrapper around [`AutoCloseState`] retained for existing unit tests.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct AutoCloseCoordinator {
+    inner: Arc<Mutex<AutoCloseState>>,
 }
 
-fn prune_superseded_keeps(superseded: &mut VecDeque<(String, Instant)>, now: Instant) {
-    while superseded
-        .front()
-        .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= CREATED_GRACE)
-    {
-        superseded.pop_front();
-    }
-}
-
-fn record_superseded_keep(
-    superseded: &mut VecDeque<(String, Instant)>,
-    prev_keep: Option<&str>,
-    new_keep: &str,
-    now: Instant,
-) {
-    prune_superseded_keeps(superseded, now);
-    superseded.retain(|(s, _)| s != new_keep);
-    if let Some(prev) = prev_keep
-        && prev != new_keep
-    {
-        superseded.retain(|(s, _)| s != prev);
-        if superseded.len() >= MAX_SUPERSEDED_KEEPS {
-            superseded.pop_front();
-        }
-        superseded.push_back((prev.to_owned(), now));
-    }
-}
-
-fn restore_committed_keep(st: &mut AutoCloseState, open_seq: u64, last_pin_removed: bool) {
-    if last_pin_removed && open_seq != 0 && open_seq == st.keep_seq {
-        st.keep.clone_from(&st.committed_keep);
-        if let Some(prev) = st.keep.as_deref() {
-            st.superseded_keeps.retain(|(s, _)| s != prev);
-        }
-    }
-}
-
+#[cfg(test)]
 impl AutoCloseCoordinator {
     fn lock(&self) -> std::sync::MutexGuard<'_, AutoCloseState> {
         self.inner
@@ -208,17 +217,13 @@ impl AutoCloseCoordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn start_sweep(&self, st: &mut AutoCloseState) -> Option<AutoCloseRunningGuard> {
-        st.sweep_seq = st.sweep_seq.wrapping_add(1);
-        if st.running {
-            return None;
+    fn running_guard(&self) -> AutoCloseRunningGuard {
+        AutoCloseRunningGuard {
+            backend: GuardBackend::Standalone(self.clone()),
+            active: true,
         }
-        st.running = true;
-        Some(AutoCloseRunningGuard::new(self.clone()))
     }
 
-    /// Marks `session_id` as the newest kept session and pins it against auto-close until
-    /// [`Self::finish_session_open`] (or guard drop) releases the pin.
     pub(crate) fn begin_session_open(
         &self,
         agent: Option<AgentHandle>,
@@ -236,34 +241,21 @@ impl AutoCloseCoordinator {
         let sid = session_id.trim();
         if sid.is_empty() {
             return SessionOpenGuard {
-                coordinator: self.clone(),
+                backend: GuardBackend::Standalone(self.clone()),
                 agent: None,
                 session_id: None,
                 open_seq: 0,
             };
         }
-        let open_seq = {
-            let mut st = self.lock();
-            if st.keep.as_deref() != Some(sid) {
-                let prev = st.keep.clone();
-                record_superseded_keep(&mut st.superseded_keeps, prev.as_deref(), sid, now);
-                st.keep_seq = st.keep_seq.wrapping_add(1);
-                st.keep = Some(sid.to_owned());
-            }
-            st.pending_created = None;
-            *st.opening_pins.entry(sid.to_owned()).or_insert(0) += 1;
-            st.keep_seq
-        };
+        let open_seq = self.lock().begin_session_open_at(sid, now);
         SessionOpenGuard {
-            coordinator: self.clone(),
+            backend: GuardBackend::Standalone(self.clone()),
             agent,
             session_id: Some(sid.to_owned()),
             open_seq,
         }
     }
 
-    /// Releases `guard`'s open pin, restores `committed_keep` if the last open failed while latest,
-    /// and triggers a sweep when `should_sweep` or superseded.
     pub(crate) fn finish_session_open(
         &self,
         mut guard: SessionOpenGuard,
@@ -271,42 +263,12 @@ impl AutoCloseCoordinator {
         can_sweep: bool,
         db: Option<ServerDb>,
     ) -> Option<AutoCloseRunningGuard> {
-        let sid = guard.session_id.take();
-        guard.agent = None;
-        let open_seq = guard.open_seq;
-        let mut st = self.lock();
-        let last_pin_removed = sid
-            .as_deref()
-            .is_some_and(|s| decrement_pin(&mut st.opening_pins, s));
-        if let Some(d) = db {
-            st.db = Some(d);
-        }
-        let superseded = open_seq != 0 && open_seq != st.keep_seq;
-        if !should_sweep && !superseded {
-            restore_committed_keep(&mut st, open_seq, last_pin_removed);
-            return None;
-        }
-        if should_sweep && !superseded && open_seq != 0 {
-            st.committed_keep = sid;
-        }
-        if !can_sweep || st.keep.is_none() {
-            return None;
-        }
-        self.start_sweep(&mut st)
+        let (sid, open_seq) = guard.disarm_for_finish();
+        self.lock()
+            .finish_session_open(sid, open_seq, should_sweep, can_sweep, db)
+            .then(|| self.running_guard())
     }
 
-    fn unpin_on_drop(&self, sid: &str, open_seq: u64) -> bool {
-        let mut st = self.lock();
-        let last_pin_removed = decrement_pin(&mut st.opening_pins, sid);
-        let superseded = open_seq != 0 && open_seq != st.keep_seq;
-        if !superseded {
-            restore_committed_keep(&mut st, open_seq, last_pin_removed);
-            return false;
-        }
-        st.keep.is_some()
-    }
-
-    /// Registers an active `create_new_agent_session` RPC ID so its session is pinned until reserved.
     pub(crate) fn begin_bg_session_create(
         &self,
         agent: Option<AgentHandle>,
@@ -315,26 +277,16 @@ impl AutoCloseCoordinator {
         let req_id = req_id.trim();
         if req_id.is_empty() {
             return BgSessionCreateGuard {
-                coordinator: self.clone(),
+                backend: GuardBackend::Standalone(self.clone()),
                 agent: None,
                 req_id: None,
                 waiter_id: 0,
                 reserved: false,
             };
         }
-        let waiter_id = {
-            let mut st = self.lock();
-            st.next_bg_waiter_id = st.next_bg_waiter_id.wrapping_add(1);
-            let wid = st.next_bg_waiter_id;
-            if let Some((_, Some(old_sid))) =
-                st.bg_create_waiters.insert(req_id.to_owned(), (wid, None))
-            {
-                decrement_pin(&mut st.bg_pins, &old_sid);
-            }
-            wid
-        };
+        let waiter_id = self.lock().begin_bg_session_create(req_id);
         BgSessionCreateGuard {
-            coordinator: self.clone(),
+            backend: GuardBackend::Standalone(self.clone()),
             agent,
             req_id: Some(req_id.to_owned()),
             waiter_id,
@@ -342,62 +294,28 @@ impl AutoCloseCoordinator {
         }
     }
 
-    /// Pins `session_id` in `bg_pins` if `req_id` has an active [`BgSessionCreateGuard`].
     pub(crate) fn pin_bg_created_if_waiting(&self, req_id: &str, session_id: &str) -> bool {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return false;
-        }
-        let mut st = self.lock();
-        let should_pin = match st.bg_create_waiters.get_mut(req_id) {
-            Some((_, slot)) if slot.is_none() => {
-                *slot = Some(sid.to_owned());
-                true
-            }
-            _ => false,
-        };
-        if should_pin {
-            *st.bg_pins.entry(sid.to_owned()).or_insert(0) += 1;
-        }
-        should_pin
+        self.lock().pin_bg_created_if_waiting(req_id, session_id)
     }
 
-    fn unpin_bg_create_on_drop(&self, req_id: &str, waiter_id: u64, reserved: bool) -> bool {
-        let mut st = self.lock();
-        let matches = st
-            .bg_create_waiters
-            .get(req_id)
-            .is_some_and(|(wid, _)| *wid == waiter_id);
-        if !matches {
-            return false;
-        }
-        let Some((_, Some(pinned_sid))) = st.bg_create_waiters.remove(req_id) else {
-            return false;
-        };
-        decrement_pin(&mut st.bg_pins, &pinned_sid);
-        !reserved && st.keep.is_some() && st.keep.as_deref() != Some(pinned_sid.as_str())
-    }
-
-    /// Protects a newly created `session/new` or `session/fork` session before `/api/state`.
     pub(crate) fn note_session_created(&self, session_id: &str) {
         self.note_session_created_at(session_id, Instant::now());
     }
 
     fn note_session_created_at(&self, session_id: &str, now: Instant) {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return;
-        }
-        let mut st = self.lock();
-        let prev = st.keep.clone();
-        record_superseded_keep(&mut st.superseded_keeps, prev.as_deref(), sid, now);
-        st.keep_seq = st.keep_seq.wrapping_add(1);
-        st.keep = Some(sid.to_owned());
-        st.committed_keep = Some(sid.to_owned());
-        st.pending_created = Some((sid.to_owned(), now));
+        self.lock().note_session_created_at(session_id, now);
     }
 
-    /// Records `keep_session_id` and requests a single-flight sweep, ignoring stale updates.
+    pub(crate) fn unpin_bg_create_on_drop(
+        &self,
+        req_id: &str,
+        waiter_id: u64,
+        reserved: bool,
+    ) -> bool {
+        self.lock()
+            .unpin_bg_create_on_drop(req_id, waiter_id, reserved)
+    }
+
     pub(crate) fn request_sweep(
         &self,
         keep_session_id: &str,
@@ -405,91 +323,39 @@ impl AutoCloseCoordinator {
     ) -> Option<AutoCloseRunningGuard> {
         self.request_sweep_at(keep_session_id, db, Instant::now())
     }
+
     fn request_sweep_at(
         &self,
         keep_session_id: &str,
         db: Option<ServerDb>,
         now: Instant,
     ) -> Option<AutoCloseRunningGuard> {
-        let sid = keep_session_id.trim();
-        if sid.is_empty() {
-            return None;
-        }
-        let mut st = self.lock();
-        if let Some(d) = db {
-            st.db = Some(d);
-        }
-        if !st.opening_pins.is_empty() && st.keep.as_deref() != Some(sid) {
-            return None;
-        }
-        if let Some((ref created_sid, created_at)) = st.pending_created {
-            if created_sid == sid {
-                st.pending_created = None;
-            } else if now.saturating_duration_since(created_at) < CREATED_GRACE {
-                return None;
-            } else {
-                st.pending_created = None;
-            }
-        }
-        prune_superseded_keeps(&mut st.superseded_keeps, now);
-        if st.keep.as_deref() != Some(sid) && st.superseded_keeps.iter().any(|(s, _)| s == sid) {
-            return None;
-        }
-        if st.keep.as_deref() != Some(sid) {
-            st.keep_seq = st.keep_seq.wrapping_add(1);
-            st.keep = Some(sid.to_owned());
-        }
-        st.committed_keep = Some(sid.to_owned());
-        self.start_sweep(&mut st)
+        self.lock()
+            .request_sweep_at(keep_session_id, db, now)
+            .then(|| self.running_guard())
     }
 
-    /// Authorizes evicting `session_id` to hibernate a parked run, optionally clearing `st.keep`
-    /// when no clients are connected.
-    #[must_use]
     pub(crate) fn try_authorize_hibernation(
         &self,
         session_id: &str,
         has_connected_clients: bool,
         clear_keep: bool,
     ) -> bool {
-        let mut st = self.lock();
-        let in_grace = st.pending_created.as_ref().is_some_and(|(sid, at)| {
-            sid == session_id && Instant::now().saturating_duration_since(*at) < CREATED_GRACE
-        });
-        let pinned =
-            st.opening_pins.contains_key(session_id) || st.bg_pins.contains_key(session_id);
-        if pinned || in_grace || (has_connected_clients && st.keep.as_deref() == Some(session_id)) {
-            return false;
-        }
-        if clear_keep && st.keep.as_deref() == Some(session_id) {
-            st.keep = None;
-            st.committed_keep = None;
-        }
-        true
+        self.lock().try_authorize_hibernation_at(
+            session_id,
+            has_connected_clients,
+            clear_keep,
+            Instant::now(),
+        )
     }
 
-    /// Requests a sweep for whatever `keep` session is currently recorded (used when a
-    /// superseded open guard or unreserved background-create guard is dropped).
-    pub(crate) fn request_resweep_current(&self) -> Option<AutoCloseRunningGuard> {
-        let mut st = self.lock();
-        st.keep.as_ref()?;
-        self.start_sweep(&mut st)
-    }
-
-    /// Snapshots `(keep, sweep_seq, db)` at the beginning of a sweep pass.
     pub(crate) fn snapshot_for_pass(&self) -> Option<(String, u64, Option<ServerDb>)> {
-        let st = self.lock();
-        st.keep.clone().map(|k| (k, st.sweep_seq, st.db.clone()))
+        self.lock().snapshot_for_pass()
     }
 
-    /// Returns `true` when `session_id` is the current kept session, pinned by an in-flight
-    /// `open_session_handler` call, or pinned by an in-flight background `create_new_agent_session`.
     #[must_use]
     pub(crate) fn is_protected(&self, session_id: &str) -> bool {
-        let st = self.lock();
-        st.keep.as_deref() == Some(session_id)
-            || st.opening_pins.contains_key(session_id)
-            || st.bg_pins.contains_key(session_id)
+        self.lock().is_protected(session_id)
     }
 }
 

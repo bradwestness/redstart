@@ -243,15 +243,13 @@ fn translates_omp_compaction_end_to_canonical_compaction_update_and_skips_aborte
 fn codex_started_new_turn_clears_turn1_suppressed_finish_on_idle() {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::{ActiveSteerAttempt, ActiveTurnTracker};
     use crate::indexer::{IndexEvent, IndexerHandle};
 
     let (tx, mut rx) = IndexerHandle::test_channel();
-    let turns = ActiveTurnTracker::with_deps(
-        Arc::new(Mutex::new(Some(tx))),
-        AgentInteractiveTracker::default(),
-    );
+    let turns =
+        ActiveTurnTracker::with_deps(Arc::new(Mutex::new(Some(tx))), AgentSessionActor::default());
     let tracker = CanonicalSessionTracker::new("codex-acp", None);
 
     // 1. Turn 1 finishes with error + usage while steer guard is held; Turn 2 completes on idle.
@@ -313,16 +311,14 @@ fn codex_started_new_turn_clears_turn1_suppressed_finish_on_idle() {
 fn codex_parked_async_steer_replies_cancelled_on_cancel_and_supersede() {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_interactive::AgentInteractiveTracker;
     use crate::agent_rpc_waiter::PendingRpcMap;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::{ActiveSteerAttempt, ActiveTurnTracker};
     use crate::indexer::{IndexEvent, IndexerHandle};
 
     let (tx, mut rx) = IndexerHandle::test_channel();
-    let turns = ActiveTurnTracker::with_deps(
-        Arc::new(Mutex::new(Some(tx))),
-        AgentInteractiveTracker::default(),
-    );
+    let turns =
+        ActiveTurnTracker::with_deps(Arc::new(Mutex::new(Some(tx))), AgentSessionActor::default());
     let tracker = CanonicalSessionTracker::new("codex-acp", None);
 
     // Parked async steer cancelled via session/cancel returns req_id and settles cancelled reply.
@@ -418,11 +414,11 @@ fn codex_parked_async_steer_replies_cancelled_on_cancel_and_supersede() {
 fn session_close_inside_try_commit_close_if_idle_settles_parked_steer_without_deadlock() {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_interactive::AgentInteractiveTracker;
     use crate::agent_rpc_waiter::PendingRpcMap;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
 
-    let interactive = AgentInteractiveTracker::default();
+    let interactive = AgentSessionActor::default();
     let turns = ActiveTurnTracker::with_deps(Arc::new(Mutex::new(None)), interactive.clone());
     let canonical = CanonicalSessionTracker::new("codex-acp", None);
 

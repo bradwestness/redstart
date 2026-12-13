@@ -254,10 +254,10 @@ fn resolve_by_client_response_handles_nested_method_and_rejects_requests() {
 
 #[test]
 fn pending_interactive_clears_on_guarded_finish_cancel_timeout_and_replaces_reused_ids() {
-    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
 
-    let interactive = AgentInteractiveTracker::default();
+    let interactive = AgentSessionActor::default();
     let turns = ActiveTurnTracker::with_deps(Arc::new(Mutex::new(None)), interactive.clone());
 
     // 1. Guarded prompt (e.g. WS client prompt holding turn_guard with steer_pending == 1):
@@ -460,12 +460,12 @@ fn open_background_turns_surfaces_workflow_label_and_tracks_pending_interactive(
 
 #[tokio::test]
 async fn active_turn_reset_emits_child_exited_for_detached_background_tools() {
-    use crate::agent_interactive::AgentInteractiveTracker;
+    use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
     use crate::indexer_queue::{IndexEvent, IndexerHandle};
     use std::sync::{Arc, Mutex};
 
-    let interactive = AgentInteractiveTracker::default();
+    let interactive = AgentSessionActor::default();
     let (tx, mut rx) = IndexerHandle::channel();
     let slot = Arc::new(Mutex::new(Some(tx)));
     let turns = ActiveTurnTracker::with_deps(slot, interactive.clone());
