@@ -186,7 +186,8 @@ private fun hasBlockingDialogOrAlertState(state: RedstartUiState): Boolean =
         state.pendingMcpReconnect != null ||
         state.pendingPhoneUrl != null ||
         state.pendingPhoneClipboard != null ||
-        state.pendingPhoneFile != null
+        state.pendingPhoneFile != null ||
+        state.pendingSuggestedCommand != null
 
 internal object FeatureNudgeStore {
     private const val LOCAL_ENABLED_KEY = "nudge_tips_enabled"

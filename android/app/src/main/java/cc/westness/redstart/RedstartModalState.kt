@@ -50,6 +50,9 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
     var teleportTarget by mutableStateOf<TeleportRequestTarget?>(null)
     var handoffTarget by mutableStateOf<HandoffRequestTarget?>(null)
     var showMatrixSheet by mutableStateOf(false)
+    var showPrivateShell by mutableStateOf(false)
+    var privateShellCwd by mutableStateOf<String?>(null)
+    var privateShellSuggestion by mutableStateOf<PendingSuggestedTerminalCommand?>(null)
     var unifiedFilters by mutableStateOf(UnifiedFilterState(tab = initialTab))
     var unifiedSnapshot by mutableStateOf<FleetSessionsSnapshotUi?>(null)
     var unifiedRefreshTick by mutableIntStateOf(0)
@@ -58,6 +61,13 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
     fun openWorkspace(tab: Int) {
         workspaceInitialTab = tab
         showWorkspaceSheet = true
+    }
+
+    fun openPrivateShell(cwd: String? = null, suggestion: PendingSuggestedTerminalCommand? = null) {
+        privateShellCwd = cwd ?: suggestion?.cwd
+        privateShellSuggestion = suggestion
+        showWorkspaceSheet = false
+        showPrivateShell = true
     }
 
     fun dismissAllForHandsFreeMode() {
@@ -78,6 +88,8 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
         teleportTarget = null
         handoffTarget = null
         showMatrixSheet = false
+        showPrivateShell = false
+        privateShellSuggestion = null
         showMcpHubSheet = false
     }
 
@@ -88,6 +100,8 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
         teleportTarget = null
         handoffTarget = null
         showMatrixSheet = false
+        showPrivateShell = false
+        privateShellSuggestion = null
         unifiedSnapshot = null
         unifiedFilters = UnifiedFilterState(tab = tab)
     }
@@ -98,6 +112,7 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
         showNewSessionRepoSheet,
         showMcpHubSheet,
         showMatrixSheet,
+        showPrivateShell,
         teleportTarget != null,
         handoffTarget != null,
         worktreeCleanupTarget != null,

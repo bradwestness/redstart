@@ -93,6 +93,7 @@ pub fn extra_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        crate::mcp_pty_suggest::tool_definition(),
     ]
 }
 
@@ -113,6 +114,9 @@ pub async fn try_call_extra_tool(
         "send_file_to_phone" => Some(handle_send_file_to_phone(args, cwd, ctx).await),
         "speak_on_phone" => Some(handle_speak_on_phone(args, ctx)),
         "copy_to_phone_clipboard" => Some(handle_copy_to_phone_clipboard(args, ctx)),
+        "suggest_terminal_command" => Some(
+            crate::mcp_pty_suggest::handle_suggest_terminal_command(args, ctx),
+        ),
         "agent_quota" => Some(handle_agent_quota(args, ctx).await),
         _ => None,
     }

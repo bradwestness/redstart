@@ -278,6 +278,7 @@ fun RedstartApp(
                         pendingChatDownloadPath = modals.pendingChatDownloadPath,
                         onDismissChatDownload = { modals.pendingChatDownloadPath = null },
                         onConfirmChatDownload = triggerHostFileDownload,
+                        onOpenPrivateShell = modals::openPrivateShell,
                     )
                 }
                 Scaffold(

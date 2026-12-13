@@ -53,6 +53,20 @@ node --experimental-websocket .agents/skills/promo-video/scripts/build-youtube-v
   --out /tmp/redstart-switch-teleport-out/redstart-switch-teleport-youtube.mp4
 ```
 
+## Private Shell (E2EE PTY) Demo (`--scenario private-shell`)
+
+Desktop Web showcase of Redstart's end-to-end encrypted, agent-blind **Private Shell** (`P-256 ECDH + AES-256-GCM`):
+bottom-docked VS Code pane, zero shell history (`HISTFILE=<disabled>`), real MCP `suggest_terminal_command` human review bar,
+launching a real full-screen TUI (`omp --no-session`) with 1-click Full Screen + live `Connected · omp` badge, active-process
+close guard, and auto-close on `exit`:
+
+```bash
+node --experimental-websocket .agents/skills/promo-video/scripts/build-youtube-video.mjs \
+  --record --scenario private-shell \
+  --in-dir /tmp/redstart-private-shell-out \
+  --out /tmp/redstart-private-shell-out/redstart-private-shell-youtube.mp4
+```
+
 ## Hands-Free Mode Feature Demo (`--scenario hands-free` + `brad-voice`)
 
 Records the real Android OLED Hands-Free Mode (`HandsFreeModeOverlay`) side-by-side with Desktop

@@ -282,6 +282,8 @@ async function main() {
       ? 'record-hands-free-video.mjs'
       : opts.scenario === 'switch-teleport'
       ? 'record-switch-teleport-video.mjs'
+      : opts.scenario === 'private-shell'
+      ? 'record-private-shell-video.mjs'
       : 'record-promo-video.mjs';
     const recArgs = ['--experimental-websocket', path.join(SCRIPT_DIR, recScript), '--out-dir', opts.inDir];
     if (opts.withAndroid && opts.scenario === 'default') recArgs.push('--with-android');

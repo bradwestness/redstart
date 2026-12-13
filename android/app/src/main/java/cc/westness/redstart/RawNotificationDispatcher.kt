@@ -31,6 +31,16 @@ internal class RawNotificationDispatcher(
             is CoreRawNotification.QueuedDispatched -> onQueuedPromptDispatched(epoch, classified)
             is CoreRawNotification.SteerFailed -> handleSteerFailed(epoch, classified)
             CoreRawNotification.RefreshState -> handlePhoneRefreshState(epoch, connHostId)
+            is CoreRawNotification.SuggestTerminalCommand -> {
+                val ev = PhoneBridgeEvent.SuggestTerminalCommand(
+                    PendingSuggestedTerminalCommand(
+                        command = classified.command,
+                        reason = classified.reason,
+                        cwd = classified.cwd,
+                    ),
+                )
+                rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }
+            }
             is CoreRawNotification.PhoneBridge -> handleRawPhoneBridge(epoch, classified.rawParamsJson)
             CoreRawNotification.Ignored -> Unit
         }

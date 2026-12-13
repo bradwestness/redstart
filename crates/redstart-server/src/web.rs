@@ -269,6 +269,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                         }
+                        (crate::web_pty_dialog::render_pty_pane(&assets.xterm_css, &assets.xterm_js, &assets.xterm_fit_js))
                     }
 
                     // Right Workspace Inspector Pane (Changes, History & Host rendered as HTMX Maud partials)
@@ -295,6 +296,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             button type="button" class="rs-inspector-action-btn" id="rs-matrix-btn" title="Run build and test checks across hosts" {
                                 (lucide(ICON_LAYERS, 13))
                                 span { "Cross-OS verify" }
+                            }
+                            button type="button" class="rs-inspector-action-btn" id="rs-pty-btn" title="Open end-to-end encrypted, agent-blind Private Shell" {
+                                (lucide(crate::web_pty_dialog::ICON_TERMINAL, 13))
+                                span { "Private Shell" }
                             }
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {

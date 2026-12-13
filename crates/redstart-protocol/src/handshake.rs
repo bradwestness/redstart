@@ -41,6 +41,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "smart_launch",
     "worktree_teleport",
     "matrix_verify",
+    "encrypted_pty",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

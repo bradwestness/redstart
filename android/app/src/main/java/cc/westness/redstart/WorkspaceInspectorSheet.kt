@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +83,7 @@ fun WorkspaceInspectorBottomSheet(
     onOpenHandoff: (() -> Unit)? = null,
     onOpenTeleport: (() -> Unit)? = null,
     onOpenMatrix: (() -> Unit)? = null,
+    onOpenPrivateShell: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -169,6 +171,7 @@ fun WorkspaceInspectorBottomSheet(
                     onOpenHandoff = onOpenHandoff,
                     onOpenTeleport = onOpenTeleport,
                     onOpenMatrix = onOpenMatrix,
+                    onOpenPrivateShell = onOpenPrivateShell,
                 )
 
                 if (isLoading) {
@@ -271,8 +274,10 @@ internal fun WorkspaceInspectorActionBar(
     onOpenHandoff: (() -> Unit)?,
     onOpenTeleport: (() -> Unit)?,
     onOpenMatrix: (() -> Unit)?,
+    onOpenPrivateShell: (() -> Unit)? = null,
 ) {
-    if (cwd.isBlank() || (onOpenHandoff == null && onOpenTeleport == null && onOpenMatrix == null)) {
+    val hasAny = onOpenHandoff != null || onOpenTeleport != null || onOpenMatrix != null || onOpenPrivateShell != null
+    if (cwd.isBlank() || !hasAny) {
         return
     }
     Row(
@@ -305,6 +310,14 @@ internal fun WorkspaceInspectorActionBar(
                 label = "Cross-OS verify",
                 tooltip = "Run build and test checks across hosts",
                 onClick = onOpenMatrix,
+            )
+        }
+        if (onOpenPrivateShell != null) {
+            WorkspaceActionChip(
+                icon = Icons.Default.Terminal,
+                label = "Private Shell",
+                tooltip = "Open end-to-end encrypted, agent-blind interactive shell",
+                onClick = onOpenPrivateShell,
             )
         }
     }

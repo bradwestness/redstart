@@ -26,6 +26,7 @@ import {
 } from '@rs/panel_resizers';
 import * as plan from '@rs/plan';
 import { applyPrefsUI, bindPrefsEvents } from '@rs/prefs';
+import { bindPrivateShell, handlePtyPhoneBridgeAction } from '@rs/pty_terminal';
 import { bindScheduleEvents } from '@rs/schedules';
 import { syncServerSelfUpdateUi } from '@rs/server_update';
 import { renderSessions, setSessionFilter } from '@rs/sessions';
@@ -171,8 +172,11 @@ export function handlePhoneBridgeAction(
   params: Record<string, unknown> | null | undefined,
 ): boolean {
   if (!params || typeof params.action !== 'string' || !params.action) return false;
-  if (handleFleetOpPhoneAction(params)) return true;
-  if (handleMcpHubPhoneAction(params)) return true;
+  if (
+    handleFleetOpPhoneAction(params) ||
+    handleMcpHubPhoneAction(params) ||
+    handlePtyPhoneBridgeAction(params, showPhoneBridgeToast)
+  ) return true;
   const label = typeof params.label === 'string' && params.label ? params.label : '';
   if (params.action === 'speak' && params.text) {
     const text = String(params.text);
@@ -181,10 +185,7 @@ export function handlePhoneBridgeAction(
     showTransientNotice(text.slice(0, 80), 4500);
     return true;
   }
-  const toast = (opts: PhoneBridgeToastOptions): true => {
-    showPhoneBridgeToast(opts);
-    return true;
-  };
+  const toast = (opts: PhoneBridgeToastOptions): true => (showPhoneBridgeToast(opts), true);
   if (params.action === 'copy_clipboard' && params.text) {
     const text = String(params.text);
     return toast({
@@ -485,6 +486,7 @@ export function initWebUi(): void {
   initWorktreeTeleportUi();
   initSessionHandoffUi();
   initFleetMatrixUi();
+  bindPrivateShell();
   void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));

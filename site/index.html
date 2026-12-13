@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
   <title>Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents</title>
-  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web UI, and native Android Jetpack Compose client with Push-to-Talk, streaming TTS, and zero third-party relays." />
+  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web PWA, and native Android client with E2EE Private Shell, cross-host remote agents, Hands-Free voice mode, and zero third-party relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/" />
   <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
@@ -76,12 +76,12 @@
       </a>
       <nav class="nav">
         <a href="#highlights">Features</a>
+        <a href="#private-shell">Private Shell</a>
+        <a href="#hands-free-mode">Hands-Free</a>
         <a href="demos.html">Demos</a>
-        <a href="api/">Rust Docs</a>
-        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="#android-beta">Android Beta</a>
-        <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a>
-        <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="api/">Docs</a>
+        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="https://github.com/bradwestness/redstart">GitHub</a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
           <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -96,11 +96,11 @@
       <div class="container hero-inner">
         <img class="hero-logo" src="assets/logo.png" alt="Redstart Logo" width="112" height="112" />
         <h1>Talk to your coding agents from anywhere on your tailnet</h1>
-        <p class="epigraph">Push-to-talk, streaming TUI, and zero third-party relays.</p>
+        <p class="epigraph">Multi-host ACP agents, E2EE Private Shell, and Hands-Free voice—with zero cloud relays.</p>
         <p class="subtitle">
-          A Tailscale-native host server and installable Web PWA in <strong>Rust</strong> paired with a native <strong>Android</strong>
-          Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Connect directly to any
-          <strong>Agent Client Protocol (ACP)</strong> coding agent across your tailnet hosts over private <code>wss://</code>.
+          A Tailscale-native host daemon and installable Web PWA in <strong>Rust</strong> paired with a native <strong>Android</strong>
+          Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Steer any local
+          <strong>Agent Client Protocol (ACP)</strong> coding agent across your machines over private WireGuard <code>wss://</code>.
         </p>
 
         <div class="install-card" role="region" aria-label="Quick install commands">
@@ -139,12 +139,11 @@
           <div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
-              Full feature parity between the built-in dark &amp; light Web PWA and the native Android Jetpack Compose app—with
-              a clean, borderless chat timeline, Live-first unified multi-host menu, cross-host remote agents, Mermaid diagrams, and multi-branch Git graphs.
+              Full parity across the dark &amp; light Web PWA, Android phones, and tablets—from multi-host chat and Git graphs to the bottom-docked E2EE Private Shell and Hands-Free OLED voice mode.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
-            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 9</span>
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 10</span>
             <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
             <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
@@ -152,14 +151,15 @@
 
         <div class="showcase-tabs" role="tablist" aria-label="Screenshot slides">
           <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-slide="0">Web · Workspace</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Light</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Hands-Free</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Menu</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Tablet · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Private Shell</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Web · Light</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Hands-Free</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">Tablet · Git Graph</button>
         </div>
 
         <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
@@ -168,8 +168,8 @@
               <article class="carousel-slide"
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
-                       data-desc="Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix."
-                       aria-label="1 of 9: Web UI Workspace">
+                       data-desc="Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify."
+                       aria-label="1 of 10: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -179,15 +179,33 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
-                       alt="Redstart Web UI showing the 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Teleport, and Matrix" />
+                       alt="Redstart Web UI showing the 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify" />
                 </figure>
               </article>
 
               <article class="carousel-slide"
                        data-index="1"
+                       data-title="Web UI · Private Shell (E2EE, Agent-Blind PTY)"
+                       data-desc="Resizable bottom-docked terminal with ephemeral P-256 ECDH + AES-256-GCM encryption, zero shell history, one-way MCP command suggestions (never auto-run), 1-click Full Screen for real TUI apps, and active-process close guard."
+                       aria-label="2 of 10: Web UI Private Shell">
+                <figure class="browser-frame">
+                  <div class="browser-chrome" aria-hidden="true">
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
+                  </div>
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/web-private-shell.png"
+                       alt="Redstart Web UI with bottom-docked Private Shell showing E2EE session fingerprint badge, HISTFILE=/dev/null, amber Suggested command review bar for gh auth login, and live Git changes above" />
+                </figure>
+              </article>
+
+              <article class="carousel-slide"
+                       data-index="2"
                        data-title="Web UI · SVG Git Commit Graph"
                        data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker."
-                       aria-label="2 of 9: Web UI Git Commit Graph">
+                       aria-label="3 of 10: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -202,10 +220,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="2"
+                       data-index="3"
                        data-title="Web UI · Light Theme"
                        data-desc="Automatic System, Light, and Dark palettes across desktop and mobile browsers."
-                       aria-label="3 of 9: Web UI Light Theme">
+                       aria-label="4 of 10: Web UI Light Theme">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -220,10 +238,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="3"
+                       data-index="4"
                        data-title="Android · Mobile TUI &amp; Push-to-Talk"
                        data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
-                       aria-label="4 of 9: Android Chat and Push-to-Talk">
+                       aria-label="5 of 10: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -234,11 +252,11 @@
                     <span class="spotlight-badge">Android · Jetpack Compose</span>
                     <h3>Mobile TUI &amp; Push-to-Talk</h3>
                     <p>
-                      Stay in flow from anywhere on your tailnet with a bottom-anchored conversation view designed for one-handed use.
+                      Stay in flow from anywhere on your tailnet with a bottom-anchored conversation view built for one-handed use.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Grouped tool runs</strong> collapse noisy file reads, edits, and command checks into clean summary pills with counts.</li>
-                      <li><strong>Rich Markdown, Mermaid diagrams &amp; code cards</strong> with copy/export controls, inline diffs, and interactive turn telemetry (<code>tok/s</code> &amp; token breakdown).</li>
+                      <li><strong>Grouped tool runs</strong> collapse noisy file reads, edits, and checks into clean summary pills.</li>
+                      <li><strong>Rich Markdown, Mermaid &amp; diffs</strong> with syntax-highlighted code cards and clickable <code>tok/s</code> turn telemetry.</li>
                       <li><strong>One-thumb Push-to-Talk</strong> with live partial transcripts, optional raw audio clips, and streaming spoken replies.</li>
                     </ul>
                   </div>
@@ -246,10 +264,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="4"
+                       data-index="5"
                        data-title="Android · Hands-Free Mode"
-                       data-desc="Minimalist, stillness-first hands-free voice cockpit with acoustic-echo-cancelled barge-in, subtle audio earcons, spoken permissions &amp; elicitations, and a calm OLED ribbon."
-                       aria-label="5 of 9: Android Hands-Free Mode">
+                       data-desc="Stillness-first OLED voice cockpit with Bluetooth media auto-pause/resume, echo-cancelled barge-in, subtle earcons, and spoken permissions."
+                       aria-label="6 of 10: Android Hands-Free Mode">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -260,22 +278,22 @@
                     <span class="spotlight-badge">Android · Zero-Tap Voice</span>
                     <h3>Hands-Free Mode</h3>
                     <p>
-                      Swipe up from the mic button for a quiet, stillness-first voice cockpit—no chat transcripts, harsh glare, or restless motion.
+                      Swipe up from the mic button for a quiet, stillness-first OLED voice cockpit—no chat transcripts or harsh glare.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Acoustic-echo-cancelled barge-in</strong> lets you speak over replies to immediately pause TTS, cancel streaming turns, and steer mid-flight.</li>
-                      <li><strong>Stillness-first OLED visuals &amp; earcons</strong> rest as a motionless horizon during silence and awaken with a subtle agent-tinted ribbon only when speaking or heard.</li>
-                      <li><strong>Spoken permissions &amp; elicitations</strong> resolve approve/deny and single-choice prompts by voice while pausing safely on sensitive forms.</li>
+                      <li><strong>Echo-cancelled barge-in</strong> pauses TTS and cancels streaming turns the moment you start speaking.</li>
+                      <li><strong>Bluetooth car-stereo aware</strong> automatically pauses background music or podcasts on entry and resumes when you exit.</li>
+                      <li><strong>Spoken permissions &amp; elicitations</strong> resolve approve/deny prompts by voice while pausing safely on sensitive forms.</li>
                     </ul>
                   </div>
                 </div>
               </article>
 
               <article class="carousel-slide"
-                       data-index="5"
+                       data-index="6"
                        data-title="Android · Unified Multi-Host Menu"
                        data-desc="All-hosts recents across your tailnet, smart + New launcher, Live &amp; Pinned filters, full-text SQLite FTS5 search, and a Hosts / MCP / Tasks / Prefs dock."
-                       aria-label="6 of 9: Android Unified Multi-Host Menu">
+                       aria-label="7 of 10: Android Unified Multi-Host Menu">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -286,10 +304,10 @@
                     <span class="spotlight-badge">Android · Multi-Host</span>
                     <h3>Unified Multi-Host Menu</h3>
                     <p>
-                      Jump across every workstation and auto-discovered ACP agent on your tailnet from one unified menu—no SSH or manual host hopping.
+                      Jump across every workstation and auto-discovered ACP agent on your tailnet from one menu—no SSH or manual host hopping.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>All-hosts recents &amp; smart <code>+ New</code> launcher</strong> filter by Live, Pinned, host, or agent across Antigravity, Claude Code, Qwen Code, Codex, Gemini CLI, OpenCode, and Goose.</li>
+                      <li><strong>All-hosts recents &amp; <code>+ New</code> launcher</strong> across Antigravity, Claude Code, Qwen Code, Codex, Gemini CLI, OpenCode, <code>omp</code>, and Goose.</li>
                       <li><strong>Full-text SQLite FTS5 search</strong> across session titles, repos, hosts, and past transcripts.</li>
                       <li><strong>Compact bottom dock</strong> for Tailscale Hosts &amp; QR pairing, the shared MCP Hub, scheduled Tasks, and synced Prefs.</li>
                     </ul>
@@ -298,10 +316,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="6"
+                       data-index="7"
                        data-title="Android · Workspace Inspector &amp; Git Graph"
                        data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
-                       aria-label="7 of 9: Android Workspace and Git Graph">
+                       aria-label="8 of 10: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -316,7 +334,7 @@
                     </p>
                     <ul class="spotlight-list">
                       <li><strong>Native multi-branch Git commit graph</strong> with branch badges, merge rails, and per-commit diff inspection.</li>
-                      <li><strong>Working tree &amp; quick Git actions</strong> with line-level <code>+N / -M</code> diff previews plus one-tap Stage, Commit, Stash, Fetch, Pull, and Push.</li>
+                      <li><strong>Working tree &amp; quick Git actions</strong> with line-level <code>+N / -M</code> previews plus Stage, Commit, Stash, Fetch, Pull, and Push.</li>
                       <li><strong>Live workstation telemetry</strong> for CPU load, RAM, disk, GPU temperature/VRAM, and running agents.</li>
                     </ul>
                   </div>
@@ -324,10 +342,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="7"
+                       data-index="8"
                        data-title="Android Tablet · Widescreen Chat &amp; Diagrams"
                        data-desc="Full-width landscape Jetpack Compose layout with horizontal Mermaid flowcharts, inline LaTeX math callouts, and an expanded status strip."
-                       aria-label="8 of 9: Android Tablet Chat and Mermaid Diagrams">
+                       aria-label="9 of 10: Android Tablet Chat and Mermaid Diagrams">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-chat.png"
@@ -336,10 +354,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="8"
+                       data-index="9"
                        data-title="Android Tablet · Workspace &amp; Git Graph"
                        data-desc="Centered Material 3 workspace sheet on 10-inch tablets with multi-branch Git commit rails, file diffs, and host stats."
-                       aria-label="9 of 9: Android Tablet Workspace and Git Graph">
+                       aria-label="10 of 10: Android Tablet Workspace and Git Graph">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-history.png"
@@ -361,12 +379,13 @@
               <span class="coverflow-tick" data-slide="6"></span>
               <span class="coverflow-tick" data-slide="7"></span>
               <span class="coverflow-tick" data-slide="8"></span>
+              <span class="coverflow-tick" data-slide="9"></span>
             </div>
             <input id="coverflow-scrubber"
                    class="coverflow-scrubber"
                    type="range"
                    min="0"
-                   max="8"
+                   max="9"
                    step="0.01"
                    value="0"
                    aria-label="Scrub through Redstart screenshots" />
@@ -387,40 +406,41 @@
       <div class="container">
         <div class="highlights-head">
           <span class="spotlight-badge">Multi-Host &middot; Tailscale Mesh</span>
-          <h2>Built for Multi-Host Setups &amp; Homelabs</h2>
+          <h2>Everything Your Agents Need, Across Every Machine</h2>
           <p class="section-lead">
-            Go beyond a single machine—run any sibling host&rsquo;s agents directly against local repos with mid-session handoff,
-            teleport worktrees, verify builds across OSes, and share OAuth MCP servers automatically across your tailnet.
+            One unified Rust architecture for steering local coding agents, running private terminal workflows,
+            handing sessions across hosts, and sharing tools across your entire tailnet.
           </p>
         </div>
         <div class="highlights-grid">
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
               </span>
-              <span class="highlight-tag">Zero Repo Sync</span>
+              <span class="highlight-tag">E2EE &middot; Agent-Blind</span>
             </div>
-            <h3>Cross-Host Remote Agents &amp; Handoff</h3>
+            <h3>Private Shell (Encrypted PTY)</h3>
             <p>
-              Run an ACP agent on a sibling machine directly against your local repository over a multiplexed Tailscale tunnel—or
-              use <code>/handoff</code> mid-session to continue on a different local or remote model with uncommitted WIP intact.
+              Drop into a real workstation shell encrypted with ephemeral P-256 ECDH + AES-256-GCM over <code>/ws/pty</code>.
+              Zero shell history, invisible to agents, supports full-screen TUI apps (<code>omp</code>, <code>vim</code>, <code>htop</code>), and ships on both Web and Android.
             </p>
           </article>
 
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
               </span>
-              <span class="highlight-tag">Linux &middot; macOS &middot; Windows</span>
+              <span class="highlight-tag">Tunnel &middot; Teleport &middot; Matrix</span>
             </div>
-            <h3>Worktree Teleport &amp; Cross-OS Matrix</h3>
+            <h3>Switch Agent &amp; Move to Host</h3>
             <p>
-              Beam unpushed commits and uncommitted WIP into an isolated worktree on any sibling host, or fan out parallel
-              builds and checks via <code>run_matrix_verify</code> with live logs and SHA-256-verified artifacts.
+              Run any sibling host&rsquo;s ACP agent directly against local files over a multiplexed Tailscale tunnel—or teleport
+              commits, dirty WIP, and checkpoints to another OS/GPU host and run cross-OS verification via <code>run_matrix_verify</code>.
             </p>
           </article>
+
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
@@ -428,38 +448,24 @@
               </span>
               <span class="highlight-tag">Zero-Token Mesh</span>
             </div>
-            <h3>Tailscale Identity &amp; Auto-Discovery</h3>
+            <h3>Tailscale Identity &amp; Shared MCP Hub</h3>
             <p>
-              Same-tailnet browsers and sibling hosts authenticate automatically via local <code>tailscale whois</code>
-              and Tailscale ACL capability grants—with zero-config peer discovery and <code>tag:redstart-sandbox</code> isolation built in.
+              Automatic <code>tailscale whois</code> identity auth, peer auto-discovery, and <code>tag:redstart-sandbox</code> isolation.
+              Connect OAuth MCP servers once and share them across every workstation via single-hop, token-blind forwarding.
             </p>
           </article>
 
           <article class="highlight-card">
             <div class="highlight-top">
               <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
               </span>
-              <span class="highlight-tag">Configure Once</span>
+              <span class="highlight-tag">Any ACP CLI</span>
             </div>
-            <h3>Tailnet-Wide Auto-Shared MCP Hub</h3>
+            <h3>Multi-Agent Supervision &amp; Quotas</h3>
             <p>
-              Connect OAuth-backed MCP servers once on any machine and toggle <strong>Tailnet shared</strong>: every
-              other workstation and ACP agent on your tailnet uses them privately through single-hop, token-blind forwarding.
-            </p>
-          </article>
-
-          <article class="highlight-card">
-            <div class="highlight-top">
-              <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
-              </span>
-              <span class="highlight-tag">Web PWA &amp; Android</span>
-            </div>
-            <h3>Unified Dark &amp; Light UI &amp; Live-First Menu</h3>
-            <p>
-              Clean dark and light surfaces with a borderless chat timeline, floating composer dock, consolidated
-              Hosts control with post-update health polling, <code>Live / All / Pinned</code> filters, and quick Git actions.
+              Supervises Antigravity (<code>agy</code>), Claude Code, Codex, Qwen Code, Gemini CLI, OpenCode, <code>omp</code>,
+              and Goose with per-process <code>initialize</code> caching, tappable Model / Mode / Effort chips, and live quota tracking.
             </p>
           </article>
 
@@ -470,32 +476,98 @@
               </span>
               <span class="highlight-tag">Durable &amp; Observable</span>
             </div>
-            <h3>Durable Runs, Push &amp; Turn Telemetry</h3>
+            <h3>Durable Runs, Push &amp; Telemetry</h3>
             <p>
               Crash-resilient SQLite run ledgers with long-horizon waits (<code>sleep_run</code>, <code>wait_for_human</code>,
-              <code>wait_for_event</code>) and parallel <code>ask_council</code> DAGs, ntfy / UnifiedPush / Web Push wake-ups, smooth streaming reveal, and clickable <code>tok/s</code> telemetry.
+              <code>wait_for_event</code>), parallel <code>ask_council</code> DAGs, ntfy / UnifiedPush / Web Push wake-ups, and clickable <code>tok/s</code> telemetry.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+              </span>
+              <span class="highlight-tag">Rust Core &middot; UniFFI</span>
+            </div>
+            <h3>Shared Rust Core for Web &amp; Android</h3>
+            <p>
+              <code>redstart-core</code> owns async <code>rustls</code> WebSockets, ACP framing, SQLite FTS5 search, and E2EE PTY
+              emulation—compiled as a 16 KB page-size compliant Android library alongside the zero-Node Web PWA.
             </p>
           </article>
         </div>
       </div>
     </section>
 
-    <section id="hands-free-mode" class="section section-alt">
+    <section id="private-shell" class="section section-alt">
+      <div class="container">
+        <div class="private-shell-showcase">
+          <div class="private-shell-copy">
+            <span class="spotlight-badge">New &middot; End-to-End Encrypted PTY</span>
+            <h2>Private Shell: Secrets &amp; Full TUIs Without Exposing Them to the Agent</h2>
+            <p class="section-lead">
+              Need to run <code>gh auth login</code>, <code>sudo</code>, <code>ssh</code>, or launch a full interactive TUI like
+              <code>omp</code> or <code>vim</code> from your browser or phone? Open Private Shell right inside Redstart—encrypted
+              end-to-end between your client and host with zero agent visibility.
+            </p>
+            <ul class="spotlight-list">
+              <li><strong>Ephemeral P-256 ECDH + AES-256-GCM:</strong> every connection derives fresh keys over <code>/ws/pty</code> (with a live <code>E2EE XXXX-XXXX</code> fingerprint badge) and wipes scrollback on close—never logged to SQLite, ACP transcripts, or shell history (<code>HISTFILE=/dev/null</code>).</li>
+              <li><strong>One-way agent handoff (never auto-run):</strong> agents can propose a sensitive command via the <code>suggest_terminal_command</code> MCP tool, surfacing an amber Review bar where you explicitly tap <strong>Insert</strong> or <strong>Run</strong> while output stays strictly invisible to the agent.</li>
+              <li><strong>Docked pane, Full Screen &amp; background Hide:</strong> resize the bottom VS Code-style pane, pop into 1-click Full Screen for full-color TUI apps, or hide it while keeping active jobs running—with a close confirmation guard whenever a foreground process is active and graceful <code>SIGHUP &rarr; SIGKILL</code> cleanup.</li>
+              <li><strong>Hardened on mobile too:</strong> Android shares the exact same Rust E2EE + <code>vt100</code> core with <code>FLAG_SECURE</code> screenshot blocking, no-learning IME (no keyboard history/suggestions), and an Esc / Tab / Ctrl / Arrows toolbar.</li>
+            </ul>
+          </div>
+          <div class="private-shell-shots">
+            <figure class="private-shell-shot-card">
+              <div class="browser-frame">
+                <div class="browser-chrome" aria-hidden="true">
+                  <span class="browser-dot"></span>
+                  <span class="browser-dot"></span>
+                  <span class="browser-dot"></span>
+                  <span class="browser-url">Private Shell &middot; Docked Bottom Pane</span>
+                </div>
+                <img class="showcase-img zoomable"
+                     src="assets/screenshots/web-private-shell.png"
+                     alt="Redstart bottom-docked Private Shell showing E2EE badge, HISTFILE=/dev/null, and amber Suggested command review bar for gh auth login" />
+              </div>
+              <figcaption>Bottom-docked E2EE pane &middot; Zero shell history &amp; one-way Suggested Command review</figcaption>
+            </figure>
+            <figure class="private-shell-shot-card">
+              <div class="browser-frame">
+                <div class="browser-chrome" aria-hidden="true">
+                  <span class="browser-dot"></span>
+                  <span class="browser-dot"></span>
+                  <span class="browser-dot"></span>
+                  <span class="browser-url">Private Shell &middot; Full-Screen Interactive TUI</span>
+                </div>
+                <img class="showcase-img zoomable"
+                     src="assets/screenshots/web-private-shell-tui.png"
+                     alt="Redstart Private Shell maximized to full screen running the omp terminal UI with Connected · omp status badge" />
+              </div>
+              <figcaption>Full-screen mode &middot; Live <code>Connected &middot; omp</code> foreground process tracking &amp; close guard</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="hands-free-mode" class="section">
       <div class="container">
         <div class="hands-free-showcase">
           <div class="hands-free-copy">
-            <span class="spotlight-badge">Android · Zero-Tap Voice</span>
+            <span class="spotlight-badge">Android &middot; Zero-Tap Voice</span>
             <h2>Hands-Free Mode</h2>
             <p class="section-lead">
-              Keep brainstorming, kicking off builds, or reviewing status updates hands-free without reading a
-              paragraph or tapping between turns. Swipe up from the mic button to enter a full-screen OLED voice cockpit
-              tinted to your active agent&rsquo;s brand palette.
+              Keep brainstorming, kicking off builds, or reviewing status updates while driving or walking—without reading
+              a screen or tapping between turns. Swipe up from the mic button to enter a full-screen OLED voice cockpit
+              tinted to your active agent&rsquo;s palette.
             </p>
             <ul class="spotlight-list">
-              <li><strong>Acoustic-echo-cancelled voice barge-in:</strong> just start talking while the agent is speaking or streaming to immediately pause TTS, cancel the active turn, and capture your new prompt.</li>
-              <li><strong>Subtle synthesized audio earcons:</strong> click-free cues distinguish listening, sent, thinking, interrupted, needs-input, and confirmed states without startling speakers or headphones.</li>
-              <li><strong>Stillness-first OLED horizon &amp; calm ribbon:</strong> rests completely flat and motionless during quiet listening, ready, and paused states (0 fps idle), glides softly while <code>Thinking&hellip;</code>, and flows gently only while speaking or hearing your voice—with zero chat transcripts on screen.</li>
-              <li><strong>Hands-free spoken permissions &amp; elicitations:</strong> reads approve/deny and single-choice prompts aloud to resolve by voice, while safely announcing and pausing for URL, multi-field, or sensitive credential forms.</li>
+              <li><strong>Acoustic-echo-cancelled voice barge-in:</strong> start speaking while the agent talks or streams to immediately pause TTS, cancel the active turn, and capture your new prompt.</li>
+              <li><strong>Bluetooth &amp; car-stereo audio focus:</strong> cleanly pauses background music or podcasts when you enter Hands-Free Mode and resumes playback when you exit.</li>
+              <li><strong>Stillness-first OLED horizon &amp; gentle earcons:</strong> rests completely flat during quiet listening (0 fps idle) and flows softly only when speaking or hearing your voice, paired with click-free audio cues.</li>
+              <li><strong>Spoken permissions &amp; elicitations:</strong> resolves approve/deny and single-choice prompts aloud while safely pausing on URL, multi-field, or sensitive credential forms.</li>
             </ul>
           </div>
           <div class="hands-free-phones">
@@ -520,130 +592,7 @@
       </div>
     </section>
 
-    <section id="android-beta" class="section">
-      <div class="container">
-        <div class="beta-card">
-          <div class="beta-head">
-            <span class="spotlight-badge">Google Play · Closed Beta</span>
-            <h2>Join the Android Closed Beta</h2>
-            <p class="section-lead">
-              Redstart for Android (<code>cc.westness.redstart</code>) is in Google Play closed testing.
-              Join the tester group and opt in on Google Play to install updates automatically—or build from source anytime.
-            </p>
-          </div>
-          <div class="beta-steps">
-            <article class="beta-step">
-              <div class="beta-step-head">
-                <span class="beta-step-num">1</span>
-                <h3>Join the Tester Group</h3>
-              </div>
-              <p>
-                Join <code>redstart-testers@googlegroups.com</code> using the Google account on your Android device
-                (member emails stay private and only managers can post).
-              </p>
-              <a class="btn btn-primary" href="https://groups.google.com/g/redstart-testers" target="_blank" rel="noopener noreferrer">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                <span>Join Google Group</span>
-              </a>
-            </article>
-            <article class="beta-step">
-              <div class="beta-step-head">
-                <span class="beta-step-num">2</span>
-                <h3>Opt In &amp; Install on Google Play</h3>
-              </div>
-              <p>
-                After joining the group, open the Google Play testing link to accept the invite, then install
-                <strong>Redstart</strong> using the direct Play Store listing.
-              </p>
-              <div class="beta-step-actions">
-                <a class="btn btn-secondary" href="https://play.google.com/apps/testing/cc.westness.redstart" target="_blank" rel="noopener noreferrer">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
-                  <span>Open Play Store Opt-In</span>
-                </a>
-                <a class="btn btn-secondary" href="https://play.google.com/store/apps/details?id=cc.westness.redstart" target="_blank" rel="noopener noreferrer">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-                  <span>Direct Play Listing</span>
-                </a>
-              </div>
-            </article>
-          </div>
-          <div class="beta-tip" role="note">
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-            <p>
-              <strong>Seeing a blank Play Store screen or &ldquo;not found&rdquo;?</strong>
-              Make sure the <strong>Google Play Store app</strong> is switched to the <strong>same Google account</strong>
-              you used in your browser to join the group (check the profile avatar in the top-right of Play Store), then
-              reopen the <a href="https://play.google.com/store/apps/details?id=cc.westness.redstart" target="_blank" rel="noopener noreferrer">direct Play Store link</a>.
-              Closed-testing apps don&rsquo;t appear in normal Play Store search&mdash;or you can grab the signed APK directly from
-              <a href="https://github.com/bradwestness/redstart/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>.
-            </p>
-          </div>
-          <p class="beta-note">
-            Feedback &amp; bug reports welcome on
-            <a href="https://github.com/bradwestness/redstart/issues">GitHub Issues</a>.
-            Free &amp; MIT-licensed—zero developer telemetry or cloud relays (<a href="privacy.html">Privacy Policy</a>).
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-alt">
-      <div class="container">
-        <h2>Core Pillars</h2>
-        <div class="grid">
-          <article class="card">
-            <h3>Tailscale-Native, Zero Relays</h3>
-            <p>
-              <code>redstart-server</code> binds to <code>127.0.0.1</code> behind Tailscale Serve TLS with automatic
-              same-tailnet identity auth and peer discovery. Open the installable Web PWA at <code>/</code> or pair your phone in one scan via <code>redstart-server pair</code>.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Push-to-Talk, Spoken Replies &amp; Hands-Free Mode</h3>
-            <p>
-              Tap to latch dictation, hold to talk, or swipe up into zero-tap <strong>Hands-Free Mode</strong>
-              with acoustic-echo-cancelled voice barge-in, subtle earcons, streaming TTS, and spoken permission prompts.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Mobile-First Agent TUI</h3>
-            <p>
-              Bottom-anchored conversation flow, rich Markdown and diff-colored code cards, collapsible
-              thinking traces, expandable tool logs, one-tap permission approvals, and <code>/</code> slash commands.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Full ACP Session Controls</h3>
-            <p>
-              Compact TUI status strip with pinned live activity (<code>Thinking…</code>, <code>Running…</code>,
-              <code>Speaking…</code>), tappable Model / Mode / Effort chips, interactive turn telemetry (<code>tok/s</code>), and durable crash-resilient sessions.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Works With Any ACP Agent</h3>
-            <p>
-              Defaults to <code>agy acp</code>, and supervises any stdio ACP agent (Claude Code, Codex,
-              Gemini CLI, OpenCode, Goose) with per-process <code>initialize</code> caching for stricter CLIs.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Rust Core via Mozilla UniFFI</h3>
-            <p>
-              Shared <code>redstart-protocol</code> and <code>redstart-core</code> crates handle async
-              <code>rustls</code> WebSockets and ACP JSON-RPC, compiled as 16 KB page-size compliant Android
-              native libraries.
-            </p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="setup" class="section">
+    <section id="setup" class="section section-alt">
       <div class="container">
         <div class="setup-head">
           <span class="spotlight-badge">Zero Relays &middot; Zero Accounts</span>
@@ -746,15 +695,77 @@
           </article>
         </div>
 
-        <pre class="code-block setup-code-block"><code><span class="tok-cm"># Linux / macOS (user-level prebuilt binary — no sudo or Rust required):</span>
-curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
+        <div class="setup-tip-bar">
+          <span>Already installed? Re-run the wizard with <code>redstart-server setup</code> or print a fresh QR anytime with <code>redstart-server pair</code>.</span>
+          <a href="#">Back to install command &uarr;</a>
+        </div>
+      </div>
+    </section>
 
-<span class="tok-cm"># Windows (PowerShell):</span>
-irm https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.ps1 | iex
-
-<span class="tok-cm"># Already installed? Re-run the wizard or print a fresh pairing QR anytime:</span>
-redstart-server setup
-redstart-server pair</code></pre>
+    <section id="android-beta" class="section">
+      <div class="container">
+        <div class="beta-card">
+          <div class="beta-head">
+            <span class="spotlight-badge">Google Play · Closed Beta</span>
+            <h2>Join the Android Closed Beta</h2>
+            <p class="section-lead">
+              Redstart for Android (<code>cc.westness.redstart</code>) is in Google Play closed testing.
+              Join the tester group and opt in on Google Play to install updates automatically—or build from source anytime.
+            </p>
+          </div>
+          <div class="beta-steps">
+            <article class="beta-step">
+              <div class="beta-step-head">
+                <span class="beta-step-num">1</span>
+                <h3>Join the Tester Group</h3>
+              </div>
+              <p>
+                Join <code>redstart-testers@googlegroups.com</code> using the Google account on your Android device
+                (member emails stay private and only managers can post).
+              </p>
+              <a class="btn btn-primary" href="https://groups.google.com/g/redstart-testers" target="_blank" rel="noopener noreferrer">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>Join Google Group</span>
+              </a>
+            </article>
+            <article class="beta-step">
+              <div class="beta-step-head">
+                <span class="beta-step-num">2</span>
+                <h3>Opt In &amp; Install on Google Play</h3>
+              </div>
+              <p>
+                After joining the group, open the Google Play testing link to accept the invite, then install
+                <strong>Redstart</strong> using the direct Play Store listing.
+              </p>
+              <div class="beta-step-actions">
+                <a class="btn btn-secondary" href="https://play.google.com/apps/testing/cc.westness.redstart" target="_blank" rel="noopener noreferrer">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+                  <span>Open Play Store Opt-In</span>
+                </a>
+                <a class="btn btn-secondary" href="https://play.google.com/store/apps/details?id=cc.westness.redstart" target="_blank" rel="noopener noreferrer">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                  <span>Direct Play Listing</span>
+                </a>
+              </div>
+            </article>
+          </div>
+          <div class="beta-tip" role="note">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+            <p>
+              <strong>Seeing a blank Play Store screen or &ldquo;not found&rdquo;?</strong>
+              Make sure the <strong>Google Play Store app</strong> is switched to the <strong>same Google account</strong>
+              you used in your browser to join the group (check the profile avatar in the top-right of Play Store), then
+              reopen the <a href="https://play.google.com/store/apps/details?id=cc.westness.redstart" target="_blank" rel="noopener noreferrer">direct Play Store link</a>.
+              Closed-testing apps don&rsquo;t appear in normal Play Store search&mdash;or you can grab the signed APK directly from
+              <a href="https://github.com/bradwestness/redstart/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>.
+            </p>
+          </div>
+          <p class="beta-note">
+            Feedback &amp; bug reports welcome on
+            <a href="https://github.com/bradwestness/redstart/issues">GitHub Issues</a>.
+            Free &amp; MIT-licensed—zero developer telemetry or cloud relays (<a href="privacy.html">Privacy Policy</a>).
+          </p>
+        </div>
       </div>
     </section>
 
@@ -762,20 +773,19 @@ redstart-server pair</code></pre>
       <div class="container">
         <h2>Architecture</h2>
         <p class="section-lead">
-          Clean separation between the wire protocol, supervised host daemon, shared Rust client core, and
-          native Android Compose UI.
+          Shared Rust crates own the wire protocol, E2EE PTY emulation, and host daemon so every client stays thin and consistent.
         </p>
-        <pre class="code-block"><code>Android Jetpack Compose UI &amp; Installable Web PWA (PTT + TTS + Studio UI)
+        <pre class="code-block"><code>Android Jetpack Compose UI &amp; Installable Web PWA (Hands-Free Voice + Private Shell + Studio UI)
         │  Mozilla UniFFI (16 KB aligned .so) / HTTPS + WebSocket
         ▼
-redstart-core (Rust async rustls WebSocket + ACP client)
-        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp  (Tailscale Serve TLS + Whois Auth)
+redstart-core (Rust async rustls WebSocket + ACP client + vt100 &amp; P-256/AES-GCM PTY core)
+        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp &amp; /ws/pty  (Tailscale Serve TLS + Whois Auth)
         ▼
-redstart-server (Axum + Tokio supervisor, SQLite FTS5, Durable DAGs,
+redstart-server (Axum + Tokio supervisor, E2EE Agent-Blind PTY, SQLite FTS5, Durable DAGs,
                  Remote-Agent Tunnel &amp; Handoff, Shared MCP Hub, Teleport &amp; Matrix)
-        │  JSON-RPC 2.0 over stdio
+        │  JSON-RPC 2.0 over stdio (ACP)  /  Zero-History Native PTY (Private Shell)
         ▼
-Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode, omp, goose…)</code></pre>
+Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &amp; Local Shell</code></pre>
       </div>
     </section>
 
@@ -990,7 +1000,7 @@ Any ACP Agent (agy acp, claude-code-acp, codex-acp, gemini, opencode, omp, goose
         });
       });
 
-      document.querySelectorAll(".hands-free-showcase .zoomable").forEach(function (img) {
+      document.querySelectorAll(".hands-free-showcase .zoomable, .private-shell-showcase .zoomable").forEach(function (img) {
         img.addEventListener("click", function () { openLightbox(img); });
       });
 

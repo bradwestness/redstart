@@ -349,6 +349,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun consumePhoneUrl() = _state.update { it.copy(pendingPhoneUrl = null) }
     fun consumePhoneClipboard() = _state.update { it.copy(pendingPhoneClipboard = null) }
     fun consumePhoneFile() = _state.update { it.copy(pendingPhoneFile = null) }
+    fun consumeSuggestedCommand() = _state.update { it.copy(pendingSuggestedCommand = null) }
     fun consumeMcpReconnect() = _state.update(::dismissPendingMcpReconnectInState)
     fun dismissPendingHumanOp(opId: String) = _state.update { dismissPendingHumanOpInState(it, opId) }
     fun reconcilePendingHumanOps(url: String, ops: List<PendingHumanOpUi>, beforeIds: Set<String>) = _state.update { reconcilePendingHumanOpsInState(it, url, ops, beforeIds) }

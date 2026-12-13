@@ -34,14 +34,12 @@ export interface AgentMessageElement extends HTMLElement {
 
 export function buildDividerNode(item: DividerTimelineItem): HTMLDivElement {
   const div = document.createElement('div');
-  div.className = 'rs-mono rs-muted';
-  div.style.cssText =
-    'display:flex;align-items:center;gap:0.6rem;margin:0.45rem 0;font-size:0.74rem;';
-  div.innerHTML = `<span style="flex:1;height:1px;background:var(--rs-border);"></span>` +
-    `<span style="display:inline-flex;align-items:center;gap:0.35rem;">${
-      lucideSvg('minimize2', 12)
-    }${escapeHtml(item.label || 'Context compacted')}</span>` +
-    `<span style="flex:1;height:1px;background:var(--rs-border);"></span>`;
+  div.className = 'rs-timeline-divider rs-mono rs-muted';
+  div.innerHTML = '<span class="rs-timeline-divider-line"></span>' +
+    `<span class="rs-timeline-divider-label">${lucideSvg('minimize2', 12)}${
+      escapeHtml(item.label || 'Context compacted')
+    }</span>` +
+    '<span class="rs-timeline-divider-line"></span>';
   return div;
 }
 

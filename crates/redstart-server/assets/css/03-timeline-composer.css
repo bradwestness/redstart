@@ -1,6 +1,6 @@
 /* Chat timeline, messages, tools, markdown/code/mermaid, telemetry, and composer dock */
 .rs-timeline-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.rs-timeline { flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--rs-border-strong) transparent; padding: 1.25rem var(--rs-content-gutter) 1rem; display: flex; flex-direction: column; gap: 1.05rem; transition: opacity 110ms ease; contain: layout style paint; }
+.rs-timeline { flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--rs-border-strong) transparent; padding: 1.25rem var(--rs-content-gutter) 1rem; display: flex; flex-direction: column; align-items: center; gap: 1.05rem; transition: opacity 110ms ease; contain: layout style paint; }
 .rs-timeline > * { flex-shrink: 0; width: 100%; max-width: var(--rs-content-max); margin-left: auto; margin-right: auto; }
 .rs-timeline > .rs-user-msg,
 .rs-timeline > .rs-agent-msg,
@@ -162,13 +162,21 @@
 .rs-thought {
   font-size: 0.85rem; background: transparent; border: 0;
   border-left: 2px solid var(--rs-border-strong); border-radius: 0;
-  padding: 0.14rem 0 0.14rem 0.72rem;
+  padding: 0.14rem 0 0.14rem 0.72rem; margin-block: 0;
+}
+.rs-timeline-divider {
+  display: flex; align-items: center; gap: 0.6rem;
+  margin-block: 0.45rem; font-size: 0.74rem;
+}
+.rs-timeline-divider-line { flex: 1; height: 1px; background: var(--rs-border); }
+.rs-timeline-divider-label {
+  display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap;
 }
 .rs-thought summary { cursor: pointer; color: var(--rs-muted); font-size: 0.8rem; font-weight: 500; }
 .rs-thought > div { margin-top: 0.38rem; color: var(--rs-muted); white-space: pre-wrap; line-height: 1.48; }
 .rs-tool-card {
   font-size: 0.83rem; border: 0; border-radius: 0; padding: 0.08rem 0;
-  background: transparent;
+  background: transparent; margin-block: 0;
 }
 .rs-tool-group {
   font-size: 0.83rem; border: 0; border-radius: 0;
@@ -224,7 +232,7 @@
   --pico-primary-hover-border: var(--rs-accent);
   --pico-primary-focus: rgba(var(--rs-accent-rgb), 0.3);
   accent-color: var(--rs-accent);
-  width: 100%; max-width: 680px;
+  width: 100%; max-width: var(--rs-content-max);
   border: 1px solid rgba(var(--rs-accent-rgb), 0.42);
   border-radius: 0.85rem; padding: 1rem 1.1rem;
   background: linear-gradient(180deg, rgba(var(--rs-accent-rgb), 0.09) 0%, rgba(var(--rs-accent-rgb), 0.03) 100%);

@@ -25,7 +25,10 @@ tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 uniffi = { workspace = true }
+vt100 = "0.18"
 webpki-roots = "1"
+zeroize = { workspace = true }
+
 
 [dev-dependencies]
 axum = { workspace = true }

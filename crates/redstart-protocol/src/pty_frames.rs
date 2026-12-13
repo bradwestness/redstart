@@ -1,0 +1,335 @@
+//! Wire types, frame encoding, dimension clamping, URL security checks, and command sanitization
+//! for Redstart's end-to-end encrypted, agent-blind PTY passthrough (`/ws/pty`).
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use zeroize::Zeroize;
+
+/// Wire protocol version for `/ws/pty` handshakes.
+pub const PTY_PROTOCOL_VERSION: u8 = 1;
+/// Maximum plaintext bytes inside a single encrypted PTY frame (64 KiB).
+pub const MAX_PTY_PLAINTEXT_BYTES: usize = 64 * 1024;
+/// Maximum encrypted wire frame size: 8-byte seq + 64 KiB plaintext + 16-byte GCM tag.
+pub const MAX_PTY_WIRE_FRAME_BYTES: usize = 8 + MAX_PTY_PLAINTEXT_BYTES + 16;
+/// Maximum character count allowed in a sanitized `suggest_terminal_command` payload.
+pub const MAX_SUGGESTED_COMMAND_CHARS: usize = 2048;
+
+/// Allowed terminal column bounds.
+pub const PTY_MIN_COLS: u16 = 10;
+pub const PTY_MAX_COLS: u16 = 500;
+/// Allowed terminal row bounds.
+pub const PTY_MIN_ROWS: u16 = 4;
+pub const PTY_MAX_ROWS: u16 = 200;
+
+const TAG_DATA: u8 = 0x01;
+const TAG_RESIZE: u8 = 0x02;
+const TAG_EXIT: u8 = 0x03;
+const TAG_KEEPALIVE: u8 = 0x04;
+const TAG_ACTIVITY: u8 = 0x05;
+const MAX_PTY_ACTIVITY_NAME_CHARS: usize = 64;
+
+/// Errors produced by `/ws/pty` cryptographic handshake or AEAD framing.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum PtyCryptoError {
+    #[error("OS CSPRNG failure")]
+    RandomFailure,
+    #[error("unsupported PTY protocol version: {0}")]
+    UnsupportedVersion(u8),
+    #[error("invalid base64 encoding in handshake")]
+    InvalidBase64,
+    #[error("invalid P-256 public key")]
+    InvalidPublicKey,
+    #[error("invalid handshake salt length (expected 32 bytes)")]
+    InvalidSaltLength,
+    #[error("HKDF key derivation failed")]
+    KeyDerivationFailed,
+    #[error("PTY frame exceeds size limit")]
+    FrameTooLarge,
+    #[error("PTY frame too short")]
+    FrameTooShort,
+    #[error("PTY sequence number overflow")]
+    SequenceOverflow,
+    #[error("PTY sequence mismatch (expected {expected}, got {got})")]
+    SequenceMismatch { expected: u64, got: u64 },
+    #[error("PTY AEAD encryption failed")]
+    EncryptFailed,
+    #[error("PTY AEAD authentication failed")]
+    DecryptFailed,
+    #[error("invalid PTY plaintext frame")]
+    InvalidPlaintextFrame,
+}
+
+/// Client-to-server handshake message sent as the first JSON text frame on `/ws/pty`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyClientHello {
+    #[serde(rename = "type")]
+    pub msg_type: String,
+    pub v: u8,
+    pub pub_key: String,
+    pub salt: String,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// Server-to-client handshake reply sent as the only server JSON text frame before binary AEAD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyServerHello {
+    #[serde(rename = "type")]
+    pub msg_type: String,
+    pub v: u8,
+    pub pub_key: String,
+    pub salt: String,
+    pub shell: String,
+    pub cwd: String,
+    pub fingerprint: String,
+}
+
+/// Decrypted application-layer PTY frame carried inside each AES-256-GCM message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtyFrame {
+    /// Raw terminal stdin (client -> server) or stdout (server -> client) bytes.
+    Data(Vec<u8>),
+    /// Terminal dimensions update (client -> server).
+    Resize { cols: u16, rows: u16 },
+    /// Process exit status notification (server -> client).
+    Exit { code: i32 },
+    /// Encrypted keepalive heartbeat.
+    Keepalive,
+    /// Foreground process activity update (server -> client): `None` when idle at shell prompt,
+    /// `Some(name)` with the short binary basename (never arguments) when a foreground job runs.
+    Activity { process: Option<String> },
+}
+
+impl Drop for PtyFrame {
+    fn drop(&mut self) {
+        if let Self::Data(bytes) = self {
+            bytes.zeroize();
+        }
+    }
+}
+
+impl PtyFrame {
+    /// Encodes a plaintext PTY frame for AEAD sealing.
+    pub fn encode(&self) -> Result<Vec<u8>, PtyCryptoError> {
+        let mut out = match self {
+            Self::Data(bytes) => {
+                if bytes.len() + 1 > MAX_PTY_PLAINTEXT_BYTES {
+                    return Err(PtyCryptoError::FrameTooLarge);
+                }
+                let mut buf = Vec::with_capacity(bytes.len() + 1);
+                buf.push(TAG_DATA);
+                buf.extend_from_slice(bytes);
+                buf
+            }
+            Self::Resize { cols, rows } => {
+                let (c, r) = clamp_pty_dimensions(*cols, *rows);
+                let mut buf = Vec::with_capacity(5);
+                buf.push(TAG_RESIZE);
+                buf.extend_from_slice(&c.to_be_bytes());
+                buf.extend_from_slice(&r.to_be_bytes());
+                buf
+            }
+            Self::Exit { code } => {
+                let mut buf = Vec::with_capacity(5);
+                buf.push(TAG_EXIT);
+                buf.extend_from_slice(&code.to_be_bytes());
+                buf
+            }
+            Self::Keepalive => vec![TAG_KEEPALIVE],
+            Self::Activity { process } => {
+                let clean = process
+                    .as_deref()
+                    .map(|raw| {
+                        raw.trim()
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(MAX_PTY_ACTIVITY_NAME_CHARS)
+                            .collect::<String>()
+                    })
+                    .filter(|s| !s.is_empty());
+                let mut buf = Vec::with_capacity(1 + clean.as_ref().map_or(0, String::len));
+                buf.push(TAG_ACTIVITY);
+                if let Some(name) = clean {
+                    buf.extend_from_slice(name.as_bytes());
+                }
+                buf
+            }
+        };
+        if out.len() > MAX_PTY_PLAINTEXT_BYTES {
+            out.zeroize();
+            return Err(PtyCryptoError::FrameTooLarge);
+        }
+        Ok(out)
+    }
+
+    /// Decodes a decrypted plaintext PTY frame.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PtyCryptoError> {
+        let (&tag, rest) = bytes
+            .split_first()
+            .ok_or(PtyCryptoError::InvalidPlaintextFrame)?;
+        match tag {
+            TAG_DATA => Ok(Self::Data(rest.to_vec())),
+            TAG_RESIZE => {
+                if rest.len() != 4 {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                let cols = u16::from_be_bytes([rest[0], rest[1]]);
+                let rows = u16::from_be_bytes([rest[2], rest[3]]);
+                let (cols, rows) = clamp_pty_dimensions(cols, rows);
+                Ok(Self::Resize { cols, rows })
+            }
+            TAG_EXIT => {
+                if rest.len() != 4 {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                let code = i32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+                Ok(Self::Exit { code })
+            }
+            TAG_KEEPALIVE => {
+                if !rest.is_empty() {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                Ok(Self::Keepalive)
+            }
+            TAG_ACTIVITY => {
+                if rest.is_empty() {
+                    return Ok(Self::Activity { process: None });
+                }
+                let raw =
+                    std::str::from_utf8(rest).map_err(|_| PtyCryptoError::InvalidPlaintextFrame)?;
+                let clean: String = raw
+                    .trim()
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(MAX_PTY_ACTIVITY_NAME_CHARS)
+                    .collect();
+                Ok(Self::Activity {
+                    process: (!clean.is_empty()).then_some(clean),
+                })
+            }
+            _ => Err(PtyCryptoError::InvalidPlaintextFrame),
+        }
+    }
+}
+
+/// Clamps terminal `(cols, rows)` into safe bounds.
+#[must_use]
+pub const fn clamp_pty_dimensions(cols: u16, rows: u16) -> (u16, u16) {
+    let c = if cols < PTY_MIN_COLS {
+        PTY_MIN_COLS
+    } else if cols > PTY_MAX_COLS {
+        PTY_MAX_COLS
+    } else {
+        cols
+    };
+    let r = if rows < PTY_MIN_ROWS {
+        PTY_MIN_ROWS
+    } else if rows > PTY_MAX_ROWS {
+        PTY_MAX_ROWS
+    } else {
+        rows
+    };
+    (c, r)
+}
+
+/// Sanitizes an agent-suggested terminal command for one-way human review.
+///
+/// Strips all ASCII C0 controls (`0x00..=0x1F`, `0x7F` including CR/LF/ESC), C1 controls
+/// (`U+0080..=U+009F`), Unicode line/paragraph separators, and bidirectional override/isolate
+/// controls so an agent can never smuggle newlines (auto-execution), escape sequences, or
+/// visually deceptive bidi text.
+#[must_use]
+pub fn sanitize_terminal_command(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&ch| !is_unsafe_terminal_char(ch))
+        .take(MAX_SUGGESTED_COMMAND_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn is_unsafe_terminal_char(ch: char) -> bool {
+    let cp = u32::from(ch);
+    cp <= 0x1F
+        || cp == 0x7F
+        || (0x80..=0x9F).contains(&cp)
+        || matches!(
+            cp,
+            0x00AD
+                | 0x034F
+                | 0x061C
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x2069
+                | 0xFEFF
+                | 0xE0000..=0xE007F
+        )
+}
+
+/// Returns `true` strictly when an HTTP `Host` / URL authority is a valid loopback host
+/// (`localhost`, valid IPv4 loopback `127.0.0.0/8`, or bracketed IPv6 loopback `[::1]`),
+/// optionally followed by `:<valid u16 port>`. Rejects `127.evil.com`, `[::1]evil`, and userinfo.
+#[must_use]
+pub fn is_strict_loopback_authority(raw_authority: &str) -> bool {
+    let trimmed = raw_authority.trim();
+    if trimmed.is_empty() || trimmed.contains('@') || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if let Some(bracketed) = trimmed.strip_prefix('[') {
+        let Some((ipv6_str, remainder)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if !remainder.is_empty() {
+            let Some(port_str) = remainder.strip_prefix(':') else {
+                return false;
+            };
+            if port_str.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        return ipv6_str
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
+    let (host, port_opt) = match trimmed.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (trimmed, None),
+    };
+    if let Some(port_str) = port_opt
+        && port_str.parse::<u16>().is_err()
+    {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Returns `true` when a WebSocket/HTTP host URL satisfies the Private Shell secure-transport
+/// requirement: encrypted `wss://`/`https://` OR strict local loopback (`localhost`, `127.0.0.0/8`, `[::1]`).
+#[must_use]
+pub fn is_secure_pty_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("wss://") || lower.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = lower
+        .strip_prefix("ws://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    is_strict_loopback_authority(authority)
+}

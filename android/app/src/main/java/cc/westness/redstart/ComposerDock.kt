@@ -395,6 +395,7 @@ private fun sendComposerDraft(
                 onOpenConfigOption = { opt -> modals.activeConfigSheet = opt },
                 onOpenSchedules = { vm.refreshSchedules(); modals.showSchedulesSheet = true },
                 onOpenHandoff = { openHandoffOrNotice(state, vm, modals) },
+                onOpenPrivateShell = { cwd -> modals.openPrivateShell(cwd = cwd ?: state.cwd) },
                 onExport = { shareSessionTranscript(context, state) },
             ),
         )

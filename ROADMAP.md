@@ -5,10 +5,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 ## Now
 
 ### Platform & Capabilities
-- **End-to-end encrypted, agent-blind PTY terminal passthrough** — Add a direct human-only interactive shell (`portable-pty` over a dedicated `/ws/pty` endpoint with token-authenticated ephemeral ECDH + AEAD frame encryption) across both Web UI (vendored `xterm.js`) and Android (pure-Rust VT100 state in `redstart-core` + Compose terminal grid with an extra-key toolbar). Restricted by default to encrypted `wss://` (Tailscale HTTPS) or local loopback (`localhost`/`127.0.0.1`)—matching browser WebCrypto Secure Context rules—with a clear setup prompt if accessed over plaintext LAN. Designed to prevent inadvertent secret leakage: never touches ACP agents, SQLite transcripts, FTS5, replay buffers, or logs; disables shell history (`HISTFILE=/dev/null`) and unsafe OSC 52 clipboard reads; enables Android `FLAG_SECURE` + `IME_FLAG_NO_PERSONALIZED_LEARNING` while open; and keeps the optional `suggest_terminal_command` MCP handoff strictly one-way, control-char-sanitized, and human-confirmed (never auto-executed)—ideal for running `keytool`, `sudo`, `ssh`, `gh auth login`, or editing secrets privately from your phone or browser.
-
-## Next
-
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 
 ## Later

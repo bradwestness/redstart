@@ -4,6 +4,9 @@ use std::sync::LazyLock;
 const PICO_CSS: &str = include_str!("../assets/pico.min.css");
 const HTMX_JS: &str = include_str!("../assets/htmx.min.js");
 const WEB_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/web.css"));
+const XTERM_JS: &str = include_str!("../assets/vendor/xterm.js");
+const XTERM_FIT_JS: &str = include_str!("../assets/vendor/xterm-addon-fit.js");
+const XTERM_CSS: &str = include_str!("../assets/vendor/xterm.css");
 
 /// Returns the compiled Redstart Web UI stylesheet bundle (concatenated from `assets/css/*.css`).
 #[must_use]
@@ -80,6 +83,9 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "phase3_composer",
     "plan",
     "prefs",
+    "pty_crypto",
+    "pty_terminal",
+    "pty_xterm",
     "push_prefs",
     "pwa",
     "queue",
@@ -140,6 +146,9 @@ pub struct AssetUrls {
     pub pico_css: String,
     pub web_css: String,
     pub htmx_js: String,
+    pub xterm_css: String,
+    pub xterm_js: String,
+    pub xterm_fit_js: String,
     /// Safely escaped JSON body for `<script type="importmap">`.
     pub import_map_json: String,
     /// Fingerprinted entry ES module URL (`<script type="module" src="...">`).
@@ -152,6 +161,9 @@ struct AssetManifest {
     pico_css_name: String,
     web_css_name: String,
     htmx_js_name: String,
+    xterm_css_name: String,
+    xterm_js_name: String,
+    xterm_fit_js_name: String,
     ts_module_entries: Vec<(&'static str, String)>,
     entry_module_name: String,
     by_name: HashMap<String, ResolvedAsset>,
@@ -210,6 +222,9 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
     let pico_css_name = fingerprinted_name("pico", "css", PICO_CSS);
     let web_css_name = fingerprinted_name("web", "css", WEB_CSS);
     let htmx_js_name = fingerprinted_name("htmx", "js", HTMX_JS);
+    let xterm_css_name = fingerprinted_name("xterm", "css", XTERM_CSS);
+    let xterm_js_name = fingerprinted_name("xterm", "js", XTERM_JS);
+    let xterm_fit_js_name = fingerprinted_name("xterm-fit", "js", XTERM_FIT_JS);
 
     by_name.insert(
         pico_css_name.clone(),
@@ -232,6 +247,30 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         ResolvedAsset {
             content_type: MIME_JS,
             body: HTMX_JS,
+            immutable: true,
+        },
+    );
+    by_name.insert(
+        xterm_css_name.clone(),
+        ResolvedAsset {
+            content_type: MIME_CSS,
+            body: XTERM_CSS,
+            immutable: true,
+        },
+    );
+    by_name.insert(
+        xterm_js_name.clone(),
+        ResolvedAsset {
+            content_type: MIME_JS,
+            body: XTERM_JS,
+            immutable: true,
+        },
+    );
+    by_name.insert(
+        xterm_fit_js_name.clone(),
+        ResolvedAsset {
+            content_type: MIME_JS,
+            body: XTERM_FIT_JS,
             immutable: true,
         },
     );
@@ -276,6 +315,9 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         pico_css_name,
         web_css_name,
         htmx_js_name,
+        xterm_css_name,
+        xterm_js_name,
+        xterm_fit_js_name,
         ts_module_entries,
         entry_module_name,
         by_name,
@@ -291,6 +333,9 @@ pub fn urls(base_prefix: &str) -> AssetUrls {
         pico_css: format!("{base_prefix}/assets/{}", m.pico_css_name),
         web_css: format!("{base_prefix}/assets/{}", m.web_css_name),
         htmx_js: format!("{base_prefix}/assets/{}", m.htmx_js_name),
+        xterm_css: format!("{base_prefix}/assets/{}", m.xterm_css_name),
+        xterm_js: format!("{base_prefix}/assets/{}", m.xterm_js_name),
+        xterm_fit_js: format!("{base_prefix}/assets/{}", m.xterm_fit_js_name),
         import_map_json,
         entry_module_js: format!("{base_prefix}/assets/{}", m.entry_module_name),
         ts_module_scripts: m

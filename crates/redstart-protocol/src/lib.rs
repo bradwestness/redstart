@@ -3,6 +3,10 @@ mod handshake;
 mod pairing;
 mod phase2;
 mod phase3;
+pub mod pty_crypto;
+#[cfg(test)]
+mod pty_crypto_tests;
+pub mod pty_frames;
 mod tool_detail;
 mod usage;
 mod user_chunk;
@@ -29,6 +33,16 @@ pub use phase3::{
     build_logout_request, is_auth_required_error, parse_auth_capabilities,
     parse_auth_methods_array, parse_auth_required_update, parse_raw_auth_capabilities,
     parse_subagent_update,
+};
+pub use pty_crypto::{
+    PtyCipherState, PtyHandshakeKeypair, PtyOpenHalf, PtyRole, PtySealHalf,
+    derive_cipher_state_from_shared,
+};
+pub use pty_frames::{
+    MAX_PTY_PLAINTEXT_BYTES, MAX_PTY_WIRE_FRAME_BYTES, MAX_SUGGESTED_COMMAND_CHARS, PTY_MAX_COLS,
+    PTY_MAX_ROWS, PTY_MIN_COLS, PTY_MIN_ROWS, PTY_PROTOCOL_VERSION, PtyClientHello, PtyCryptoError,
+    PtyFrame, PtyServerHello, clamp_pty_dimensions, is_secure_pty_url,
+    is_strict_loopback_authority, sanitize_terminal_command,
 };
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
