@@ -45,7 +45,7 @@ internal fun NewSessionRepoBottomSheet(
     knownCwds: List<String>,
     onStartInCwd: (String) -> Unit,
     onDismiss: () -> Unit,
-    onBrowseDirs: suspend (String) -> DirectoryListUi? = { null },
+    onBrowseDirs: suspend (String, String?) -> DirectoryListUi? = { _, _ -> null },
     initialWorktreeMode: Boolean = false,
     onProbeWorktrees: (suspend (String) -> WorktreeListResultUi?)? = null,
     onCreateWorktree: (suspend (repoCwd: String, branch: String?, baseRef: String?, targetAgentId: String?) -> Result<WorktreeInfoUi>)? = null,
@@ -73,10 +73,14 @@ internal fun NewSessionRepoBottomSheet(
     val sheetState = rememberModalBottomSheetState(confirmValueChange = { !isCreatingWorktree })
     val selectedHost = resolveSelectedLaunchHost(launchTargets, selectedHostId)
     val isSelfTarget = isSelfLaunchHost(selectedHost)
+    val browseHostId = if (isSelfTarget) null else selectedHost?.hostId
+    val isTargetHostOnline = isSelfTarget || selectedHost?.online == true
 
     NewSessionSheetEffects(
         customCwd = customCwd,
         isSelfTarget = isSelfTarget,
+        browseHostId = browseHostId,
+        isTargetHostOnline = isTargetHostOnline,
         worktreeMode = worktreeMode,
         baseRefInput = baseRefInput,
         lastAutoBaseRef = lastAutoBaseRef,
@@ -85,7 +89,14 @@ internal fun NewSessionRepoBottomSheet(
         onProbeWorktrees = onProbeWorktrees,
         onTargetsLoaded = { loaded ->
             launchTargets = loaded
-            selectedHostId = selectedHostId ?: loaded.selfHostId
+            val nextHostId = selectedHostId ?: loaded.selfHostId
+            selectedHostId = nextHostId
+            selectedAgentId = reconcileSelectedAgentId(
+                selectedAgentId = selectedAgentId,
+                selectedHost = resolveSelectedLaunchHost(loaded, nextHostId),
+                activeAgentId = activeAgentId,
+                fallbackAgents = availableAgents,
+            )
         },
         onBrowsingChanged = { isBrowsing = it },
         onDirListingLoaded = { dirListing = it },
@@ -157,14 +168,26 @@ internal fun NewSessionRepoBottomSheet(
                     repo, selectedAgentId, selectedHostId, customCwd, worktreeMode,
                 )
                 selectedHostId = nextHost
+                selectedAgentId = reconcileSelectedAgentId(
+                    selectedAgentId = selectedAgentId,
+                    selectedHost = resolveSelectedLaunchHost(launchTargets, nextHost),
+                    activeAgentId = activeAgentId,
+                    fallbackAgents = availableAgents,
+                )
                 customCwd = nextCwd
                 worktreeMode = nextWt
             },
             onSelectAgent = { selectedAgentId = it },
             onSelectHost = { host ->
                 selectedHostId = host.hostId
+                selectedAgentId = reconcileSelectedAgentId(
+                    selectedAgentId = selectedAgentId,
+                    selectedHost = host,
+                    activeAgentId = activeAgentId,
+                    fallbackAgents = availableAgents,
+                )
                 if (!host.isSelf) worktreeMode = false
-                customCwd = resolveHostOverrideSelection(host, launchTargets, selectedRepoKey, customCwd)
+                customCwd = resolveHostOverrideSelection(host, launchTargets, selectedRepoKey, currentCwd)
             },
             onToggleWorktree = { next ->
                 worktreeMode = next
@@ -191,6 +214,7 @@ internal fun NewSessionPathInputRow(
     onCwdChange: (String) -> Unit,
     worktreeMode: Boolean,
     isSubmitting: Boolean,
+    allowBlankSubmit: Boolean = false,
     onSubmit: () -> Unit,
 ) {
     Row(
@@ -209,7 +233,7 @@ internal fun NewSessionPathInputRow(
             modifier = Modifier.weight(1f),
         )
         Button(
-            enabled = customCwd.isNotBlank() && !isSubmitting,
+            enabled = (customCwd.isNotBlank() || allowBlankSubmit) && !isSubmitting,
             onClick = onSubmit,
         ) {
             Text(
@@ -228,8 +252,10 @@ internal fun DirectoryBrowserCard(
     customCwd: String,
     dirListing: DirectoryListUi?,
     isBrowsing: Boolean,
+    offlineNotice: String? = null,
     onSelectCwd: (String) -> Unit,
 ) {
+    val canNavigate = offlineNotice == null
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -240,13 +266,26 @@ internal fun DirectoryBrowserCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             DirectoryBrowserHeader(
-                currentPath = dirListing?.currentDir ?: customCwd.ifBlank { "/" },
-                parentDir = dirListing?.parentDir,
+                currentPath = if (canNavigate) {
+                    dirListing?.currentDir ?: customCwd.ifBlank { "/" }
+                } else {
+                    customCwd.ifBlank { "/" }
+                },
+                parentDir = if (canNavigate) dirListing?.parentDir else null,
+                homeEnabled = canNavigate,
                 onSelectCwd = onSelectCwd,
             )
             HorizontalDivider()
-            val entries = dirListing?.entries.orEmpty()
+            val entries = if (canNavigate) dirListing?.entries.orEmpty() else emptyList()
             when {
+                offlineNotice != null -> {
+                    Text(
+                        text = offlineNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
                 isBrowsing && entries.isEmpty() -> {
                     Text(
                         text = "Loading folders…",
@@ -288,6 +327,7 @@ internal fun DirectoryBrowserCard(
 private fun DirectoryBrowserHeader(
     currentPath: String,
     parentDir: String?,
+    homeEnabled: Boolean = true,
     onSelectCwd: (String) -> Unit,
 ) {
     Row(
@@ -322,7 +362,7 @@ private fun DirectoryBrowserHeader(
                     Text("Up")
                 }
             }
-            TextButton(onClick = { onSelectCwd("~") }) {
+            TextButton(enabled = homeEnabled, onClick = { onSelectCwd("~") }) {
                 Text("~")
             }
         }

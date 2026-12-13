@@ -124,6 +124,9 @@ pub fn required_capability_for_route(
             fw.union(CapabilitySet::HOST_OPS)
         });
     }
+    if path == "/api/fleet/dirs" {
+        return Some(CapabilitySet::FLEET_READ.union(CapabilitySet::WORKSPACE));
+    }
     if path.starts_with("/api/fleet/search")
         || path.starts_with("/api/fleet/inbox")
         || path.starts_with("/api/fleet/schedules")

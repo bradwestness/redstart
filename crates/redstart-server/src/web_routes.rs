@@ -23,9 +23,8 @@ use crate::web_auth::{
 use crate::web_host_partial::{
     collect_host_stats_with_charts, query_metric_window, query_prefers_dark_theme,
 };
-use crate::web_partials::{render_dirs_partial, render_git_history_panel, render_host_panel};
+use crate::web_partials::{render_git_history_panel, render_host_panel};
 use crate::web_schedules::{render_schedule_error, render_schedules_list};
-use crate::workspace::list_host_directories;
 
 #[derive(Debug, Deserialize)]
 struct AuthLoginForm {
@@ -68,8 +67,14 @@ pub(crate) fn routes() -> Router<RouterState> {
             "/acp/partials/git-history",
             get(partial_git_history_handler),
         )
-        .route("/partials/dirs", get(partial_dirs_handler))
-        .route("/acp/partials/dirs", get(partial_dirs_handler))
+        .route(
+            "/partials/dirs",
+            get(crate::fleet_dirs::partial_dirs_handler),
+        )
+        .route(
+            "/acp/partials/dirs",
+            get(crate::fleet_dirs::partial_dirs_handler),
+        )
         .route(
             "/partials/schedules",
             get(partial_list_schedules_handler).post(partial_upsert_schedule_handler),
@@ -277,21 +282,6 @@ async fn partial_git_history_handler(
     let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
     let hist = git_history_graph(&cwd, path_filter, limit).await;
     render_git_history_panel(&hist, prefix_from_uri(&uri), &cwd_str).into_response()
-}
-
-async fn partial_dirs_handler(
-    RequestAuth(auth): RequestAuth,
-    uri: Uri,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if !auth.is_authenticated() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let fallback = resolve_query_cwd(&query);
-    let cwd_str = fallback.to_string_lossy().into_owned();
-    let path = query.get("path").map(String::as_str);
-    let listing = list_host_directories(path, &fallback).await;
-    render_dirs_partial(&listing, prefix_from_uri(&uri), &cwd_str).into_response()
 }
 
 async fn render_schedules_response(

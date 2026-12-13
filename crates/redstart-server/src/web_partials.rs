@@ -131,11 +131,25 @@ pub fn render_dirs_partial(
     base_prefix: &str,
     cwd: &str,
 ) -> Markup {
+    render_dirs_partial_for_host(listing, base_prefix, cwd, None)
+}
+
+/// Renders the New Session dialog's directory list partial scoped to self (`host_id = None`) or a
+/// sibling fleet host (`host_id = Some(...)`), preserving `host_id` on declarative `hx-get` rows.
+#[must_use]
+pub fn render_dirs_partial_for_host(
+    listing: &DirectoryListResponse,
+    base_prefix: &str,
+    cwd: &str,
+    host_id: Option<&str>,
+) -> Markup {
     let current = if listing.current_dir.is_empty() {
         "/"
     } else {
         listing.current_dir.as_str()
     };
+    let clean_host = host_id.map(str::trim).filter(|s| !s.is_empty());
+    let host_q = clean_host.map(encode_query_component);
     let cwd_q = encode_query_component(cwd);
 
     html! {
@@ -143,6 +157,7 @@ pub fn render_dirs_partial(
             class="rs-mono rs-muted"
             title=(current)
             data-parent-dir=(listing.parent_dir.as_deref().unwrap_or(""))
+            data-host-id=(clean_host.unwrap_or(""))
             hx-swap-oob="outerHTML"
             style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" {
             (current)
@@ -157,10 +172,17 @@ pub fn render_dirs_partial(
             }
         } @else {
             @for e in &listing.entries {
-                @let nav_url = format!(
-                    "{base_prefix}/partials/dirs?cwd={cwd_q}&path={}",
-                    encode_query_component(&e.path)
-                );
+                @let nav_url = if let Some(hq) = host_q.as_deref() {
+                    format!(
+                        "{base_prefix}/partials/dirs?host_id={hq}&path={}",
+                        encode_query_component(&e.path)
+                    )
+                } else {
+                    format!(
+                        "{base_prefix}/partials/dirs?cwd={cwd_q}&path={}",
+                        encode_query_component(&e.path)
+                    )
+                };
                 button type="button"
                     class="rs-dir-row"
                     title=(e.path)
@@ -177,6 +199,36 @@ pub fn render_dirs_partial(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Renders a non-fatal directory-browser status partial (e.g. unreachable sibling host) + OOB
+/// `#rs-dir-current` so HTMX clears stale entries instead of keeping another host's listing.
+#[must_use]
+pub fn render_dirs_error_partial(
+    current_label: &str,
+    message: &str,
+    host_id: Option<&str>,
+) -> Markup {
+    let current = if current_label.trim().is_empty() {
+        "/"
+    } else {
+        current_label.trim()
+    };
+    let clean_host = host_id.map(str::trim).filter(|s| !s.is_empty());
+    html! {
+        span id="rs-dir-current"
+            class="rs-mono rs-muted"
+            title=(current)
+            data-parent-dir=""
+            data-host-id=(clean_host.unwrap_or(""))
+            hx-swap-oob="outerHTML"
+            style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" {
+            (current)
+        }
+        div class="rs-muted" style="padding:0.55rem 0.65rem;font-size:0.78rem;" {
+            (message)
         }
     }
 }

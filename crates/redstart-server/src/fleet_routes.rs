@@ -74,6 +74,7 @@ pub(crate) fn routes() -> Router<RouterState> {
             get(crate::fleet_launch::launch_targets_handler),
         )
         .route("/launch", post(crate::fleet_launch::fleet_launch_handler))
+        .route("/dirs", get(crate::fleet_dirs::fleet_dirs_handler))
         .merge(inbox_and_schedule_routes())
         .layer(DefaultBodyLimit::max(FLEET_JSON_LIMIT));
 

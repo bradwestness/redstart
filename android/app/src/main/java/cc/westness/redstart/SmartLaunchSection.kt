@@ -42,18 +42,7 @@ internal fun SmartLaunchSection(
     val selectedHost = hosts.firstOrNull { it.hostId == selectedHostId }
         ?: hosts.firstOrNull { it.isSelf }
         ?: hosts.firstOrNull()
-    val agents: List<LaunchAgentUi> = selectedHost?.agents?.takeIf { it.isNotEmpty() }
-        ?: fallbackAgents.map {
-            LaunchAgentUi(
-                id = it.id,
-                name = it.label,
-                running = false,
-                isDefault = false,
-                remoteHostId = it.remoteHostId,
-                remoteHostName = it.remoteHostName,
-                remoteAgentId = it.remoteAgentId,
-            )
-        }
+    val agents = resolveLaunchAgentsForHost(selectedHost, fallbackAgents)
 
     Column(
         modifier = Modifier
@@ -203,23 +192,6 @@ internal fun handleSmartLaunchOrFallback(
     return true
 }
 
-internal fun resolveAutoBaseRefUpdate(
-    info: WorktreeListResultUi?,
-    currentBase: String,
-    lastAutoBase: String,
-): Pair<String, String> = when {
-    info?.isRepo == true -> {
-        val nextDefault = info.defaultBaseRef.orEmpty().trim()
-        if (currentBase.isBlank() || currentBase.trim() == lastAutoBase) {
-            nextDefault to nextDefault
-        } else {
-            currentBase to lastAutoBase
-        }
-    }
-    info != null && currentBase.trim() == lastAutoBase -> "" to ""
-    else -> currentBase to lastAutoBase
-}
-
 @Suppress("LongParameterList")
 internal fun submitNewSessionOrWorktree(
     worktreeMode: Boolean,
@@ -249,35 +221,14 @@ internal fun submitNewSessionOrWorktree(
     }
 }
 
-internal fun resolveRepoHostSelection(
-    repo: UnifiedLaunchRepoUi,
-    preferredAgentId: String?,
-    currentHostId: String?,
-    currentCwd: String,
-    currentWorktree: Boolean,
-): Triple<String?, String, Boolean> {
-    val best = UnifiedMenuLogic.pickRecommendedHost(repo, preferredAgentId)
-        ?: return Triple(currentHostId, currentCwd, currentWorktree)
-    return Triple(best.hostId, best.path, if (best.isSelf) currentWorktree else false)
-}
-
-internal fun resolveHostOverrideSelection(
-    host: LaunchHostUi,
-    targets: LaunchTargetsSnapshotUi?,
-    selectedRepoKey: String?,
-    currentCwd: String,
-): String {
-    val activeRepo = targets?.repos?.firstOrNull { it.key == selectedRepoKey }
-    val loc = activeRepo?.locations?.firstOrNull { it.hostId == host.hostId }
-    return loc?.path ?: host.defaultCwd?.takeIf { !host.isSelf && it.isNotBlank() } ?: currentCwd
-}
-
 @Composable
 @Suppress("LongParameterList")
-internal fun NewSessionSelfHostSections(
+internal fun NewSessionDirectorySections(
     currentCwd: String,
     customCwd: String,
-    knownCwds: List<String>,
+    isSelfTarget: Boolean,
+    offlineNotice: String?,
+    recentCwds: List<String>,
     dirListing: DirectoryListUi?,
     isBrowsing: Boolean,
     worktreeMode: Boolean,
@@ -293,7 +244,7 @@ internal fun NewSessionSelfHostSections(
     onSelectCwd: (String) -> Unit,
     onStartRecentCwd: (String) -> Unit,
 ) {
-    if (hasCreateWorktree) {
+    if (isSelfTarget && hasCreateWorktree) {
         WorktreeOptionSection(
             worktreeMode = worktreeMode,
             enabled = !isBusy,
@@ -311,12 +262,13 @@ internal fun NewSessionSelfHostSections(
         customCwd = customCwd,
         dirListing = dirListing,
         isBrowsing = isBrowsing,
+        offlineNotice = offlineNotice,
         onSelectCwd = { if (!isBusy) onSelectCwd(it) },
     )
-    if (knownCwds.isNotEmpty()) {
+    if (recentCwds.isNotEmpty()) {
         RecentDirectoriesSection(
-            selectedCwd = if (worktreeMode) customCwd else currentCwd,
-            knownCwds = knownCwds,
+            selectedCwd = if (worktreeMode || !isSelfTarget) customCwd else currentCwd,
+            knownCwds = recentCwds,
             enabled = !isBusy,
             onSelectCwd = onStartRecentCwd,
         )
@@ -346,24 +298,18 @@ internal suspend fun createWorktreeForSelectedAgent(
     }
 }
 
-internal fun resolveSelectedLaunchHost(
-    targets: LaunchTargetsSnapshotUi?,
-    selectedHostId: String?,
-): LaunchHostUi? = targets?.hosts?.firstOrNull { it.hostId == selectedHostId }
-    ?: targets?.hosts?.firstOrNull { it.isSelf }
-
-internal fun isSelfLaunchHost(host: LaunchHostUi?): Boolean = host == null || host.isSelf
-
 @Composable
 @Suppress("LongParameterList")
 internal fun NewSessionSheetEffects(
     customCwd: String,
     isSelfTarget: Boolean,
+    browseHostId: String?,
+    isTargetHostOnline: Boolean,
     worktreeMode: Boolean,
     baseRefInput: String,
     lastAutoBaseRef: String,
     onLoadLaunchTargets: (suspend () -> LaunchTargetsSnapshotUi?)?,
-    onBrowseDirs: suspend (String) -> DirectoryListUi?,
+    onBrowseDirs: suspend (String, String?) -> DirectoryListUi?,
     onProbeWorktrees: (suspend (String) -> WorktreeListResultUi?)?,
     onTargetsLoaded: (LaunchTargetsSnapshotUi) -> Unit,
     onBrowsingChanged: (Boolean) -> Unit,
@@ -373,12 +319,22 @@ internal fun NewSessionSheetEffects(
     LaunchedEffect(Unit) {
         onLoadLaunchTargets?.invoke()?.let(onTargetsLoaded)
     }
-    LaunchedEffect(customCwd, isSelfTarget) {
-        if (!isSelfTarget) return@LaunchedEffect
+    LaunchedEffect(browseHostId) {
+        onDirListingLoaded(null)
+    }
+    LaunchedEffect(customCwd, browseHostId, isTargetHostOnline) {
+        if (!isTargetHostOnline) {
+            onBrowsingChanged(false)
+            onDirListingLoaded(null)
+            return@LaunchedEffect
+        }
         delay(140)
         onBrowsingChanged(true)
-        onDirListingLoaded(onBrowseDirs(customCwd))
-        onBrowsingChanged(false)
+        try {
+            onDirListingLoaded(onBrowseDirs(customCwd, browseHostId))
+        } finally {
+            onBrowsingChanged(false)
+        }
     }
     LaunchedEffect(customCwd, worktreeMode, isSelfTarget) {
         if (!isSelfTarget || !worktreeMode || onProbeWorktrees == null) return@LaunchedEffect
@@ -447,6 +403,7 @@ internal fun NewSessionSheetBody(
             onCwdChange = onCwdChange,
             worktreeMode = worktreeMode && isSelfTarget,
             isSubmitting = isBusy,
+            allowBlankSubmit = !isSelfTarget,
             onSubmit = { onSubmitCwd(customCwd) },
         )
         val showTopError = !worktreeError.isNullOrBlank() && (!worktreeMode || !isSelfTarget)
@@ -458,26 +415,32 @@ internal fun NewSessionSheetBody(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
         }
-        if (isSelfTarget) {
-            NewSessionSelfHostSections(
-                currentCwd = currentCwd,
-                customCwd = customCwd,
-                knownCwds = knownCwds,
-                dirListing = dirListing,
-                isBrowsing = isBrowsing,
-                worktreeMode = worktreeMode,
-                hasCreateWorktree = hasCreateWorktree,
-                branchInput = branchInput,
-                baseRefInput = baseRefInput,
-                repoInfo = repoInfo,
-                worktreeError = worktreeError,
-                isBusy = isBusy,
-                onToggleWorktree = onToggleWorktree,
-                onBranchChange = onBranchChange,
-                onBaseRefChange = onBaseRefChange,
-                onSelectCwd = onCwdChange,
-                onStartRecentCwd = onStartRecentCwd,
-            )
+        val selectedHost = resolveSelectedLaunchHost(launchTargets, selectedHostId)
+        val offlineNotice = if (!isSelfTarget && selectedHost != null && !selectedHost.online) {
+            "${selectedHost.hostName} is offline — enter a path or wake to start"
+        } else {
+            null
         }
+        NewSessionDirectorySections(
+            currentCwd = currentCwd,
+            customCwd = customCwd,
+            isSelfTarget = isSelfTarget,
+            offlineNotice = offlineNotice,
+            recentCwds = collectRecentDirectoriesForHost(isSelfTarget, selectedHost, launchTargets, knownCwds),
+            dirListing = dirListing,
+            isBrowsing = isBrowsing,
+            worktreeMode = worktreeMode,
+            hasCreateWorktree = hasCreateWorktree,
+            branchInput = branchInput,
+            baseRefInput = baseRefInput,
+            repoInfo = repoInfo,
+            worktreeError = worktreeError,
+            isBusy = isBusy,
+            onToggleWorktree = onToggleWorktree,
+            onBranchChange = onBranchChange,
+            onBaseRefChange = onBaseRefChange,
+            onSelectCwd = onCwdChange,
+            onStartRecentCwd = onStartRecentCwd,
+        )
     }
 }

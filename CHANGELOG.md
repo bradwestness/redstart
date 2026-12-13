@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Multi-Host New Session Path Autocomplete & Directory Picker (`redstart-server`, Web UI & Android):**
+  - Added single-hop authenticated remote directory browsing (`GET /api/fleet/dirs`, optional `?host_id=` on `/workspace/dirs` and `/partials/dirs`) enforced with `FLEET_READ | WORKSPACE` capabilities and single-hop guards ([fleet_dirs.rs](crates/redstart-server/src/fleet_dirs.rs), [web_partials.rs](crates/redstart-server/src/web_partials.rs), [auth.rs](crates/redstart-server/src/auth.rs)).
+  - Restored the **Working directory** input, live `Tab` path autocomplete, and folder picker directly visible in the Web UI `+ New Session` modal (no longer collapsed behind `<details>` when projects exist) and kept the folder browser active across self and online remote hosts (with offline notices, recent/known paths per host, monotonic HTMX request sequencing + abort handling, and reconciled agent selection on host/project switch) ([web.rs](crates/redstart-server/src/web.rs), [dir_browser.ts](crates/redstart-server/assets/ts/dir_browser.ts), [smart_launch.ts](crates/redstart-server/assets/ts/smart_launch.ts)).
+  - Brought Android's `NewSessionRepoBottomSheet` to full parity: kept `DirectoryBrowserCard` and per-host known directories active when targeting sibling hosts (proxied via `UnifiedMenuApi.fetchHostDirectories`), added offline host notices, prevented local paths from leaking across host switches, and reconciled `selectedAgentId` on host/project selection ([UnifiedMenuApi.kt](android/app/src/main/java/cc/westness/redstart/UnifiedMenuApi.kt), [NewSessionRepoSheet.kt](android/app/src/main/java/cc/westness/redstart/NewSessionRepoSheet.kt), [SmartLaunchSection.kt](android/app/src/main/java/cc/westness/redstart/SmartLaunchSection.kt), [SmartLaunchLogic.kt](android/app/src/main/java/cc/westness/redstart/SmartLaunchLogic.kt)).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

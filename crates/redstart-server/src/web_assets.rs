@@ -43,6 +43,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "composer",
     "composer_wrap",
     "config_popover",
+    "dir_browser",
     "diff_expand",
     "diff_parse",
     "diff_review",
