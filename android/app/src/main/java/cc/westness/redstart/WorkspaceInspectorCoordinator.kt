@@ -297,10 +297,12 @@ internal class WorkspaceInspectorCoordinator(
         )
     }
 
-    suspend fun browseDirectories(path: String): DirectoryListUi? {
+    suspend fun browseDirectories(path: String, hostId: String? = null): DirectoryListUi? {
         val s = state.value
         if (s.url.isBlank()) return null
-        return withContext(Dispatchers.IO) { WorkspaceClient.fetchDirectories(s.url, s.token, s.cwd, path) }
+        val targetHost = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        return if (targetHost == null) withContext(Dispatchers.IO) { WorkspaceClient.fetchDirectories(s.url, s.token, s.cwd, path) }
+        else UnifiedMenuApi.fetchHostDirectories(s.url, s.token, targetHost, path)
     }
 
     private fun loadPreview(

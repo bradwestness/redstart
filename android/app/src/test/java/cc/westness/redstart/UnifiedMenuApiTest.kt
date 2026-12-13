@@ -169,6 +169,96 @@ class UnifiedMenuApiTest {
     }
 
     @Test
+    fun parsesRemoteHostDirectoryListingAndResolvesHostSwitchPaths() {
+        val dirJson = JSONObject(
+            """
+            {
+              "current_dir": "/Users/brad/code",
+              "parent_dir": "/Users/brad",
+              "filter": "red",
+              "exists": false,
+              "entries": [
+                {"name": "redstart", "path": "/Users/brad/code/redstart", "is_git_repo": true},
+                {"name": "notes", "path": "/Users/brad/code/notes", "is_git_repo": false},
+                {"name": "", "path": "/ignored"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val listing = UnifiedMenuApi.parseDirectoryListJson(dirJson)
+        assertEquals("/Users/brad/code", listing.currentDir)
+        assertEquals("/Users/brad", listing.parentDir)
+        assertEquals("red", listing.filter)
+        assertFalse(listing.exists)
+        assertEquals(2, listing.entries.size)
+        assertTrue(listing.entries[0].isGitRepo)
+        assertEquals("/Users/brad/code/redstart", listing.entries[0].path)
+
+        val selfHost = LaunchHostUi(
+            hostId = "linux-box",
+            hostName = "linux-box",
+            isSelf = true,
+            role = "host",
+            online = true,
+            canWake = false,
+            webUrl = "https://linux.ts.net",
+            wsUrl = "wss://linux.ts.net/ws",
+            defaultCwd = "/var/home/brad",
+            agents = emptyList(),
+        )
+        val remoteNoDefault = LaunchHostUi(
+            hostId = "mac-studio",
+            hostName = "mac-studio",
+            isSelf = false,
+            role = "host",
+            online = true,
+            canWake = false,
+            webUrl = "https://mac.ts.net",
+            wsUrl = "wss://mac.ts.net/ws",
+            defaultCwd = null,
+            agents = emptyList(),
+        )
+        val targets = LaunchTargetsSnapshotUi(
+            selfHostId = "linux-box",
+            selfHostName = "linux-box",
+            hasMultipleHosts = true,
+            hosts = listOf(selfHost, remoteNoDefault),
+            repos = listOf(
+                UnifiedLaunchRepoUi(
+                    key = "git:redstart",
+                    name = "redstart",
+                    gitRemoteUrl = null,
+                    recommendedHostId = "linux-box",
+                    locations = listOf(
+                        RepoHostLocationUi("linux-box", "linux-box", true, "/var/home/brad/redstart", null, true, false, 150, emptyList()),
+                        RepoHostLocationUi("mac-studio", "mac-studio", false, "/Users/brad/code/redstart", null, true, false, 140, emptyList()),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "",
+            resolveHostOverrideSelection(remoteNoDefault, targets, null, "/var/home/brad/local"),
+        )
+        assertEquals(
+            "/Users/brad/code/redstart",
+            resolveHostOverrideSelection(remoteNoDefault, targets, "git:redstart", "/var/home/brad/local"),
+        )
+        assertEquals(
+            "/var/home/brad/local",
+            resolveHostOverrideSelection(selfHost, targets, null, "/var/home/brad/local"),
+        )
+        assertEquals(
+            listOf("/Users/brad/code/redstart"),
+            collectRecentDirectoriesForHost(false, remoteNoDefault, targets, listOf("/var/home/brad/local")),
+        )
+        assertEquals(
+            listOf("/var/home/brad/local"),
+            collectRecentDirectoriesForHost(true, selfHost, targets, listOf("/var/home/brad/local")),
+        )
+    }
+
+    @Test
     fun formatDisplayTitleReplacesRawUuidsWithReadableFallbacks() {
         assertEquals(
             "Fix rate limiter",

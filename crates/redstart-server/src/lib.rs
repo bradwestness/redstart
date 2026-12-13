@@ -51,6 +51,7 @@ pub mod db_types;
 pub mod env_file;
 pub mod fleet_aggregate;
 pub mod fleet_client;
+pub mod fleet_dirs;
 pub mod fleet_health;
 pub mod fleet_inbox_routes;
 pub(crate) mod fleet_inbox_waits;

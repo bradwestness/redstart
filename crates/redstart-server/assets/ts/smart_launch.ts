@@ -1,7 +1,11 @@
 /** Stage 3: Smart host-agnostic `+ New` session launcher (Repo + Agent + Host auto-recommendation). */
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
-import { loadDirSuggestions } from '@rs/config_popover';
+import {
+  loadDirSuggestions,
+  renderDirBrowserNotice,
+  renderRecentDirectories,
+} from '@rs/dir_browser';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 
@@ -77,8 +81,6 @@ let selectedHostId: string | null = null;
 let selectedAgentId: string | null = null;
 let selectedRepoKey: string | null = null;
 let launchBusy = false;
-let customDirUserToggled = false;
-const boundCustomDirEls = new WeakSet<HTMLElement>();
 
 export function resetSmartLaunchForTest(): void {
   cachedTargets = null;
@@ -87,7 +89,6 @@ export function resetSmartLaunchForTest(): void {
   selectedAgentId = null;
   selectedRepoKey = null;
   launchBusy = false;
-  customDirUserToggled = false;
 }
 
 export function parseLaunchTargetsPayload(raw: unknown): LaunchTargetsPayload | null {
@@ -176,13 +177,66 @@ export function getSelectedLaunchAgentId(): string | null {
   return selectedAgentId;
 }
 
+export function getSelectedLaunchHostId(): string | null {
+  const host = getSelectedHost();
+  return !host || host.is_self ? null : host.host_id;
+}
+
+export function isSelectedLaunchHostOnline(): boolean {
+  const host = getSelectedHost();
+  return !host || host.is_self || host.online;
+}
+
+export function resolveHostCwdSwitch(
+  host: LaunchHostInfo,
+  targets: LaunchTargetsPayload | null,
+  repoKey: string | null,
+  selfCwd: string,
+): string {
+  const activeRepo = repoKey ? targets?.repos.find((r) => r.key === repoKey) : null;
+  const loc = activeRepo?.locations.find((l) => l.host_id === host.host_id);
+  if (loc?.path) return loc.path;
+  if (host.is_self) return selfCwd;
+  return host.default_cwd || '';
+}
+
+function collectHostRecentPaths(
+  host: LaunchHostInfo | null,
+  isSelf: boolean,
+): (string | null | undefined)[] {
+  if (isSelf || !host) {
+    const defaultCwd = getShellEl()?.dataset.defaultCwd;
+    return [state.cwd, defaultCwd, ...(state.sessions || []).map((s) => s.cwd)];
+  }
+  const repoPaths = (cachedTargets?.repos ?? []).flatMap((r) =>
+    r.locations.filter((l) => l.host_id === host.host_id).map((l) => l.path)
+  );
+  return [host.default_cwd, ...repoPaths];
+}
+
 function syncDialogForSelectedHost(): void {
   const host = getSelectedHost();
   const isSelf = !host || host.is_self;
+  const hostOnline = isSelf || host.online;
+  const targetHostId = isSelf ? null : host.host_id;
+  const inp = $<HTMLInputElement>('rs-new-cwd-input');
   const browser = $('rs-dir-browser');
-  if (browser) browser.hidden = !isSelf;
-  const recentWrap = $('rs-recent-cwds-wrap');
-  if (recentWrap && !isSelf) recentWrap.hidden = true;
+  if (browser) browser.hidden = false;
+  const homeBtn = $<HTMLButtonElement>('rs-dir-home-btn');
+  if (homeBtn) homeBtn.disabled = !hostOnline;
+  if (!hostOnline && host) {
+    renderDirBrowserNotice(
+      inp?.value || '/',
+      `${host.host_name} is offline — enter a path or wake to start`,
+      host.host_id,
+    );
+  }
+  renderRecentDirectories(
+    collectHostRecentPaths(host, isSelf),
+    inp?.value || (isSelf ? state.cwd : ''),
+    targetHostId,
+    hostOnline,
+  );
   const wtSection = $('rs-worktree-section');
   if (wtSection) wtSection.hidden = !isSelf;
   const wtCb = $<HTMLInputElement>('rs-wt-toggle-cb');
@@ -214,6 +268,7 @@ function renderSmartLauncherControls(): void {
     reposEl.innerHTML = '';
     for (const repo of repos.slice(0, 10)) {
       const b = document.createElement('button');
+      b.type = 'button';
       b.className = 'rs-chip' + (selectedRepoKey === repo.key ? ' active' : '');
       const hostHint = targets?.has_multiple_hosts && repo.locations.length > 0
         ? ` · ${repo.locations.map((l) => l.host_name).slice(0, 2).join(', ')}`
@@ -230,7 +285,11 @@ function renderSmartLauncherControls(): void {
             inp.value = best.path;
             inp.dispatchEvent(new Event('change'));
           }
-          if (best.is_self) loadDirSuggestions(best.path);
+          renderSmartLauncherControls();
+          if (best.is_self || best.online) {
+            loadDirSuggestions(best.path, best.is_self ? null : best.host_id);
+          }
+          return;
         }
         renderSmartLauncherControls();
       };
@@ -241,7 +300,7 @@ function renderSmartLauncherControls(): void {
   const host = getSelectedHost();
   const agents: LaunchAgentSummary[] = host?.agents.length
     ? host.agents
-    : state.agents.map((a) => ({
+    : (host && !host.is_self ? [] : state.agents.map((a) => ({
       id: a.id,
       name: a.label ?? a.name ?? a.id,
       running: false,
@@ -249,8 +308,12 @@ function renderSmartLauncherControls(): void {
       remote_host_id: a.remote_host_id ?? null,
       remote_host_name: a.remote_host_name ?? null,
       remote_agent_id: a.remote_agent_id ?? null,
-    }));
-  if (!selectedAgentId || (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId))) {
+    })));
+  if (host && !host.is_self && agents.length === 0) {
+    selectedAgentId = null;
+  } else if (
+    !selectedAgentId || (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId))
+  ) {
     selectedAgentId = agents.find((a) => a.id === state.activeAgentId)?.id ??
       agents.find((a) => a.is_default)?.id ??
       agents[0]?.id ??
@@ -294,19 +357,16 @@ function renderSmartLauncherControls(): void {
         b.innerHTML = `${dot}${escapeHtml(h.host_name)}${escapeHtml(suffix)}`;
         b.onclick = () => {
           selectedHostId = h.host_id;
-          const activeRepo = selectedRepoKey
-            ? targets.repos.find((r) => r.key === selectedRepoKey)
-            : null;
-          const loc = activeRepo?.locations.find((l) => l.host_id === h.host_id);
           const inp = $<HTMLInputElement>('rs-new-cwd-input');
-          if (inp && loc) {
-            inp.value = loc.path;
+          const nextPath = resolveHostCwdSwitch(h, targets, selectedRepoKey, state.cwd || '');
+          if (inp) {
+            inp.value = nextPath;
             inp.dispatchEvent(new Event('change'));
-          } else if (inp && h.default_cwd && !h.is_self) {
-            inp.value = h.default_cwd;
           }
-          if (h.is_self && inp) loadDirSuggestions(inp.value);
           renderSmartLauncherControls();
+          if (h.is_self || h.online) {
+            loadDirSuggestions(nextPath, h.is_self ? null : h.host_id);
+          }
         };
         hostsEl.appendChild(b);
       }
@@ -315,28 +375,10 @@ function renderSmartLauncherControls(): void {
   syncDialogForSelectedHost();
 }
 
-function bindCustomDirToggle(): HTMLDetailsElement | null {
-  const el = $<HTMLDetailsElement>('rs-new-session-custom-dir');
-  if (!el) return null;
-  if (!boundCustomDirEls.has(el)) {
-    boundCustomDirEls.add(el);
-    const summary = el.querySelector('summary');
-    summary?.addEventListener('click', () => {
-      customDirUserToggled = true;
-    });
-  }
-  return el;
-}
-
 export function prepareSmartLaunchOnOpen(): void {
   selectedRepoKey = null;
   selectedAgentId = state.activeAgentId;
   selectedHostId = cachedTargets?.self_host_id ?? null;
-  customDirUserToggled = false;
-  const customDirDetails = bindCustomDirToggle();
-  if (customDirDetails) {
-    customDirDetails.open = !cachedTargets || cachedTargets.repos.length === 0;
-  }
   renderSmartLauncherControls();
   const seq = ++fetchSeq;
   void apiGet<unknown>('/api/fleet/launch-targets')
@@ -357,16 +399,10 @@ export function prepareSmartLaunchOnOpen(): void {
         }));
       }
       if (!selectedHostId) selectedHostId = parsed.self_host_id;
-      if (customDirDetails && !customDirUserToggled) {
-        customDirDetails.open = parsed.repos.length === 0;
-      }
       renderSmartLauncherControls();
     })
     .catch(() => {
-      if (seq !== fetchSeq) return;
-      if (customDirDetails && !customDirUserToggled && !cachedTargets) {
-        customDirDetails.open = true;
-      }
+      // Keep local directory picker active on transient fleet fetch failures.
     });
 }
 
@@ -378,7 +414,9 @@ export async function handleSmartLaunchSubmit(
   const host = getSelectedHost();
   const isSelf = !host || host.is_self;
   const isWorktree = Boolean($<HTMLInputElement>('rs-wt-toggle-cb')?.checked);
-  const targetAgent = selectedAgentId || state.activeAgentId || undefined;
+  const targetAgent = isSelf
+    ? (selectedAgentId || state.activeAgentId || undefined)
+    : (selectedAgentId || undefined);
   if (isSelf && (isWorktree || !targetAgent || targetAgent === state.activeAgentId)) {
     return false;
   }

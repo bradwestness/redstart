@@ -45,9 +45,7 @@ pub(crate) use crate::server_state::RouterState;
 use crate::server_state::{get_or_init_db, init_router_state};
 use crate::web_auth::{csrf_origin_guard, hardened_constant_time_eq, serve_web_ui_with_auth};
 use crate::web_routes;
-use crate::workspace::{
-    git_file_diff, list_host_directories, list_workspace_files, read_workspace_file,
-};
+use crate::workspace::{git_file_diff, list_workspace_files, read_workspace_file};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -834,15 +832,22 @@ async fn workspace_files_handler(
 }
 
 async fn workspace_dirs_handler(
+    State(state): State<RouterState>,
     crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if !auth.is_authenticated() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     let fallback = resolve_query_cwd(&query);
+    let host_id = query.get("host_id").map(String::as_str);
     let path = query.get("path").map(String::as_str);
-    Json(list_host_directories(path, &fallback).await).into_response()
+    match crate::fleet_dirs::resolve_host_directories(
+        &state, &auth, &headers, host_id, path, &fallback,
+    )
+    .await
+    {
+        Ok(listing) => Json(listing).into_response(),
+        Err((status, msg)) => (status, Json(serde_json::json!({ "error": msg }))).into_response(),
+    }
 }
 
 async fn workspace_file_handler(

@@ -21,7 +21,8 @@ use redstart_server::web::render_web_ui;
 use redstart_server::web_assets;
 use redstart_server::web_fleet_partial::{render_fleet_inbox_partial, render_fleet_search_partial};
 use redstart_server::web_partials::{
-    render_dirs_partial, render_git_changes_panel, render_host_panel,
+    render_dirs_error_partial, render_dirs_partial, render_dirs_partial_for_host,
+    render_git_changes_panel, render_host_panel,
 };
 use redstart_server::web_schedules::{render_schedule_error, render_schedules_list};
 use redstart_server::workspace::{
@@ -140,6 +141,24 @@ fn rendered_web_ui_emits_importmap_module_order_and_htmx_guards() {
     assert!(
         doc.select(&sel("script[defer]")).next().is_none(),
         "no legacy classic <script defer> tags should remain"
+    );
+
+    // 7. New Session dialog exposes Working Directory input + folder browser directly (not hidden in a collapsed <details>).
+    assert!(
+        doc.select(&sel("#rs-new-session-form #rs-new-cwd-input"))
+            .next()
+            .is_some()
+    );
+    assert!(
+        doc.select(&sel("#rs-new-session-form #rs-dir-browser"))
+            .next()
+            .is_some()
+    );
+    assert!(
+        doc.select(&sel("#rs-new-session-custom-dir"))
+            .next()
+            .is_none(),
+        "Working directory input and folder picker should remain directly visible"
     );
 
     // 6. PWA manifest, theme-color, apple-touch-icon, and wake-up push preferences controls.
@@ -397,6 +416,49 @@ fn maud_htmx_partials_render_valid_dom_structure_and_oob_swaps() {
             .is_some()
     );
     assert!(dirs_doc.select(&sel(".rs-git-badge")).next().is_some());
+
+    // Remote-host directory browser partial preserves host_id on hx-get links and #rs-dir-current.
+    let remote_html = render_dirs_partial_for_host(
+        &DirectoryListResponse {
+            current_dir: "/Users/brad/code".to_owned(),
+            parent_dir: Some("/Users/brad".to_owned()),
+            filter: String::new(),
+            exists: true,
+            entries: vec![DirectoryEntry {
+                name: "redstart".to_owned(),
+                path: "/Users/brad/code/redstart".to_owned(),
+                is_git_repo: true,
+            }],
+        },
+        "/acp",
+        "/var/home/brad/local-should-not-leak",
+        Some("mac-studio"),
+    )
+    .into_string();
+    let remote_doc = Html::parse_fragment(&remote_html);
+    let remote_cur = remote_doc
+        .select(&sel(r#"[hx-swap-oob="outerHTML"]#rs-dir-current"#))
+        .next()
+        .expect("remote OOB #rs-dir-current");
+    assert_eq!(remote_cur.value().attr("data-host-id"), Some("mac-studio"));
+    let remote_row = remote_doc
+        .select(&sel("button.rs-dir-row"))
+        .next()
+        .expect("remote dir row");
+    assert!(remote_row.value().attr("hx-get").is_some_and(|u| {
+        u.starts_with("/acp/partials/dirs?host_id=mac-studio&path=")
+            && !u.contains("local-should-not-leak")
+    }));
+
+    let err_html =
+        render_dirs_error_partial("/Users/brad", "Host offline", Some("mac-studio")).into_string();
+    let err_doc = Html::parse_fragment(&err_html);
+    let err_cur = err_doc
+        .select(&sel("#rs-dir-current"))
+        .next()
+        .expect("error OOB #rs-dir-current");
+    assert_eq!(err_cur.value().attr("data-host-id"), Some("mac-studio"));
+    assert_eq!(err_cur.value().attr("data-parent-dir"), Some(""));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -29,14 +29,16 @@ pub struct WorkspaceFilesResponse {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct DirectoryEntry {
     pub name: String,
     pub path: String,
     pub is_git_repo: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DirectoryListResponse {
     pub current_dir: String,
     pub parent_dir: Option<String>,
@@ -742,10 +744,7 @@ pub async fn list_host_directories(
         .await
         .unwrap_or_else(|_| DirectoryListResponse {
             current_dir: fallback_cwd.display().to_string(),
-            parent_dir: None,
-            filter: String::new(),
-            exists: false,
-            entries: Vec::new(),
+            ..Default::default()
         })
 }
 

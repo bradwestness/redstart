@@ -1,14 +1,18 @@
-/** Session config option chips/popover and New Session directory browser dialog. */
+/** Session config option chips/popover (re-exports New Session directory browser helpers). */
 import { rpcCall } from '@rs/api';
+import { $, escapeHtml, getErrorMessage, isRecord, lucideSvg } from '@rs/dom';
 import {
-  $,
-  escapeHtml,
-  getBasePrefix,
-  getErrorMessage,
-  getShellEl,
-  isRecord,
-  lucideSvg,
-} from '@rs/dom';
+  bindNewSessionDirControls,
+  dedupeRecentDirectories,
+  ensureDirBrowserDelegation,
+  extractResponseDirHostId,
+  getActiveDirHostId,
+  loadDirSuggestions,
+  openNewSessionDialog,
+  renderDirBrowserNotice,
+  renderRecentDirectories,
+  resetDirBrowserForTest,
+} from '@rs/dir_browser';
 import {
   appHooks,
   isConfigOptionAvailable,
@@ -18,6 +22,18 @@ import {
 } from '@rs/state';
 import type { ConfigOption, ConfigOptionChoice, ConfigOptionGroup } from '@rs/types';
 import { renderUsagePill, renderUsagePopover } from '@rs/usage';
+
+export {
+  bindNewSessionDirControls,
+  dedupeRecentDirectories,
+  ensureDirBrowserDelegation,
+  extractResponseDirHostId,
+  getActiveDirHostId,
+  loadDirSuggestions,
+  openNewSessionDialog,
+  renderDirBrowserNotice,
+  renderRecentDirectories,
+};
 
 export const AMBIGUOUS_CONFIG_VALUES: ReadonlySet<string> = new Set([
   'auto',
@@ -35,29 +51,8 @@ export const AMBIGUOUS_CONFIG_VALUES: ReadonlySet<string> = new Set([
   'disabled',
 ]);
 
-interface HtmxApi {
-  ajax: (method: string, url: string, opts: { target: string; swap: string }) => void;
-}
-
-interface HtmxAfterSwapEvent extends Event {
-  detail?: { target?: { id?: string } | null };
-}
-
 interface SetConfigOptionResponse {
   configOptions?: unknown[];
-}
-
-interface ClosestCapable {
-  closest: (selector: string) => HTMLElement | null;
-}
-
-function hasClosestMethod(v: unknown): v is ClosestCapable {
-  return isRecord(v) && typeof v.closest === 'function';
-}
-
-function closestElement(target: EventTarget | null, selector: string): HTMLElement | null {
-  if (!hasClosestMethod(target)) return null;
-  return target.closest(selector);
 }
 
 function elementContainsTarget(el: HTMLElement | null, target: EventTarget | null): boolean {
@@ -247,11 +242,10 @@ export function renderConfigOptions(): void {
 }
 
 let configPopoverDismissBound = false;
-let dirBrowserDelegated = false;
 
 export function resetConfigPopoverForTest(): void {
   configPopoverDismissBound = false;
-  dirBrowserDelegated = false;
+  resetDirBrowserForTest();
 }
 
 export function bindConfigPopoverDismiss(): void {
@@ -278,132 +272,6 @@ export function bindConfigPopoverDismiss(): void {
   document.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Escape' && state.openConfigId != null) closeConfigPopover();
   });
-}
-
-export function ensureDirBrowserDelegation(): void {
-  if (dirBrowserDelegated) return;
-  const listEl = $('rs-dir-list');
-  if (!listEl) return;
-  dirBrowserDelegated = true;
-  listEl.addEventListener('click', (ev: Event) => {
-    const row = closestElement(ev.target, 'button.rs-dir-row[data-dir-path]');
-    if (row && !(row as HTMLButtonElement).disabled) {
-      const inp = $<HTMLInputElement>('rs-new-cwd-input');
-      if (inp) {
-        inp.value = row.dataset.dirPath || '';
-        inp.dispatchEvent(new Event('change'));
-      }
-    }
-  });
-  listEl.addEventListener('dblclick', (ev: Event) => {
-    const row = closestElement(ev.target, 'button.rs-dir-row[data-dir-path]');
-    if (row && !(row as HTMLButtonElement).disabled) {
-      const inp = $<HTMLInputElement>('rs-new-cwd-input');
-      if (inp) {
-        inp.value = row.dataset.dirPath || '';
-        inp.dispatchEvent(new Event('change'));
-      }
-      $<HTMLFormElement>('rs-new-session-form')?.requestSubmit();
-    }
-  });
-  if (typeof document !== 'undefined' && document.body) {
-    document.body.addEventListener('htmx:afterSwap', (ev: Event) => {
-      const detail = (ev as HtmxAfterSwapEvent).detail;
-      if (!detail?.target || detail.target.id !== 'rs-dir-list') return;
-      const curEl = $('rs-dir-current');
-      const parentDir = curEl?.dataset.parentDir || '';
-      const entries = Array.from(
-        listEl.querySelectorAll<HTMLButtonElement>('button.rs-dir-row[data-dir-path]'),
-      ).map((btn) => ({ path: btn.dataset.dirPath || '' }));
-      state.dirListing = {
-        current_dir: curEl?.textContent || '/',
-        parent_dir: parentDir || null,
-        entries,
-      };
-      const upBtn = $<HTMLButtonElement>('rs-dir-up-btn');
-      if (upBtn) {
-        upBtn.disabled = !parentDir;
-        upBtn.onclick = () => {
-          if (!parentDir) return;
-          const inp = $<HTMLInputElement>('rs-new-cwd-input');
-          if (inp) {
-            inp.value = parentDir;
-            inp.dispatchEvent(new Event('change'));
-          }
-          loadDirSuggestions(parentDir);
-        };
-      }
-    });
-  }
-}
-
-export function loadDirSuggestions(rawPath?: string): void {
-  ensureDirBrowserDelegation();
-  const htmx = (globalThis as { htmx?: HtmxApi }).htmx;
-  if (!htmx) return;
-  const url = `${getBasePrefix()}/partials/dirs?cwd=${encodeURIComponent(state.cwd)}&path=${
-    encodeURIComponent(rawPath || '')
-  }`;
-  htmx.ajax('GET', url, { target: '#rs-dir-list', swap: 'innerHTML' });
-}
-
-function normalizeRecentDirKey(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
-    .replace(/[\\/]+$/, '');
-}
-
-/** Deduplicates recent directory paths (ignoring trailing slashes and macOS /private aliases). */
-export function dedupeRecentDirectories(
-  rawPaths: readonly (string | null | undefined)[],
-): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of rawPaths) {
-    const cleaned = (raw || '').trim();
-    if (!cleaned) continue;
-    const key = normalizeRecentDirKey(cleaned) || cleaned;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(cleaned);
-  }
-  return out;
-}
-
-export function openNewSessionDialog(): void {
-  const dlg = $<HTMLDialogElement>('rs-new-session-dialog');
-  const inp = $<HTMLInputElement>('rs-new-cwd-input');
-  if (!dlg || !inp) return;
-  inp.value = state.cwd || '';
-  const defaultCwd = getShellEl()?.dataset.defaultCwd;
-  const candidates = dedupeRecentDirectories([
-    state.cwd,
-    defaultCwd,
-    ...(state.sessions || []).map((s) => s.cwd),
-  ]);
-  const chips = $('rs-recent-cwds');
-  if (chips) {
-    chips.innerHTML = '';
-    for (const dir of candidates.slice(0, 10)) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'rs-chip rs-mono' + (dir === state.cwd ? ' active' : '');
-      b.textContent = dir.split('/').filter(Boolean).slice(-2).join('/') || dir;
-      b.title = dir;
-      b.onclick = () => {
-        inp.value = dir;
-        inp.dispatchEvent(new Event('change'));
-        loadDirSuggestions(dir);
-      };
-      chips.appendChild(b);
-    }
-  }
-  const wrap = $('rs-recent-cwds-wrap');
-  if (wrap) wrap.hidden = candidates.length === 0;
-  dlg.showModal();
-  loadDirSuggestions(inp.value);
-  document.body?.dispatchEvent(new CustomEvent('rs:new-session-open'));
 }
 
 bindConfigPopoverDismiss();

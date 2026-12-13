@@ -59,6 +59,7 @@
     "@rs/session_badges": "./assets/ts/session_badges.ts",
     "@rs/sessions": "./assets/ts/sessions.ts",
     "@rs/config_popover": "./assets/ts/config_popover.ts",
+    "@rs/dir_browser": "./assets/ts/dir_browser.ts",
     "@rs/elicitation_card": "./assets/ts/elicitation_card.ts",
     "@rs/elicitation": "./assets/ts/elicitation.ts",
     "@rs/phase3": "./assets/ts/phase3.ts",

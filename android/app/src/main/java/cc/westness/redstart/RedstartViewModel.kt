@@ -457,7 +457,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun refreshWorkspace() { gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(); worktrees.refreshAll() }
     fun searchWorkspaceFiles(query: String) = workspaceInspector.searchWorkspaceFiles(query)
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
-    suspend fun browseDirectories(path: String): DirectoryListUi? = workspaceInspector.browseDirectories(path)
+    suspend fun browseDirectories(path: String, hostId: String? = null): DirectoryListUi? = workspaceInspector.browseDirectories(path, hostId)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
     fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) = workspaceInspector.openAllChangesDiff(mode, filterPaths)
     internal suspend fun loadDiffContext(path: String, gitRef: String?, startLine: Int, endLine: Int, repoRelative: Boolean = false): DiffContextSliceUi? = workspaceInspector.loadDiffContext(path, gitRef, startLine, endLine, repoRelative)

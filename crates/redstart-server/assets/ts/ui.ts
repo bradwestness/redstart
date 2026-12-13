@@ -36,11 +36,7 @@ import { bindTabStatusEvents } from '@rs/tab_status';
 import { appendSharedMediaToTimeline } from '@rs/shared_media';
 import { bindTimelineScrollTracking } from '@rs/timeline';
 import { bindTtsVoiceList, ttsSpeakChunk, ttsStop } from '@rs/tts';
-import {
-  getSelectedLaunchAgentId,
-  handleSmartLaunchSubmit,
-  prepareSmartLaunchOnOpen,
-} from '@rs/smart_launch';
+import * as smartLaunch from '@rs/smart_launch';
 import { initUnifiedMenu } from '@rs/unified_menu';
 import { bindUsagePopoverControls } from '@rs/usage';
 import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
@@ -235,37 +231,22 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
     ['rs-new-session-close', 'rs-new-session-cancel'],
     () => !isWorktreeCreateBusy() && newDlg?.close(),
   );
-  onClick('rs-dir-home-btn', () => {
-    if (cwdInp) {
-      cwdInp.value = '~';
-      cwdInp.dispatchEvent(new Event('change'));
-    }
-    cfgPop.loadDirSuggestions('~');
-  });
-  let dirTimer: ReturnType<typeof setTimeout> | null = null;
-  cwdInp?.addEventListener('input', () => {
-    if (dirTimer !== null) clearTimeout(dirTimer);
-    dirTimer = setTimeout(() => cfgPop.loadDirSuggestions(cwdInp.value), 120);
-  });
-  cwdInp?.addEventListener('keydown', (ev: KeyboardEvent) => {
-    const top = state.dirListing?.entries?.[0];
-    if (ev.key !== 'Tab' || !top) return;
-    ev.preventDefault();
-    cwdInp.value = top.path;
-    cwdInp.dispatchEvent(new Event('change'));
-    cfgPop.loadDirSuggestions(top.path);
-  });
+  cfgPop.bindNewSessionDirControls(
+    smartLaunch.getSelectedLaunchHostId,
+    smartLaunch.isSelectedLaunchHostOnline,
+  );
   const newForm = $<HTMLFormElement>('rs-new-session-form');
   if (newForm) {
     newForm.onsubmit = async (ev: SubmitEvent) => {
       ev.preventDefault();
-      const targetCwd = cwdInp?.value.trim() || state.cwd;
-      if (await handleSmartLaunchSubmit(targetCwd, () => newDlg?.close())) return;
+      const rawCwd = cwdInp?.value.trim() || '';
+      if (await smartLaunch.handleSmartLaunchSubmit(rawCwd, () => newDlg?.close())) return;
+      const targetCwd = rawCwd || state.cwd;
       if (
         await handleNewSessionFormSubmit(
           targetCwd,
           () => newDlg?.close(),
-          getSelectedLaunchAgentId(),
+          smartLaunch.getSelectedLaunchAgentId(),
         )
       ) return;
       newDlg?.close();
@@ -273,7 +254,10 @@ function bindDialogs(shell: HTMLElement, urlParams: URLSearchParams): void {
       await startNewSession(targetCwd);
     };
   }
-  document.body?.addEventListener('rs:new-session-open', () => prepareSmartLaunchOnOpen());
+  document.body?.addEventListener(
+    'rs:new-session-open',
+    () => smartLaunch.prepareSmartLaunchOnOpen(),
+  );
   const pairDlg = $<HTMLDialogElement>('rs-pair-dialog');
   const prefsDlg = $<HTMLDialogElement>('rs-prefs-dialog');
   const openPair = (): void => {

@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -29,6 +30,41 @@ internal object UnifiedMenuApi {
         token: String?,
     ): LaunchTargetsSnapshotUi? =
         getJson(wsUrl, token, "/api/fleet/launch-targets")?.let(::parseLaunchTargetsSnapshot)
+
+    suspend fun fetchHostDirectories(
+        wsUrl: String,
+        token: String?,
+        hostId: String,
+        path: String? = null,
+    ): DirectoryListUi? {
+        val cleanHost = hostId.trim()
+        if (cleanHost.isEmpty()) return null
+        val hostQ = encodeQuery(cleanHost)
+        val pathQ = path?.trim()?.takeIf { it.isNotEmpty() }?.let { "&path=${encodeQuery(it)}" }.orEmpty()
+        return getJson(wsUrl, token, "/api/fleet/dirs?host_id=$hostQ$pathQ")?.let(::parseDirectoryListJson)
+    }
+
+    fun parseDirectoryListJson(obj: JSONObject): DirectoryListUi {
+        val entries = parseArray(obj.optJSONArray("entries")) { e ->
+            val name = e.optString("name", "").trim()
+            val entryPath = e.optString("path", "").trim()
+            if (name.isEmpty() || entryPath.isEmpty()) null else DirectoryEntryUi(
+                name = name,
+                path = entryPath,
+                isGitRepo = e.optBoolean("is_git_repo", false),
+            )
+        }
+        return DirectoryListUi(
+            currentDir = obj.optString("current_dir", "").ifBlank { "/" },
+            parentDir = obj.optString("parent_dir", "").ifBlank { null },
+            filter = obj.optString("filter", ""),
+            exists = obj.optBoolean("exists", false),
+            entries = entries,
+        )
+    }
+
+    private fun encodeQuery(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
 
     suspend fun launchSession(
         wsUrl: String,
