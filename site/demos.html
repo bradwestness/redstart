@@ -46,12 +46,12 @@
       </a>
       <nav class="nav">
         <a href="./#highlights">Features</a>
+        <a href="./#private-shell">Private Shell</a>
+        <a href="./#hands-free-mode">Hands-Free</a>
         <a href="demos.html" class="nav-active" aria-current="page">Demos</a>
-        <a href="api/">Rust Docs</a>
-        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="./#android-beta">Android Beta</a>
-        <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a>
-        <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="api/">Docs</a>
+        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="https://github.com/bradwestness/redstart">GitHub</a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
           <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -110,7 +110,29 @@
               <span class="highlight-tag">Web &harr; Android</span>
             </div>
             <h3>Cross-Device &amp; Multi-Host Continuity</h3>
-            <p>Kick off a turn on desktop, approve tool permissions from your phone, and jump between tailnet hosts from the unified session sidebar.</p>
+            <p>Kick off a turn on desktop, approve tool permissions from your phone, inspect live diffs, and jump between tailnet hosts from one sidebar.</p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+              </span>
+              <span class="highlight-tag">Tunnel vs. Teleport</span>
+            </div>
+            <h3>Switch Agent vs. Move to Host</h3>
+            <p>Compare running a remote host&rsquo;s ACP agent directly against local files over a Tailscale tunnel vs. teleporting commits and dirty WIP to a GPU box.</p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+              </span>
+              <span class="highlight-tag">E2EE PTY</span>
+            </div>
+            <h3>Private Shell &amp; Full Terminal TUIs</h3>
+            <p>End-to-end encrypted, agent-blind shell with zero history, one-way MCP command suggestions, full-screen interactive TUI apps (<code>omp</code>), and running-process close guard.</p>
           </article>
 
           <article class="highlight-card">
@@ -121,18 +143,7 @@
               <span class="highlight-tag">Voice Loop</span>
             </div>
             <h3>Hands-Free OLED Voice Mode</h3>
-            <p>Swipe up on the mic for glanceable voice controls, spoken permission approvals, Bluetooth audio auto-pause, and live desktop sync.</p>
-          </article>
-
-          <article class="highlight-card">
-            <div class="highlight-top">
-              <span class="highlight-icon" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
-              </span>
-              <span class="highlight-tag">Git &amp; Workspace</span>
-            </div>
-            <h3>Live Diffs &amp; Multi-Branch Commit Graphs</h3>
-            <p>Review syntax-highlighted diffs, stage or discard hunks, and browse branch history across Dark and Light studio themes.</p>
+            <p>Swipe up on the mic for glanceable voice controls, acoustic-echo-cancelled barge-in, spoken permission approvals, and Bluetooth audio auto-pause/resume.</p>
           </article>
         </div>
 

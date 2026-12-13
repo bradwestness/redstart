@@ -933,8 +933,68 @@ code {
   text-align: center;
 }
 
+.private-shell-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  align-items: center;
+  gap: 36px;
+}
+
+.private-shell-copy h2 {
+  margin: 0 0 12px;
+}
+
+.private-shell-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.private-shell-shot-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.private-shell-shot-card .browser-frame {
+  width: 100%;
+}
+
+.private-shell-shot-card .showcase-img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.private-shell-shot-card figcaption {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.setup-tip-bar {
+  margin-top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.setup-tip-bar code {
+  color: var(--text);
+}
+
 @media (max-width: 860px) {
-  .hands-free-showcase {
+  .hands-free-showcase,
+  .private-shell-showcase {
     grid-template-columns: 1fr;
     gap: 24px;
   }
@@ -1877,7 +1937,7 @@ code {
 
 .demos-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
   margin-top: 1.4rem;
 }

@@ -21,8 +21,7 @@ pub(super) fn detect_foreground_process(
             sysinfo::ProcessRefreshKind::nothing(),
         );
         sys.process(target)
-            .map(|p| p.name().to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|p| p.name().to_string_lossy().into_owned())
     } else {
         String::new()
     };
