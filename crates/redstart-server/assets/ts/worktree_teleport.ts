@@ -2,6 +2,7 @@
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml } from '@rs/dom';
 import { isSafeHostJumpUrl } from '@rs/multi_host_scopes';
+import { saveDraft } from '@rs/plan';
 import { appHooks, state } from '@rs/state';
 
 export interface TeleportTargetHost {
@@ -251,7 +252,7 @@ async function submitTeleport(ev: Event): Promise<void> {
     dlg?.close();
     if (res.is_self && res.session_id) {
       if (res.handoff_prompt) {
-        seedSessionHandoffDraft(res.session_id, res.handoff_prompt);
+        seedSessionHandoffDraft(res.session_id, res.handoff_prompt, res.agent_id ?? null);
       }
       await appHooks.jumpToAgentSession(res.agent_id ?? null, {
         sessionId: res.session_id,
@@ -278,12 +279,16 @@ async function submitTeleport(ev: Event): Promise<void> {
   }
 }
 
-function seedSessionHandoffDraft(sessionId: string | null | undefined, text: string): void {
+function seedSessionHandoffDraft(
+  sessionId: string | null | undefined,
+  text: string,
+  agentId: string | null = state.activeAgentId,
+): void {
   const clean = text.trim();
   if (!clean) return;
   const sid = (sessionId ?? '').trim();
   if (sid) {
-    state.drafts.set(sid, { text: clean, images: [], files: [] });
+    saveDraft(sid, { text: clean, images: [], files: [], agentId });
   }
 }
 
@@ -309,7 +314,8 @@ export async function consumeHandoffDraftFromUrl(params: URLSearchParams): Promi
     );
     if (draft.text) {
       const sid = draft.session_id?.trim() || urlSessionId;
-      seedSessionHandoffDraft(sid, draft.text);
+      const urlAgentId = params.get('agent')?.trim() || null;
+      seedSessionHandoffDraft(sid, draft.text, urlAgentId || state.activeAgentId);
       if (!state.sessionId || state.sessionId === sid) {
         applyHandoffDraftText(draft.text);
       }

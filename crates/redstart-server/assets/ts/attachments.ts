@@ -1,6 +1,7 @@
 /** Pending attachment chips, text-file heuristics, binary upload, and drag/paste ingestion. */
 import { authHeaders } from '@rs/api';
 import { $, escapeHtml, getBasePrefix, getErrorMessage, isRecord, lucideSvg } from '@rs/dom';
+import { saveDraft } from '@rs/plan';
 import { appHooks, state } from '@rs/state';
 import type {
   PendingFile,
@@ -128,14 +129,26 @@ function readBase64(file: File, onData: (b64: string) => void): void {
 export function attachBrowserFiles(fileList: FileList | readonly File[] | null | undefined): void {
   if (!fileList || !fileList.length) return;
   const targetSid = state.sessionId;
+  const targetAgentId = state.activeAgentId;
   const push = <T>(live: T[], draftPick: (d: SessionDraft) => T[], item: T): void => {
-    if (state.sessionId === targetSid) {
+    const sameTarget = state.sessionId === targetSid &&
+      (targetAgentId == null || state.activeAgentId == null ||
+        state.activeAgentId === targetAgentId);
+    if (sameTarget) {
       live.push(item);
       renderPendingAttachments();
     } else if (targetSid) {
-      const cur = state.drafts.get(targetSid) ?? { text: '', images: [], files: [] };
-      state.drafts.set(targetSid, cur);
+      const prev = state.drafts.get(targetSid);
+      const cur: SessionDraft = prev
+        ? {
+          ...prev,
+          images: prev.images.slice(),
+          files: prev.files.slice(),
+          agentId: prev.agentId ?? targetAgentId,
+        }
+        : { text: '', images: [], files: [], agentId: targetAgentId };
       draftPick(cur).push(item);
+      saveDraft(targetSid, cur);
     }
   };
   const pushImg = (img: PendingImage) => push(state.pendingImages, (d) => d.images, img);
@@ -298,16 +311,21 @@ export function restoreFailedComposerDraft(
   images: readonly PendingImage[],
   files: readonly PendingFile[],
   targetSid: string | null = null,
+  targetAgentId: string | null = state.activeAgentId,
 ): void {
-  if (targetSid && state.sessionId !== targetSid) {
+  const switchedAgent = targetAgentId != null && state.activeAgentId != null &&
+    state.activeAgentId !== targetAgentId;
+  if (targetSid && (state.sessionId !== targetSid || switchedAgent)) {
     const prev = state.drafts.get(targetSid) ?? { text: '', images: [], files: [] };
-    state.drafts.set(targetSid, {
+    saveDraft(targetSid, {
       text: prev.text.trim() ? prev.text : (rawText || ''),
       images: prev.images.length ? prev.images : images.slice(),
       files: prev.files.length ? prev.files : files.slice(),
+      agentId: prev.agentId ?? targetAgentId,
     });
     return;
   }
+  if (switchedAgent) return;
   const input = $<HTMLTextAreaElement>('rs-prompt-input');
   if (input && !input.value.trim() && rawText) input.value = rawText;
   if (!state.pendingImages.length && images.length) state.pendingImages = images.slice();

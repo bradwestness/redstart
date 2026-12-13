@@ -15,6 +15,7 @@ pub mod agent_frame_security;
 pub mod agent_interactive;
 pub mod agent_interactive_pending;
 pub mod agent_list_fanout;
+pub(crate) mod agent_live_empty;
 pub mod agent_load_tracker;
 pub mod agent_mcp_inject;
 pub mod agent_phase2;

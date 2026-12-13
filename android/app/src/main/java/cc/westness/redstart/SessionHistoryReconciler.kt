@@ -385,6 +385,12 @@ object SessionHistoryReconciler {
         cwd = cwd,
         sessionId = sessionId,
         sessions = sessions,
+        sessionCatalogMeta = current.sessionCatalogMeta + (
+            sessionId to SessionCatalogMetaUi(
+                updatedAt = System.currentTimeMillis() / 1000L,
+                liveState = "live_local",
+            )
+        ),
         items = emptyList(),
         isLoadingSession = false,
         isGenerating = false,

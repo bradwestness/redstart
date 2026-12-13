@@ -17,6 +17,7 @@ use crate::agent_dialect::{
 };
 use crate::agent_frame_security::frame_has_json_escapes;
 use crate::agent_interactive::{AgentInteractiveTracker, CreatedSessionEvent};
+use crate::agent_live_empty::emit_user_session_created;
 use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_state::{EventRingBuffer, InitCache, LiveEmptySessionCache};
 use crate::agent_turn_coord::ActiveTurnTracker;
@@ -333,8 +334,7 @@ impl SupervisorState {
         self.interactive
             .observe_stdout_line_with(&line, is_loading, |ev| match ev {
                 CreatedSessionEvent::User(new_sid) => {
-                    self.interactive
-                        .emit_session_agent(&self.indexer_tx, new_sid);
+                    emit_user_session_created(self, new_sid);
                     self.auto_close.note_session_created(new_sid);
                 }
                 CreatedSessionEvent::InternalBg { req_id, session_id } => {

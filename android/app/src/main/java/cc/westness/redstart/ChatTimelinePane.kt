@@ -3,6 +3,7 @@ package cc.westness.redstart
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -50,46 +50,68 @@ internal fun ChatTimelinePane(
     scope: CoroutineScope,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
+    val fullLastUserIdx = remember(state.items) {
+        state.items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
+    }
+    val allDisplayEntries = remember(state.items, state.isGenerating, fullLastUserIdx) {
+        groupTimelineItems(state.items, state.isGenerating, fullLastUserIdx)
+    }
+    var windowStartIndex by remember(state.sessionId, state.sessionRenderRevision) {
+        mutableIntStateOf(initialDisplayEntryStartIndex(allDisplayEntries.size))
+    }
+    val windowed = remember(allDisplayEntries, windowStartIndex) {
+        sliceDisplayEntriesWindow(allDisplayEntries, windowStartIndex)
+    }
+    val displayEntries = windowed.visibleEntries
+    val hiddenCount = windowed.hiddenEntryCount
+    val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
+
+    val listState = remember(state.sessionId, state.sessionRenderRevision) {
+        LazyListState(firstVisibleItemIndex = (totalRowCount - 1).coerceAtLeast(0))
+    }
     var isPinnedToBottom by remember(state.sessionId, state.sessionRenderRevision) { mutableStateOf(true) }
-    val isAtBottom by remember { derivedStateOf { listState.isScrolledToBottom() } }
-    val currentIsGenerating = rememberUpdatedState(state.isGenerating)
-    val currentIsAtBottom = rememberUpdatedState(isAtBottom)
+    var programmaticScrollDepth by remember(state.sessionId, state.sessionRenderRevision) { mutableIntStateOf(0) }
+    var pendingAnchor by remember(state.sessionId, state.sessionRenderRevision) {
+        mutableStateOf<LoadEarlierAnchor?>(null)
+    }
+    val isAtBottom by remember(listState) { derivedStateOf { listState.isScrolledToBottom() } }
+    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+    val currentOnUserExpand = rememberUpdatedState {
+        if (state.isGenerating || !isAtBottom) {
+            isPinnedToBottom = false
+        }
+    }
     val expansionState = remember(state.sessionId) {
         TimelineExpansionState(
-            onUserExpand = {
-                if (currentIsGenerating.value || !currentIsAtBottom.value) {
-                    isPinnedToBottom = false
-                }
-            },
+            onUserExpand = { currentOnUserExpand.value() },
         )
     }
-
-    var windowStartIndex by remember(state.sessionId, state.sessionRenderRevision) {
-        mutableIntStateOf((state.items.size - 40).coerceAtLeast(0))
-    }
-    val clampedStart = windowStartIndex.coerceIn(0, state.items.size)
-    val hiddenCount = clampedStart
-    val visibleItems = remember(state.items, clampedStart) {
-        if (clampedStart > 0) state.items.subList(clampedStart, state.items.size) else state.items
-    }
-    val lastUserIdx = remember(visibleItems) {
-        visibleItems.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-    }
-    val displayEntries = remember(visibleItems, state.isGenerating, lastUserIdx) {
-        groupTimelineItems(visibleItems, state.isGenerating, lastUserIdx)
-    }
-    val totalRowCount = displayEntries.size + (if (hiddenCount > 0) 1 else 0)
     var unseenUpdates by remember(state.sessionRenderRevision) { mutableIntStateOf(0) }
+
+    val adjustDepth: (Int) -> Unit = { delta ->
+        programmaticScrollDepth = (programmaticScrollDepth + delta).coerceAtLeast(0)
+    }
+    RestoreLoadEarlierAnchorEffect(
+        windowStartIndex = windowed.windowStartIndex,
+        displayEntries = displayEntries,
+        hiddenCount = hiddenCount,
+        pendingAnchor = pendingAnchor,
+        listState = listState,
+        onConsumeAnchor = { pendingAnchor = null },
+        onProgrammaticDepthDelta = adjustDepth,
+    )
     TimelineAutoScrollEffects(
         state = state,
         listState = listState,
-        visibleItems = visibleItems,
+        allItems = state.items,
         displayEntriesCount = displayEntries.size,
-        lastUserIdx = lastUserIdx,
+        lastUserIdx = fullLastUserIdx,
         totalRowCount = totalRowCount,
         isAtBottom = isAtBottom,
         isPinnedToBottom = isPinnedToBottom,
+        isUserDragging = isUserDragging,
+        programmaticScrollDepth = programmaticScrollDepth,
+        onProgrammaticDepthDelta = adjustDepth,
         onPinnedChange = { isPinnedToBottom = it },
         onResetUnseen = { unseenUpdates = 0 },
         onAddUnseen = { delta -> unseenUpdates += delta },
@@ -105,10 +127,14 @@ internal fun ChatTimelinePane(
                 listState = listState,
                 expansionState = expansionState,
                 displayEntries = displayEntries,
-                visibleItems = visibleItems,
-                lastUserIdx = lastUserIdx,
+                allItems = state.items,
+                lastUserIdx = fullLastUserIdx,
                 hiddenCount = hiddenCount,
-                onLoadEarlier = { windowStartIndex = (clampedStart - 40).coerceAtLeast(0) },
+                onLoadEarlier = {
+                    isPinnedToBottom = false
+                    pendingAnchor = captureLoadEarlierAnchor(listState)
+                    windowStartIndex = (windowed.windowStartIndex - LOAD_EARLIER_DISPLAY_STEP).coerceAtLeast(0)
+                },
             )
         }
         JumpToLatestPill(
@@ -117,91 +143,74 @@ internal fun ChatTimelinePane(
             onClick = {
                 isPinnedToBottom = true
                 unseenUpdates = 0
-                scope.launch {
-                    if (totalRowCount > 0) {
-                        listState.animateScrollToItem(totalRowCount - 1, Int.MAX_VALUE)
-                    }
-                }
+                scope.launch { scrollTimelineToAbsoluteBottom(listState, totalRowCount, animate = true, adjustDepth) }
             },
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
         )
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun TimelineAutoScrollEffects(
     state: RedstartUiState,
     listState: LazyListState,
-    visibleItems: List<TimelineItem>,
+    allItems: List<TimelineItem>,
     displayEntriesCount: Int,
     lastUserIdx: Int,
     totalRowCount: Int,
     isAtBottom: Boolean,
     isPinnedToBottom: Boolean,
+    isUserDragging: Boolean,
+    programmaticScrollDepth: Int,
+    onProgrammaticDepthDelta: (Int) -> Unit,
     onPinnedChange: (Boolean) -> Unit,
     onResetUnseen: () -> Unit,
     onAddUnseen: (Int) -> Unit,
 ) {
-    var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(state.items.size) }
+    var prevItemCount by remember(state.sessionRenderRevision) { mutableIntStateOf(allItems.size) }
     var prevLastUserId by remember(state.sessionRenderRevision) {
-        mutableStateOf(visibleItems.getOrNull(lastUserIdx)?.id)
+        mutableStateOf(allItems.getOrNull(lastUserIdx)?.id)
     }
-    var wasUserScrolling by remember(state.sessionId) { mutableStateOf(false) }
-
-    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
-        if (listState.isScrollInProgress) {
-            wasUserScrolling = true
-            onPinnedChange(isAtBottom)
-            if (isAtBottom) onResetUnseen()
-        } else if (wasUserScrolling) {
-            wasUserScrolling = false
-            onPinnedChange(isAtBottom)
-            if (isAtBottom) onResetUnseen()
-        }
-    }
-    LaunchedEffect(state.sessionRenderRevision) {
+    TimelineUserScrollEffect(
+        sessionKey = state.sessionId to state.sessionRenderRevision,
+        listState = listState,
+        isUserDragging = isUserDragging,
+        isAtBottom = isAtBottom,
+        programmaticScrollDepth = programmaticScrollDepth,
+        onPinnedChange = onPinnedChange,
+        onResetUnseen = onResetUnseen,
+    )
+    TimelineLayoutPinEffect(
+        listState = listState,
+        isPinnedToBottom = isPinnedToBottom,
+        isUserDragging = isUserDragging,
+        totalRowCount = totalRowCount,
+        onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+    )
+    LaunchedEffect(listState, state.sessionRenderRevision) {
         onPinnedChange(true)
         onResetUnseen()
-        prevItemCount = state.items.size
-        prevLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
-        if (totalRowCount > 0) listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
+        prevItemCount = allItems.size
+        prevLastUserId = allItems.getOrNull(lastUserIdx)?.id
+        scrollTimelineToAbsoluteBottom(listState, totalRowCount, animate = false, onProgrammaticDepthDelta)
     }
-    val lastItemTail = timelineItemTailSignature(visibleItems.lastOrNull())
-    val currentLastUserId = visibleItems.getOrNull(lastUserIdx)?.id
-    LaunchedEffect(displayEntriesCount, state.items.size, lastItemTail, state.isGenerating, currentLastUserId) {
+    val lastItemTail = timelineItemTailSignature(allItems.lastOrNull())
+    val currentLastUserId = allItems.getOrNull(lastUserIdx)?.id
+    LaunchedEffect(displayEntriesCount, allItems.size, lastItemTail, state.isGenerating, currentLastUserId) {
         if (currentLastUserId != null && currentLastUserId != prevLastUserId) {
             prevLastUserId = currentLastUserId
             onPinnedChange(true)
             onResetUnseen()
         }
-        if (state.items.size > prevItemCount && (!isPinnedToBottom || !isAtBottom)) {
-            onAddUnseen(state.items.size - prevItemCount)
+        if (allItems.size > prevItemCount && (!isPinnedToBottom || !isAtBottom)) {
+            onAddUnseen(allItems.size - prevItemCount)
         }
-        prevItemCount = state.items.size
-        if (totalRowCount > 0 && isPinnedToBottom && !listState.isScrollInProgress) {
-            listState.scrollToItem(totalRowCount - 1, Int.MAX_VALUE)
+        prevItemCount = allItems.size
+        if (isPinnedToBottom && !isUserDragging && !listState.isScrollInProgress) {
+            scrollTimelineToAbsoluteBottom(listState, totalRowCount, animate = false, onProgrammaticDepthDelta)
         }
     }
-}
-
-private fun LazyListState.isScrolledToBottom(): Boolean {
-    val info = layoutInfo
-    val total = info.totalItemsCount
-    if (total <= 0 || !canScrollForward) return true
-    val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return true
-    if (lastVisible.index < total - 1) return false
-    return (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 96
-}
-
-private fun timelineItemTailSignature(last: TimelineItem?): Int = when (last) {
-    is TimelineItem.Chat -> last.body.length + last.thought.length
-    is TimelineItem.Tool -> (last.detail?.length ?: 0) + last.status.length
-    is TimelineItem.Subagent -> (last.summary?.length ?: 0) + last.toolCount * 31 + last.status.hashCode()
-    is TimelineItem.Elicitation -> (last.resolvedLabel?.length ?: 0) + last.fields.size
-    is TimelineItem.Permission -> last.resolvedLabel?.length ?: 0
-    is TimelineItem.SystemDivider -> last.label.length
-    is TimelineItem.SharedMedia -> last.path.length + last.label.length
-    null -> 0
 }
 
 @Composable
@@ -227,6 +236,7 @@ private fun ConnectedEmptyConversation(hostName: String, cwd: String) {
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun TimelineEntriesList(
     state: RedstartUiState,
@@ -234,7 +244,7 @@ private fun TimelineEntriesList(
     listState: LazyListState,
     expansionState: TimelineExpansionState,
     displayEntries: List<TimelineDisplayEntry>,
-    visibleItems: List<TimelineItem>,
+    allItems: List<TimelineItem>,
     lastUserIdx: Int,
     hiddenCount: Int,
     onLoadEarlier: () -> Unit,
@@ -242,7 +252,7 @@ private fun TimelineEntriesList(
     val seenEntryKeys = remember(state.sessionRenderRevision) {
         displayEntries.map { it.stableKey }.toMutableSet()
     }
-    val lastVisibleId = visibleItems.lastOrNull()?.id
+    val lastVisibleId = allItems.lastOrNull()?.id
     val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
         WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
     }

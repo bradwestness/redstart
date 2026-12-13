@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -6,13 +6,12 @@ use tokio::sync::Notify;
 use tracing::{debug, info};
 
 use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method, rpc_ids_equal};
+pub(crate) use crate::agent_live_empty::LiveEmptySessionCache;
 pub(crate) use crate::agent_rpc_waiter::read_bounded_line_lossy;
 
 const REPLAY_RING_CAPACITY: usize = 512;
 const REPLAY_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INIT_PENDING_IDS: usize = 32;
-const MAX_LIVE_EMPTY_SESSIONS: usize = 64;
-const MAX_PENDING_NEW_IDS: usize = 32;
 
 #[derive(Default)]
 struct RingState {
@@ -278,185 +277,32 @@ impl InitCache {
     }
 }
 
-#[derive(Default)]
-struct LiveEmptyState {
-    pending_new_ids: Vec<Value>,
-    pending_config_ids: Vec<(Value, String)>,
-    empty_sessions: HashMap<String, Value>,
-    insertion_order: VecDeque<String>,
+/// RAII guard cancelling a coalesced `initialize` reservation if dropped before completion.
+pub(crate) struct PendingInitGuard<'a> {
+    agent: &'a crate::agent::AgentHandle,
+    init_id: String,
+    armed: bool,
 }
 
-/// Tracks newly created `session/new` sessions that have not yet run a prompt on the current
-/// ACP child process.
-///
-/// Agents like `qwen --acp` (`0.28.0`) hold fresh sessions only in memory until the first prompt
-/// persists a transcript file, causing `session/load` or `session/resume` on an empty session to
-/// fail with `-32023` (`session_writer_unavailable`). Short-circuiting those calls locally with
-/// the cached `session/new` metadata (`models`, `modes`, `configOptions`) keeps reconnects,
-/// refreshes, and agent switches error-free.
-#[derive(Clone, Default)]
-pub(crate) struct LiveEmptySessionCache {
-    inner: Arc<Mutex<LiveEmptyState>>,
+impl<'a> PendingInitGuard<'a> {
+    pub(crate) fn new(agent: &'a crate::agent::AgentHandle, init_id: String) -> Self {
+        Self {
+            agent,
+            init_id,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
-impl LiveEmptySessionCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, LiveEmptyState> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn observe_stdin_line(&self, line: &str) {
-        if !line.contains("\"session/new\"")
-            && !line.contains("\"session/prompt\"")
-            && !line.contains("\"session/close\"")
-            && !line.contains("\"session/set_config_option\"")
-        {
-            return;
+impl Drop for PendingInitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.agent.cancel_pending_init(&self.init_id);
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        let Some(method) = value.get("method").and_then(Value::as_str) else {
-            return;
-        };
-        let mut guard = self.lock();
-        match method {
-            "session/new" => {
-                if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned() {
-                    if guard.pending_new_ids.len() >= MAX_PENDING_NEW_IDS {
-                        guard.pending_new_ids.remove(0);
-                    }
-                    guard.pending_new_ids.push(id);
-                }
-            }
-            "session/prompt" | "session/close" => {
-                if let Some(sid) = value
-                    .get("params")
-                    .and_then(|p| p.get("sessionId"))
-                    .and_then(Value::as_str)
-                {
-                    guard.empty_sessions.remove(sid);
-                    guard.insertion_order.retain(|s| s != sid);
-                }
-            }
-            "session/set_config_option" => {
-                if let Some(id) = value.get("id").filter(|v| !v.is_null()).cloned()
-                    && let Some(sid) = value
-                        .get("params")
-                        .and_then(|p| p.get("sessionId"))
-                        .and_then(Value::as_str)
-                    && guard.empty_sessions.contains_key(sid)
-                {
-                    if guard.pending_config_ids.len() >= MAX_PENDING_NEW_IDS {
-                        guard.pending_config_ids.remove(0);
-                    }
-                    guard.pending_config_ids.push((id, sid.to_owned()));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn observe_stdout_line(&self, line: &str) {
-        {
-            let guard = self.lock();
-            if guard.pending_new_ids.is_empty() && guard.pending_config_ids.is_empty() {
-                return;
-            }
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        if has_jsonrpc_method(&value) {
-            return;
-        }
-        let Some(id) = value.get("id") else {
-            return;
-        };
-        let mut guard = self.lock();
-
-        if let Some(pos) = guard.pending_new_ids.iter().position(|p| p == id) {
-            guard.pending_new_ids.remove(pos);
-            if let Some(result) = value.get("result").filter(|r| r.is_object())
-                && let Some(sid) = result
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            {
-                let sid_owned = sid.to_owned();
-                if !guard.empty_sessions.contains_key(&sid_owned) {
-                    while guard.empty_sessions.len() >= MAX_LIVE_EMPTY_SESSIONS
-                        && let Some(evicted) = guard.insertion_order.pop_front()
-                    {
-                        guard.empty_sessions.remove(&evicted);
-                    }
-                    guard.insertion_order.push_back(sid_owned.clone());
-                }
-                guard.empty_sessions.insert(sid_owned, result.clone());
-            }
-            return;
-        }
-
-        if let Some(pos) = guard.pending_config_ids.iter().position(|(p, _)| p == id) {
-            let (_, sid) = guard.pending_config_ids.remove(pos);
-            if let Some(new_opts) = value
-                .get("result")
-                .and_then(|r| r.get("configOptions"))
-                .filter(|v| v.is_array())
-                && let Some(cached) = guard.empty_sessions.get_mut(&sid)
-                && let Some(obj) = cached.as_object_mut()
-            {
-                obj.insert("configOptions".to_owned(), new_opts.clone());
-            }
-        }
-    }
-
-    pub(crate) fn try_handle_load_or_resume(&self, line: &str) -> Option<String> {
-        if !line.contains("\"session/load\"") && !line.contains("\"session/resume\"") {
-            return None;
-        }
-        let value = serde_json::from_str::<Value>(line).ok()?;
-        let method = value.get("method").and_then(Value::as_str)?;
-        if method != "session/load" && method != "session/resume" {
-            return None;
-        }
-        let id = value.get("id").filter(|v| !v.is_null())?.clone();
-        let sid = value
-            .get("params")
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())?;
-        let mut cached = self.lock().empty_sessions.get(sid)?.clone();
-        if let Some(obj) = cached.as_object_mut() {
-            obj.insert("_redstartLiveEmpty".to_owned(), Value::Bool(true));
-        }
-        debug!(
-            session_id = sid,
-            method, "Short-circuited empty live session restore"
-        );
-        serde_json::to_string(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": cached,
-        }))
-        .ok()
-    }
-
-    pub(crate) fn update_config_options(&self, session_id: &str, config_options: &Value) {
-        if !config_options.is_array() {
-            return;
-        }
-        let mut guard = self.lock();
-        if let Some(cached) = guard.empty_sessions.get_mut(session_id)
-            && let Some(obj) = cached.as_object_mut()
-        {
-            obj.insert("configOptions".to_owned(), config_options.clone());
-        }
-    }
-
-    pub(crate) fn reset(&self) {
-        *self.lock() = LiveEmptyState::default();
     }
 }
 

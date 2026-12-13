@@ -257,6 +257,37 @@ pub fn score_launch_location(
     score
 }
 
+/// Result of collecting and enriching one running agent's session catalog on this host.
+pub(crate) struct RunningAgentCatalog {
+    pub(crate) agent_id: String,
+    pub(crate) agent_label: String,
+    pub(crate) raw_ids: Vec<String>,
+    pub(crate) hidden_ids: Vec<String>,
+    pub(crate) loaded: std::collections::HashSet<String>,
+    pub(crate) merged: Vec<crate::session_catalog::CatalogSessionEntry>,
+}
+
+pub(crate) fn entry_from_catalog(
+    agent_id: &str,
+    agent_label: &str,
+    e: crate::session_catalog::CatalogSessionEntry,
+) -> HostAgentSessionEntry {
+    HostAgentSessionEntry {
+        agent_id: agent_id.to_owned(),
+        agent_label: agent_label.to_owned(),
+        session_id: e.session_id,
+        title: e.title,
+        cwd: e.cwd,
+        updated_at: e.updated_at,
+        pinned: e.pinned,
+        archived: e.archived,
+        active_turn: e.active_turn,
+        live_state: e.live_state,
+        message_count: e.message_count,
+        revision_count: e.revision_count,
+    }
+}
+
 pub(crate) fn sort_unified_sessions(items: &mut [UnifiedSessionItem]) {
     items.sort_by(|a, b| {
         let live_a = crate::session_omp_enrich::live_state_rank(

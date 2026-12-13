@@ -450,7 +450,7 @@ private fun RedstartAppEffects(
     LaunchedEffect(
         drawerState.isOpen,
         state.isConnected,
-        state.activeHostId,
+        state.activeHostId, state.sessionId,
         state.url,
         state.token,
         modals.unifiedFilters.includeArchived,

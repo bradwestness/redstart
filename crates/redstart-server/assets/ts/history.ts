@@ -10,13 +10,8 @@ import * as sessions from '@rs/sessions';
 import * as snap from '@rs/snapshot_merge';
 import * as st from '@rs/state';
 import * as tabStatus from '@rs/tab_status';
-import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
-import {
-  countCompletedAssistantTurns,
-  ensureTurnTelemetryAnchor,
-  fetchSessionTelemetry,
-  needsSessionTelemetryRefresh,
-} from '@rs/turn_telemetry';
+import * as tlView from '@rs/timeline';
+import * as telemetry from '@rs/turn_telemetry';
 import type { ConfigOption, PlanStep, SessionRecord, TimelineItem } from '@rs/types';
 import { applyUsageUpdate, renderUsagePill } from '@rs/usage';
 import { teardownMediaElements } from '@rs/workspace_media';
@@ -120,7 +115,14 @@ function resetSessionView(clearTimeline: boolean): void {
 function activateTurn(sid: string, turn: TurnHint): void {
   const label = turn.label || 'Working…';
   plan.setSessionActiveTurn(sid, label, turn.agent_id || state.activeAgentId);
-  setLiveActivity(label);
+  tlView.setLiveActivity(label);
+}
+
+function showNoticeIfNotDisconnect(prefix: string, err: unknown, fallback: string): void {
+  const msg = getErrorMessage(err, fallback);
+  if (!['Connection switched', 'Disconnected', 'Reconnecting'].includes(msg)) {
+    st.showTransientNotice(`${prefix}: ${msg}`, 4500);
+  }
 }
 
 export function getDefaultMcp(): DefaultMcpServer[] {
@@ -166,18 +168,18 @@ export async function selectSession(
   const cached = state.sessionCache.get(sid) || null;
   const cachedItems = cached ? cached.items.map((it) => ({ ...it })) : [];
   const knownTurn = state.activeTurns.get(sid) || null;
-  const cachedCompleted = countCompletedAssistantTurns(cachedItems, Boolean(knownTurn));
-  ensureTurnTelemetryAnchor(sid, cachedCompleted);
+  const cachedCompleted = telemetry.countCompletedAssistantTurns(cachedItems, Boolean(knownTurn));
+  telemetry.ensureTurnTelemetryAnchor(sid, cachedCompleted);
   clearReplayState(false, []);
   resetSessionView(false);
   plan.restoreDraft(sid);
   void appHooks.fetchSessionQueue(sid);
   let telemetrySettled = false;
-  void fetchSessionTelemetry(sid).finally(() => {
+  void telemetry.fetchSessionTelemetry(sid).finally(() => {
     telemetrySettled = true;
   });
   state.isReplaying = true;
-  setLiveActivity(isWsOpen(ws) && knownTurn ? (knownTurn.label || 'Working…') : null);
+  tlView.setLiveActivity(isWsOpen(ws) && knownTurn ? (knownTurn.label || 'Working…') : null);
   const titleEl = $('rs-session-title');
   if (titleEl) {
     titleEl.textContent = (title || tabStatus.getSessionDisplayTitle(sid)) ||
@@ -188,10 +190,12 @@ export async function selectSession(
   const tl = $('rs-timeline');
   tl?.classList.remove('is-loading');
   if (cached) {
-    state.items = cached.items.map((it) => ({ ...it }));
-    state.planSteps = cached.planSteps.map((step) => ({ ...step }));
-    state.usage = cached.usage ? { ...cached.usage } : null;
-    state.isPinnedToBottom = cached.isPinnedToBottom;
+    Object.assign(state, {
+      items: cached.items.map((it) => ({ ...it })),
+      planSteps: cached.planSteps.map((step) => ({ ...step })),
+      usage: cached.usage ? { ...cached.usage } : null,
+      isPinnedToBottom: cached.isPinnedToBottom,
+    });
     cached.expandedDetails?.forEach((k) => state.expandedDetails.add(k));
     cached.expandedTopLevelDetails?.forEach((k) => state.expandedTopLevelDetails.add(k));
     if (cached.configOptions?.length) {
@@ -200,18 +204,22 @@ export async function selectSession(
     }
     renderUsagePill();
     plan.renderPlanBar();
-    renderTimeline(true);
-    if (tl && !cached.isPinnedToBottom) {
-      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
-      tl.scrollTop = cached.scrollTop;
+    tlView.renderTimeline(true);
+    if (tl) {
+      if (!cached.isPinnedToBottom) {
+        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+        tl.scrollTop = cached.scrollTop;
+      }
+      tlView.resetTimelineScrollTracking(tl);
     }
   } else {
     resetSessionView(true);
     if (tl) {
       teardownMediaElements(tl);
-      tl.innerHTML = renderTimelineLoadingShimmer();
+      tl.innerHTML = tlView.renderTimelineLoadingShimmer();
       state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
       tl.scrollTop = tl.scrollHeight;
+      tlView.resetTimelineScrollTracking(tl);
     }
     const bar = $('rs-live-progress');
     if (bar) bar.hidden = false;
@@ -281,29 +289,26 @@ export async function selectSession(
       : (snapshot ? (snapshot.active_turn || null) : liveTurn);
     const wsOpen = isWsOpen(ws);
     if (!wsOpen) {
-      setLiveActivity(null);
+      tlView.setLiveActivity(null);
       const bar = $('rs-live-progress');
       if (bar) bar.hidden = true;
     } else if (activeTurn) {
       activateTurn(sid, activeTurn);
     } else if (hasPendingInput(sid)) {
-      setLiveActivity('Waiting for input…');
+      tlView.setLiveActivity('Waiting for input…');
     } else if (state.localPromptSessions.has(sid)) {
-      setLiveActivity(liveTurn?.label || 'Working…');
+      tlView.setLiveActivity(liveTurn?.label || 'Working…');
     } else {
       if (snapshot && !activeTurnsChanged && !hadLiveWs && state.activeTurns.has(sid)) {
         plan.clearSessionActiveTurn(sid);
       }
-      setLiveActivity(null);
+      tlView.setLiveActivity(null);
       const bar = $('rs-live-progress');
       if (bar && !state.isGenerating) bar.hidden = true;
       if (!snapshot || hadLiveWs || activeTurnsChanged) void plan.syncActiveTurns();
     }
     if (openErr && wsOpen) {
-      const msg = getErrorMessage(openErr, 'Could not load session');
-      if (!['Connection switched', 'Disconnected', 'Reconnecting'].includes(msg)) {
-        st.showTransientNotice(`Could not load session: ${msg}`, 4500);
-      }
+      showNoticeIfNotDisconnect('Could not load session', openErr, 'Could not load session');
     }
     const curTitleEl = $('rs-session-title');
     if (curTitleEl?.textContent === 'Loading…') {
@@ -313,13 +318,14 @@ export async function selectSession(
     plan.renderPlanBar();
     if (
       snapshot && telemetrySettled &&
-      needsSessionTelemetryRefresh(
+      telemetry.needsSessionTelemetryRefresh(
         sid,
         cachedCompleted,
-        countCompletedAssistantTurns(state.items, state.isGenerating),
+        telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
       )
-    ) void fetchSessionTelemetry(sid);
-    renderTimeline(!cached);
+    ) void telemetry.fetchSessionTelemetry(sid);
+    tlView.renderTimeline(!cached);
+    if (state.isPinnedToBottom) tlView.syncTimelinePinnedBottom();
     appHooks.syncComposerActionButton();
     plan.saveSessionCache();
     void appHooks.refreshInspector();
@@ -350,10 +356,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
     if (!newId) throw new Error('Server did not return a session ID');
   } catch (err) {
     if (startLoadSeq === state.loadSeq && state.ws === ws) {
-      const msg = getErrorMessage(err, 'Could not start session');
-      if (!['Connection switched', 'Disconnected', 'Reconnecting'].includes(msg)) {
-        st.showTransientNotice(`New session failed: ${msg}`, 4500);
-      }
+      showNoticeIfNotDisconnect('New session failed', err, 'Could not start session');
       if (!state.openSessionPromise) {
         const titleEl = $('rs-session-title');
         const wasLoading = Boolean(state.isReplaying || titleEl?.textContent === 'Loading…');
@@ -362,7 +365,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
         if (bar && !state.isGenerating) bar.hidden = true;
         if (wasLoading && !state.sessionId) {
           if (titleEl?.textContent === 'Loading…') titleEl.textContent = 'New session';
-          renderTimeline();
+          tlView.renderTimeline();
         }
       }
     }
@@ -372,7 +375,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
   const seq = ++state.loadSeq;
   clearReplayState();
   applySessionCwd(nextCwd);
-  setLiveActivity(null);
+  tlView.setLiveActivity(null);
   if (Array.isArray(res?.availableCommands)) applyInlineAvailableCommands(res.availableCommands);
   state.sessionId = newId;
   state.replayUsage = null;
@@ -384,11 +387,17 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
   const titleEl = $('rs-session-title');
   if (titleEl) titleEl.textContent = 'New session';
   tabStatus.syncTabStatus();
-  sessions.upsertLocalSession(newId, { cwd: state.cwd, title: null }, true);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  sessions.upsertLocalSession(newId, {
+    cwd: state.cwd,
+    title: null,
+    liveState: 'live_local',
+    updated_at: nowSecs,
+  }, true);
   persistActive(newId);
-  await sessions.refreshSessions();
+  await sessions.refreshSessions(true);
   if (seq !== state.loadSeq || state.ws !== ws) return newId;
-  renderTimeline(true);
+  tlView.renderTimeline(true);
   void appHooks.refreshInspector();
   return newId;
 }
@@ -418,8 +427,8 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
     const hadLiveWs = (state.wsLiveEventSeq || 0) !== wsSeq;
     const activeTurnsChanged = (state.activeTurnsSeq || 0) !== activeSeq;
     const hasLocalPrompt = state.localPromptSessions.has(sid);
-    const prevCompleted = countCompletedAssistantTurns(state.items, state.isGenerating);
-    ensureTurnTelemetryAnchor(sid, prevCompleted);
+    const prevCompleted = telemetry.countCompletedAssistantTurns(state.items, state.isGenerating);
+    telemetry.ensureTurnTelemetryAnchor(sid, prevCompleted);
     let changed = false;
     if (!hadLiveWs && !hasLocalPrompt) {
       const pruned = hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending);
@@ -458,16 +467,16 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
       }
     } else if (!hasLocalPrompt && !hadLiveWs && !activeTurnsChanged && !hasPendingInput(sid)) {
       if (state.activeTurns.has(sid)) plan.clearSessionActiveTurn(sid);
-      setLiveActivity(null);
+      tlView.setLiveActivity(null);
     }
     if (
-      needsSessionTelemetryRefresh(
+      telemetry.needsSessionTelemetryRefresh(
         sid,
         prevCompleted,
-        countCompletedAssistantTurns(state.items, state.isGenerating),
+        telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
       )
     ) {
-      void fetchSessionTelemetry(sid);
+      void telemetry.fetchSessionTelemetry(sid);
     }
     if (changed) {
       st.scheduleRenderTimeline();
@@ -487,6 +496,4 @@ export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
   }
 }
 
-appHooks.selectSession = selectSession;
-appHooks.startNewSession = startNewSession;
-appHooks.refreshCurrentSessionSnapshotSilently = refreshCurrentSessionSnapshotSilently;
+Object.assign(appHooks, { selectSession, startNewSession, refreshCurrentSessionSnapshotSilently });

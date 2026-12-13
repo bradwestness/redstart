@@ -294,7 +294,10 @@ export function hydrateSvgCard(
       card.dataset.svgReady = '0';
     }
     applySvgCardView(card);
-    if (card.dataset.svgReady === '1') appHooks.evaluateNudgesSoon(700);
+    if (card.dataset.svgReady === '1') {
+      appHooks.syncTimelinePinnedBottom();
+      appHooks.evaluateNudgesSoon(700);
+    }
   });
 }
 

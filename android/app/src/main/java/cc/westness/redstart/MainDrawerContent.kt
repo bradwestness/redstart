@@ -51,6 +51,8 @@ internal fun MainDrawerContent(
         state.sessionSearchQuery,
         state.searchSnippets,
         state.sessions,
+        state.sessionId,
+        state.sessionCatalogMeta,
         state.pinnedSessionIds,
         state.archivedSessionIds,
         state.activeTurns,
@@ -253,47 +255,81 @@ private fun selectUnifiedSession(
     if (!ok) vm.openHostManager()
 }
 
-private fun buildUnifiedDrawerSessions(
+private fun toLocalUnifiedSessionUi(
+    state: RedstartUiState,
+    session: SessionInfo,
+    hostId: String,
+    hostName: String,
+    activeLabel: String,
+    nowSecs: Long,
+): UnifiedSessionUi {
+    val meta = state.sessionCatalogMeta[session.id]
+    val localLive = meta?.liveState ?: if (session.id == state.sessionId && state.isConnected) "live_local" else null
+    return UnifiedSessionUi(
+        hostId = hostId,
+        hostName = hostName,
+        hostWebUrl = "",
+        hostWsUrl = state.url,
+        isSelf = true,
+        agentId = state.activeAgentId.orEmpty(),
+        agentLabel = activeLabel,
+        sessionId = session.id,
+        title = session.title,
+        cwd = session.cwd,
+        updatedAt = meta?.updatedAt?.takeIf { it > 0L } ?: nowSecs,
+        pinned = session.id in state.pinnedSessionIds,
+        archived = session.id in state.archivedSessionIds,
+        activeTurnLabel = state.activeTurns[session.id]?.label,
+        liveState = localLive,
+    )
+}
+
+private fun overlaySnapshotWithLocalSessions(
+    state: RedstartUiState,
+    snap: FleetSessionsSnapshotUi,
+    activeLabel: String,
+    nowSecs: Long,
+): List<UnifiedSessionUi> {
+    val seenSelf = HashSet<String>(snap.sessions.size)
+    val overlaid = snap.sessions.mapTo(ArrayList(snap.sessions.size + state.sessions.size)) { item ->
+        val isActiveAgentRow = item.isSelf &&
+            (state.activeAgentId.isNullOrBlank() || item.agentId == state.activeAgentId)
+        if (!isActiveAgentRow) return@mapTo item
+        seenSelf.add(item.sessionId)
+        val localMeta = state.sessionCatalogMeta[item.sessionId]
+        val localLive = item.liveState
+            ?: localMeta?.liveState
+            ?: if (item.sessionId == state.sessionId && state.isConnected) "live_local" else null
+        item.copy(
+            pinned = item.sessionId in state.pinnedSessionIds,
+            archived = item.sessionId in state.archivedSessionIds,
+            activeTurnLabel = state.activeTurns[item.sessionId]?.label ?: item.activeTurnLabel,
+            liveState = localLive,
+        )
+    }
+    val hostId = snap.selfHostId.ifBlank { state.activeHostId.ifBlank { "self" } }
+    val hostName = snap.selfHostName.ifBlank { state.hostName.ifBlank { "This host" } }
+    for (s in state.sessions) {
+        if (s.id.isBlank() || !seenSelf.add(s.id)) continue
+        overlaid.add(0, toLocalUnifiedSessionUi(state, s, hostId, hostName, activeLabel, nowSecs))
+    }
+    return overlaid
+}
+
+internal fun buildUnifiedDrawerSessions(
     state: RedstartUiState,
     snap: FleetSessionsSnapshotUi?,
     filters: UnifiedFilterState,
 ): List<UnifiedSessionUi> {
+    val activeLabel = state.availableAgents.firstOrNull { it.id == state.activeAgentId }?.label
+        ?: state.activeAgentId.orEmpty()
+    val nowSecs = System.currentTimeMillis() / 1000L
     val base = if (snap != null) {
-        snap.sessions.map { item ->
-            val isActiveAgentRow = item.isSelf &&
-                (state.activeAgentId.isNullOrBlank() || item.agentId == state.activeAgentId)
-            if (!isActiveAgentRow) {
-                item
-            } else {
-                item.copy(
-                    pinned = item.sessionId in state.pinnedSessionIds,
-                    archived = item.sessionId in state.archivedSessionIds,
-                    activeTurnLabel = state.activeTurns[item.sessionId]?.label ?: item.activeTurnLabel,
-                )
-            }
-        }
+        overlaySnapshotWithLocalSessions(state, snap, activeLabel, nowSecs)
     } else {
-        val activeLabel = state.availableAgents.firstOrNull { it.id == state.activeAgentId }?.label
-            ?: state.activeAgentId.orEmpty()
-        state.sessions.map { s ->
-            UnifiedSessionUi(
-                hostId = state.activeHostId.ifBlank { "self" },
-                hostName = state.hostName.ifBlank { "This host" },
-                hostWebUrl = "",
-                hostWsUrl = state.url,
-                isSelf = true,
-                agentId = state.activeAgentId.orEmpty(),
-                agentLabel = activeLabel,
-                sessionId = s.id,
-                title = s.title,
-                cwd = s.cwd,
-                updatedAt = state.sessionCatalogMeta[s.id]?.updatedAt ?: 0L,
-                pinned = s.id in state.pinnedSessionIds,
-                archived = s.id in state.archivedSessionIds,
-                activeTurnLabel = state.activeTurns[s.id]?.label,
-                liveState = state.sessionCatalogMeta[s.id]?.liveState,
-            )
-        }
+        val hostId = state.activeHostId.ifBlank { "self" }
+        val hostName = state.hostName.ifBlank { "This host" }
+        state.sessions.map { s -> toLocalUnifiedSessionUi(state, s, hostId, hostName, activeLabel, nowSecs) }
     }
     return UnifiedMenuLogic.filterSessions(base, filters, state.sessionSearchQuery, state.searchSnippets)
 }

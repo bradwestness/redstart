@@ -14,6 +14,7 @@ import { $, escapeHtml, getBasePrefix, getErrorMessage, isRecord, lucideSvg } fr
 import {
   clearSessionActiveTurn,
   renderPlanBar,
+  saveDraft,
   setSessionActiveTurn,
   syncActiveTurns,
   updateJumpLatestBtn,
@@ -106,6 +107,7 @@ export async function fetchSessionQueue(sid: string | null): Promise<void> {
 export async function enqueuePrompt(sid: string | null, entry: QueuePromptEntry): Promise<void> {
   appHooks.markNudgeUsed('prompt_queue');
   if (!sid || appHooks.isHardIncompatibleServer()) return;
+  const originAgentId = state.activeAgentId;
   const { blocks, combinedText, attachCount } = buildQueueBlocks(entry);
   const displayLabel = (entry.text || '').replace(/\s+/g, ' ').trim() ||
     (attachCount === 1 ? '[1 attachment]' : `[${attachCount} attachments]`);
@@ -125,7 +127,7 @@ export async function enqueuePrompt(sid: string | null, entry: QueuePromptEntry)
   try {
     const created = await apiPost<unknown>('/api/queue', {
       session_id: sid,
-      agent_id: state.activeAgentId || '',
+      agent_id: originAgentId || '',
       cwd: state.cwd || '.',
       text: combinedText || entry.text || '',
       blocks,
@@ -168,7 +170,13 @@ export async function enqueuePrompt(sid: string | null, entry: QueuePromptEntry)
       void syncActiveTurns();
     }
     if (!wasCancelled) {
-      restoreFailedComposerDraft(entry.text || '', entry.images || [], entry.files || [], sid);
+      restoreFailedComposerDraft(
+        entry.text || '',
+        entry.images || [],
+        entry.files || [],
+        sid,
+        originAgentId,
+      );
       showTransientNotice(`Queue failed: ${getErrorMessage(err, 'Could not queue prompt')}`, 4500);
     }
   }
@@ -205,6 +213,7 @@ export async function removeQueuedPrompt(sid: string | null, id: string): Promis
 }
 
 export async function editQueuedPrompt(sid: string | null, id: string): Promise<void> {
+  const originAgentId = state.activeAgentId;
   const q = getSessionQueue(sid);
   const idx = q.findIndex((item) => item.id === id);
   if (idx < 0) return;
@@ -256,15 +265,18 @@ export async function editQueuedPrompt(sid: string | null, id: string): Promise<
       return;
     }
   }
-  if (state.sessionId !== sid) {
+  const switchedAgent = originAgentId != null && state.activeAgentId != null &&
+    state.activeAgentId !== originAgentId;
+  if (state.sessionId !== sid || switchedAgent) {
     if (sid) {
       const prev = state.drafts.get(sid) || { text: '', images: [], files: [] };
-      state.drafts.set(sid, {
+      saveDraft(sid, {
         text: restoredText && prev.text.trim()
           ? `${restoredText}\n${prev.text}`
           : (restoredText || prev.text),
         images: prev.images.concat(restoredImages),
         files: prev.files.concat(restoredFiles),
+        agentId: prev.agentId ?? originAgentId,
       });
     }
     return;

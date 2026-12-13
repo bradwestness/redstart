@@ -249,13 +249,30 @@ object SessionHostApi {
         current: RedstartUiState,
         catalog: SessionCatalogUi,
         mergedSessions: List<SessionInfo>,
-    ): RedstartUiState = current.copy(
-        sessions = mergedSessions,
-        pinnedSessionIds = catalog.pinnedIds,
-        archivedSessionIds = catalog.archivedIds,
-        activeTurns = catalog.activeTurns,
-        sessionCatalogMeta = catalog.sessionMeta,
-    )
+    ): RedstartUiState {
+        val activeSid = current.sessionId
+        val mergedMeta = if (
+            !activeSid.isNullOrBlank() &&
+            activeSid !in catalog.sessionMeta &&
+            mergedSessions.any { it.id == activeSid }
+        ) {
+            val prevMeta = current.sessionCatalogMeta[activeSid]
+            val fallback = SessionCatalogMetaUi(
+                updatedAt = prevMeta?.updatedAt?.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L),
+                liveState = prevMeta?.liveState ?: if (current.isConnected) "live_local" else null,
+            )
+            catalog.sessionMeta + (activeSid to fallback)
+        } else {
+            catalog.sessionMeta
+        }
+        return current.copy(
+            sessions = mergedSessions,
+            pinnedSessionIds = catalog.pinnedIds,
+            archivedSessionIds = catalog.archivedIds,
+            activeTurns = catalog.activeTurns,
+            sessionCatalogMeta = mergedMeta,
+        )
+    }
 
     fun appendLiveDeltas(
         base: List<TimelineItem>,

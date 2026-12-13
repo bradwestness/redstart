@@ -33,12 +33,33 @@ interface NoticePillElement extends HTMLElement {
   _rsNoticeTimer?: ReturnType<typeof setTimeout>;
 }
 let pendingScrollRaf: number | null = null;
+let scrollTrackTop = 0;
+let scrollTrackHeight = 0;
+let scrollUserUp = false;
+let timelineResizeObserver: ResizeObserver | null = null;
 
 function clearPendingScrollRaf(): void {
   if (pendingScrollRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
     globalThis.cancelAnimationFrame(pendingScrollRaf);
   }
   pendingScrollRaf = null;
+}
+
+export function resetTimelineScrollTracking(el?: HTMLElement | null): void {
+  const tl = el ?? $('rs-timeline');
+  scrollUserUp = false;
+  if (!tl) return;
+  scrollTrackTop = tl.scrollTop;
+  scrollTrackHeight = tl.scrollHeight;
+}
+
+export function syncTimelinePinnedBottom(force = false): void {
+  const tl = $('rs-timeline');
+  if (!tl || (!force && (!state.isPinnedToBottom || scrollUserUp))) return;
+  state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
+  tl.scrollTop = tl.scrollHeight;
+  scrollTrackTop = tl.scrollTop;
+  scrollTrackHeight = tl.scrollHeight;
 }
 
 function getSeenTimelineKeys(): Set<string> {
@@ -293,9 +314,12 @@ export function renderTimeline(forceReset = false): void {
   }
   if (state.isPinnedToBottom) {
     if (forceReset) {
+      scrollUserUp = false;
       state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
     }
     el.scrollTop = el.scrollHeight;
+    scrollTrackTop = el.scrollTop;
+    scrollTrackHeight = el.scrollHeight;
     if (
       forceReset &&
       !state.isGenerating &&
@@ -310,19 +334,19 @@ export function renderTimeline(forceReset = false): void {
         if (
           !state.isPinnedToBottom ||
           state.isGenerating ||
+          scrollUserUp ||
           state.sessionId !== snapSid ||
           state.loadSeq !== snapLoadSeq
         ) {
           return;
         }
-        const cur = $('rs-timeline');
-        if (!cur) return;
-        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
-        cur.scrollTop = cur.scrollHeight;
+        syncTimelinePinnedBottom(true);
       });
     }
   } else {
     restoreTimelineAnchor(el, anchor, prevScrollTop);
+    scrollTrackTop = el.scrollTop;
+    scrollTrackHeight = el.scrollHeight;
   }
   appHooks.updateJumpLatestBtn();
   renderChangesPill();
@@ -398,52 +422,58 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
   if (typeof globalThis.addEventListener === 'function') {
     globalThis.addEventListener('resize', syncTimelineGutter, { passive: true });
   }
-  let lastTop = tl.scrollTop;
-  let lastScrollHeight = tl.scrollHeight;
-  let userScrolledUp = false;
+  resetTimelineScrollTracking(tl);
   const markUserScrollUp = (): void => {
-    userScrolledUp = true;
+    scrollUserUp = true;
     state.autoScrollingUntil = 0;
     clearPendingScrollRaf();
   };
   tl.addEventListener('wheel', (ev: Event) => {
     const dy = (ev as WheelEvent).deltaY;
     if (dy < 0) markUserScrollUp();
-    else if (dy > 0) userScrolledUp = false;
+    else if (dy > 0) scrollUserUp = false;
   }, { passive: true });
   tl.addEventListener('touchstart', markUserScrollUp, { passive: true });
+  tl.addEventListener('load', () => {
+    if (state.isPinnedToBottom && !scrollUserUp) syncTimelinePinnedBottom();
+  }, true);
+  if (typeof ResizeObserver === 'function') {
+    timelineResizeObserver?.disconnect();
+    timelineResizeObserver = new ResizeObserver(() => {
+      if (state.isPinnedToBottom && !scrollUserUp) syncTimelinePinnedBottom();
+    });
+    timelineResizeObserver.observe(tl);
+  }
   tl.addEventListener('scroll', () => {
     const curTop = tl.scrollTop;
     const curHeight = tl.scrollHeight;
-    const scrolledUp = curTop < lastTop;
-    const contentGrew = curHeight > lastScrollHeight;
+    const scrolledUp = curTop < scrollTrackTop;
+    const contentGrew = curHeight > scrollTrackHeight;
     const near = curHeight - curTop - tl.clientHeight <= 48;
-    if (scrolledUp && !near && state.isPinnedToBottom) {
-      lastTop = curTop;
-      lastScrollHeight = curHeight;
-      userScrolledUp = false;
+    const inAutoWindow = Date.now() < state.autoScrollingUntil;
+    if (scrolledUp && !near && state.isPinnedToBottom && (scrollUserUp || !inAutoWindow)) {
+      scrollTrackTop = curTop;
+      scrollTrackHeight = curHeight;
+      scrollUserUp = false;
       state.autoScrollingUntil = 0;
       clearPendingScrollRaf();
       state.isPinnedToBottom = false;
       onUpdateJumpLatest();
       return;
     }
-    if (Date.now() < state.autoScrollingUntil) {
-      lastTop = curTop;
-      lastScrollHeight = curHeight;
+    if (inAutoWindow) {
+      scrollTrackTop = curTop;
+      scrollTrackHeight = curHeight;
       return;
     }
-    const grewWhilePinned = contentGrew && curTop >= lastTop && !userScrolledUp;
-    lastTop = curTop;
-    lastScrollHeight = curHeight;
+    const grewWhilePinned = contentGrew && curTop >= scrollTrackTop && !scrollUserUp;
+    scrollTrackTop = curTop;
+    scrollTrackHeight = curHeight;
     if (state.isPinnedToBottom && !near && grewWhilePinned) {
-      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 200);
-      tl.scrollTop = tl.scrollHeight;
-      lastTop = tl.scrollTop;
-      lastScrollHeight = tl.scrollHeight;
+      syncTimelinePinnedBottom(true);
       return;
     }
-    if (near) userScrolledUp = false;
+    if (near) scrollUserUp = false;
     if (near === state.isPinnedToBottom) return;
     state.isPinnedToBottom = near;
     if (near) state.unseenUpdates = 0;
@@ -460,5 +490,6 @@ export function renderTimelineLoadingShimmer(): string {
 }
 
 appHooks.renderTimeline = renderTimeline;
+appHooks.syncTimelinePinnedBottom = syncTimelinePinnedBottom;
 appHooks.setLiveActivity = setLiveActivity;
 appHooks.renderTimelineLoadingShimmer = renderTimelineLoadingShimmer;

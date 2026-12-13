@@ -15,7 +15,9 @@ pub use crate::agent_auto_close::{BgSessionCreateGuard, SessionOpenGuard};
 use crate::agent_canonical::CanonicalSessionTracker;
 use crate::agent_interactive::AgentInteractiveTracker;
 use crate::agent_rpc_waiter::{PendingRpcMap, PreemptKind, PreemptRx, SessionPreemptTracker};
-use crate::agent_state::{EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache};
+use crate::agent_state::{
+    EventRingBuffer, InitAttempt, InitCache, LiveEmptySessionCache, PendingInitGuard,
+};
 #[cfg(test)]
 pub(crate) use crate::agent_supervisor::SupervisorState;
 use crate::agent_supervisor::{SpawnTarget, SupervisorState as SupState, supervise_agent};
@@ -70,27 +72,6 @@ pub struct AgentHandle {
     client_prompt_permits: Arc<Semaphore>,
     auto_close: AutoCloseCoordinator,
     last_restart: Arc<Mutex<Option<Instant>>>,
-}
-
-/// RAII guard cancelling a coalesced `initialize` reservation if dropped before completion.
-pub(crate) struct PendingInitGuard<'a> {
-    agent: &'a AgentHandle,
-    init_id: String,
-    armed: bool,
-}
-
-impl PendingInitGuard<'_> {
-    pub(crate) fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PendingInitGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.agent.cancel_pending_init(&self.init_id);
-        }
-    }
 }
 
 impl AgentHandle {
@@ -296,17 +277,13 @@ impl AgentHandle {
             .update_config_options(session_id, config_options);
     }
 
-    /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID, sends `line`,
-    /// and waits for the matching JSON-RPC response without being vulnerable to broadcast lag.
     /// Returns a cancellation-safe RAII guard for a coalesced `initialize` reservation.
     pub(crate) fn guard_pending_init(&self, init_id: String) -> PendingInitGuard<'_> {
-        PendingInitGuard {
-            agent: self,
-            init_id,
-            armed: true,
-        }
+        PendingInitGuard::new(self, init_id)
     }
 
+    /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID, sends `line`,
+    /// and waits for the matching JSON-RPC response without being vulnerable to broadcast lag.
     pub async fn call_internal_rpc(
         &self,
         req_id: &str,
@@ -627,8 +604,15 @@ impl AgentHandle {
     }
     /// Returns the authoritative `cwd` reported by this agent for `session_id`, if known.
     #[must_use]
+    pub(crate) fn live_empty(&self) -> &LiveEmptySessionCache {
+        &self.live_empty
+    }
+
+    #[must_use]
     pub fn session_cwd(&self, session_id: &str) -> Option<String> {
-        self.canonical.session_cwd(session_id)
+        self.canonical
+            .session_cwd(session_id)
+            .or_else(|| self.live_empty.session_cwd(session_id))
     }
 
     /// Returns unique known session/workspace `cwd`s tracked by this agent (most recent first).
@@ -837,6 +821,7 @@ impl AgentHandle {
 
     /// Protects a newly created user session (`session/new`, `/create`, `/handoff`) from auto-close.
     pub fn note_user_session_created(&self, session_id: &str) {
+        self.live_empty.mark_user_created(session_id);
         self.auto_close.note_session_created(session_id);
     }
 
@@ -912,13 +897,21 @@ impl AgentHandle {
                             .collect(),
                         None => HashSet::new(),
                     };
-                    for sid in candidates.into_iter().take(AUTO_CLOSE_MAX_PER_PASS) {
-                        if !self.is_running() || *self.child_generation().borrow() != start_gen {
+                    let mut attempted = 0usize;
+                    for sid in candidates {
+                        if attempted >= AUTO_CLOSE_MAX_PER_PASS
+                            || !self.is_running()
+                            || *self.child_generation().borrow() != start_gen
+                        {
                             break;
                         }
-                        if queued.contains(&sid) || self.auto_close.is_protected(&sid) {
+                        if queued.contains(&sid)
+                            || self.auto_close.is_protected(&sid)
+                            || self.live_empty.is_user_live_empty(&sid)
+                        {
                             continue;
                         }
+                        attempted += 1;
                         let _ = self.close_session_if_idle(start_turn_gen, &sid, None).await;
                     }
                 }
@@ -1005,8 +998,7 @@ impl AgentHandle {
     /// Signals the supervisor to terminate the current ACP child process and immediately respawn
     /// it (reloading `agent.env` / `agent.<id>.env` without restarting `redstart-server`).
     pub fn restart(&self) {
-        let next = self.restart_tx.borrow().wrapping_add(1);
-        self.restart_tx.send_replace(next);
+        self.restart_tx.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Triggers [`Self::restart`] if at least `cooldown` has elapsed since the previous restart;
@@ -1043,7 +1035,7 @@ impl AgentHandle {
 }
 
 fn check_single_line(line: &str) -> Result<()> {
-    if line.contains('\n') || line.contains('\r') {
+    if line.contains(['\n', '\r']) {
         Err(anyhow!(
             "refusing to write multi-line payload to NDJSON ACP stdin"
         ))
