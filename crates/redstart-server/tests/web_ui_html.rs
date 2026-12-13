@@ -1460,6 +1460,36 @@ fn compiled_web_css_aligns_timeline_plan_bar_and_composer_dock() {
         tl_rule.contains("var(--rs-content-gutter)"),
         ".rs-timeline must share --rs-content-gutter horizontal padding: {tl_rule}"
     );
+    for (selector, must_have, must_not) in [
+        (
+            ".rs-timeline-divider {",
+            "margin-block: 0.45rem;",
+            "margin:",
+        ),
+        (".rs-tool-card {", "margin-block: 0;", "margin:"),
+        (
+            ".rs-perm-card {",
+            "max-width: var(--rs-content-max);",
+            "max-width: 680px;",
+        ),
+    ] {
+        let start = css
+            .find(selector)
+            .unwrap_or_else(|| panic!("missing {selector} rule"));
+        let end = css[start..]
+            .find('}')
+            .map(|i| start + i)
+            .expect("unclosed rule");
+        let rule = &css[start..=end];
+        assert!(
+            rule.contains(must_have),
+            "{selector} must align with the timeline column ({must_have}): {rule}"
+        );
+        assert!(
+            !rule.contains(must_not),
+            "{selector} must not override timeline alignment ({must_not}): {rule}"
+        );
+    }
     for selector in [".rs-plan-bar {", ".rs-composer-dock {"] {
         let start = css
             .find(selector)

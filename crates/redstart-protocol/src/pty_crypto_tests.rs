@@ -148,6 +148,7 @@ fn deterministic_vector_for_webcrypto_interop() {
         .expect("seal");
     let wire_b64 = BASE64.encode(&wire);
     // Pinned cross-implementation vector identical to `assets/ts/tests/pty_crypto.test.ts`.
+    assert_eq!(wire_b64, "AAAAAAAAAACoMCQeEmcSV8lQHeZmxtPHj99KlEAaPlHkEc/c");
     assert_eq!(
         server.open_frame(&wire).expect("open"),
         PtyFrame::Data(b"echo secret".to_vec())
