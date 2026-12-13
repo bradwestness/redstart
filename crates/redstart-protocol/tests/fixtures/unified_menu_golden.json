@@ -1,0 +1,269 @@
+{
+  "live_rank_cases": [
+    { "has_active_turn": true, "live_state": null, "expected_rank": 2, "expected_live": true },
+    { "has_active_turn": false, "live_state": "active_turn", "expected_rank": 2, "expected_live": true },
+    { "has_active_turn": false, "live_state": "live_local", "expected_rank": 1, "expected_live": true },
+    { "has_active_turn": false, "live_state": "live_external", "expected_rank": 1, "expected_live": true },
+    { "has_active_turn": false, "live_state": "idle", "expected_rank": 0, "expected_live": false },
+    { "has_active_turn": false, "live_state": null, "expected_rank": 0, "expected_live": false }
+  ],
+  "folder_name_cases": [
+    { "cwd": "/var/home/brad/source/repos/redstart", "expected": "redstart" },
+    { "cwd": "/var/home/brad/source/repos/redstart///", "expected": "redstart" },
+    { "cwd": "C:\\Users\\brad\\repos\\redstart\\", "expected": "redstart" },
+    { "cwd": "/", "expected": "" },
+    { "cwd": "   ", "expected": "" },
+    { "cwd": null, "expected": "" }
+  ],
+  "title_cases": [
+    {
+      "title": "  Fix diff alignment  ",
+      "cwd": "/home/brad/repos/redstart",
+      "session_id": "550e8400-e29b-41d4-a716-446655440000",
+      "expected": "Fix diff alignment"
+    },
+    {
+      "title": "550e8400-e29b-41d4-a716-446655440000",
+      "cwd": "/home/brad/repos/redstart/",
+      "session_id": "550e8400-e29b-41d4-a716-446655440000",
+      "expected": "redstart"
+    },
+    {
+      "title": "550E8400-E29B-41D4-A716-446655440000",
+      "cwd": null,
+      "session_id": "sess-readable-42",
+      "expected": "sess-readable-42"
+    },
+    {
+      "title": "",
+      "cwd": "",
+      "session_id": "550e8400-e29b-41d4-a716-446655440000",
+      "expected": "Untitled session"
+    },
+    {
+      "title": null,
+      "cwd": "C:\\work\\ferrous\\",
+      "session_id": "550e8400-e29b-41d4-a716-446655440000",
+      "expected": "ferrous"
+    }
+  ],
+  "short_age_cases": [
+    { "epoch_secs": 0, "now_ms": 1700000000000, "expected": "" },
+    { "epoch_secs": -5, "now_ms": 1700000000000, "expected": "" },
+    { "epoch_secs": 1700000050, "now_ms": 1700000000000, "expected": "now" },
+    { "epoch_secs": 1699999941, "now_ms": 1700000000000, "expected": "now" },
+    { "epoch_secs": 1699999940, "now_ms": 1700000000000, "expected": "1m" },
+    { "epoch_secs": 1699996401, "now_ms": 1700000000000, "expected": "59m" },
+    { "epoch_secs": 1699996400, "now_ms": 1700000000000, "expected": "1h" },
+    { "epoch_secs": 1699913601, "now_ms": 1700000000000, "expected": "23h" },
+    { "epoch_secs": 1699913600, "now_ms": 1700000000000, "expected": "1d" },
+    { "epoch_secs": 1699740800, "now_ms": 1700000000000, "expected": "3d" }
+  ],
+  "repo_grouping_cases": [
+    {
+      "git_remote": "https://github.com/bradwestness/redstart.git",
+      "fallback_name": "redstart",
+      "expected": "git:github.com/bradwestness/redstart"
+    },
+    {
+      "git_remote": "git@github.com:BradWestness/Redstart.git",
+      "fallback_name": "redstart",
+      "expected": "git:github.com/bradwestness/redstart"
+    },
+    {
+      "git_remote": "ssh://git@github.com/bradwestness/redstart/",
+      "fallback_name": "redstart",
+      "expected": "git:github.com/bradwestness/redstart"
+    },
+    {
+      "git_remote": null,
+      "fallback_name": "  My-Repo  ",
+      "expected": "name:my-repo"
+    }
+  ],
+  "launch_score_cases": [
+    { "online": true, "can_wake": false, "role": "host", "has_agents": true, "is_self": true, "expected": 155 },
+    { "online": true, "can_wake": false, "role": "host", "has_agents": true, "is_self": false, "expected": 150 },
+    { "online": true, "can_wake": false, "role": "sandbox", "has_agents": true, "is_self": false, "expected": 130 },
+    { "online": false, "can_wake": true, "role": "host", "has_agents": false, "is_self": false, "expected": 30 },
+    { "online": false, "can_wake": false, "role": "host", "has_agents": false, "is_self": false, "expected": 20 }
+  ],
+  "recommended_host_cases": [
+    {
+      "locations": [
+        { "host_id": "h-self", "score": 155, "agents": ["agy"] },
+        { "host_id": "h-gpu", "score": 150, "agents": ["claude", "qwen"] }
+      ],
+      "preferred_agent_id": "claude",
+      "expected_host_id": "h-gpu"
+    },
+    {
+      "locations": [
+        { "host_id": "h-self", "score": 155, "agents": ["agy"] },
+        { "host_id": "h-gpu", "score": 150, "agents": ["claude"] }
+      ],
+      "preferred_agent_id": null,
+      "expected_host_id": "h-self"
+    },
+    {
+      "locations": [
+        { "host_id": "h-a", "score": 150, "agents": ["agy"] },
+        { "host_id": "h-b", "score": 150, "agents": ["agy"] }
+      ],
+      "preferred_agent_id": "agy",
+      "expected_host_id": "h-a"
+    },
+    {
+      "locations": [],
+      "preferred_agent_id": "agy",
+      "expected_host_id": null
+    }
+  ],
+  "sessions": [
+    {
+      "host_id": "h-self",
+      "host_name": "workstation",
+      "is_self": true,
+      "agent_id": "claude",
+      "agent_label": "Claude",
+      "session_id": "s-idle-old",
+      "title": "Older idle task",
+      "cwd": "/home/brad/repos/ferrous",
+      "updated_at": 1700000100,
+      "pinned": false,
+      "archived": false,
+      "has_active_turn": false,
+      "live_state": "idle"
+    },
+    {
+      "host_id": "h-gpu",
+      "host_name": "gpu-box",
+      "is_self": false,
+      "agent_id": "qwen",
+      "agent_label": "Qwen Code",
+      "session_id": "s-live-ext",
+      "title": "External TUI run",
+      "cwd": "/home/brad/repos/redstart",
+      "updated_at": 1700000200,
+      "pinned": false,
+      "archived": false,
+      "has_active_turn": false,
+      "live_state": "live_external"
+    },
+    {
+      "host_id": "h-self",
+      "host_name": "workstation",
+      "is_self": true,
+      "agent_id": "agy",
+      "agent_label": "Antigravity",
+      "session_id": "s-turn",
+      "title": "Active build fix",
+      "cwd": "/home/brad/repos/redstart",
+      "updated_at": 1700000150,
+      "pinned": false,
+      "archived": false,
+      "has_active_turn": true,
+      "live_state": "active_turn"
+    },
+    {
+      "host_id": "h-self",
+      "host_name": "workstation",
+      "is_self": true,
+      "agent_id": "claude",
+      "agent_label": "Claude",
+      "session_id": "s-pinned-idle",
+      "title": "Pinned design doc",
+      "cwd": "/home/brad/repos/faultline",
+      "updated_at": 1700000050,
+      "pinned": true,
+      "archived": false,
+      "has_active_turn": false,
+      "live_state": null
+    },
+    {
+      "host_id": "h-gpu",
+      "host_name": "gpu-box",
+      "is_self": false,
+      "agent_id": "qwen",
+      "agent_label": "Qwen Code",
+      "session_id": "s-archived",
+      "title": "Archived cleanup",
+      "cwd": "/home/brad/repos/redstart",
+      "updated_at": 1700000300,
+      "pinned": true,
+      "archived": true,
+      "has_active_turn": false,
+      "live_state": "idle"
+    },
+    {
+      "host_id": "h-self",
+      "host_name": "workstation",
+      "is_self": true,
+      "agent_id": "agy",
+      "agent_label": "Antigravity",
+      "session_id": "s-live-local-a",
+      "title": "Draft session A",
+      "cwd": "/home/brad/repos/redstart",
+      "updated_at": 1700000200,
+      "pinned": false,
+      "archived": false,
+      "has_active_turn": false,
+      "live_state": "live_local"
+    }
+  ],
+  "filter_sort_cases": [
+    {
+      "name": "all_default_excludes_archived_and_sorts_live_pinned_recency_id",
+      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "query": "",
+      "snippets": {},
+      "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a", "s-pinned-idle", "s-idle-old"],
+      "expected_show_dividers": true,
+      "expected_live_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
+      "expected_recent_ids": ["s-pinned-idle", "s-idle-old"]
+    },
+    {
+      "name": "live_tab_only_live_sessions_no_dividers",
+      "filters": { "tab": "live", "host_id": null, "agent_id": null, "include_archived": false },
+      "query": "",
+      "snippets": {},
+      "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
+      "expected_show_dividers": false,
+      "expected_live_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
+      "expected_recent_ids": []
+    },
+    {
+      "name": "pinned_with_archived_includes_archived_pinned",
+      "filters": { "tab": "pinned", "host_id": null, "agent_id": null, "include_archived": true },
+      "query": "",
+      "snippets": {},
+      "expected_ids": ["s-archived", "s-pinned-idle"],
+      "expected_show_dividers": false,
+      "expected_live_ids": [],
+      "expected_recent_ids": ["s-archived", "s-pinned-idle"]
+    },
+    {
+      "name": "host_and_agent_filter",
+      "filters": { "tab": "recent", "host_id": "h-gpu", "agent_id": "qwen", "include_archived": false },
+      "query": "",
+      "snippets": {},
+      "expected_ids": ["s-live-ext"],
+      "expected_show_dividers": false,
+      "expected_live_ids": ["s-live-ext"],
+      "expected_recent_ids": []
+    },
+    {
+      "name": "query_matches_self_snippet_only_not_remote_snippet",
+      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "query": "needle",
+      "snippets": {
+        "s-idle-old": "matched needle in transcript",
+        "s-live-ext": "remote needle should not match via local snippet"
+      },
+      "expected_ids": ["s-idle-old"],
+      "expected_show_dividers": false,
+      "expected_live_ids": [],
+      "expected_recent_ids": ["s-idle-old"]
+    }
+  ]
+}

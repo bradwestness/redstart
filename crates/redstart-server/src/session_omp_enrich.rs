@@ -236,19 +236,7 @@ pub fn enrich_and_fold_catalog<S1: BuildHasher, S2: BuildHasher>(
     fold_revision_families(entries, &branch_parent_by_id, &revision_ids)
 }
 
-/// Returns the 3-tier live priority rank for session ordering and revision head selection:
-/// `2` = actively running turn, `1` = live process (`live_local` or `live_external`), `0` = idle.
-#[must_use]
-pub fn live_state_rank(has_active_turn: bool, live_state: Option<&str>) -> u8 {
-    if has_active_turn {
-        return 2;
-    }
-    match live_state {
-        Some("active_turn") => 2,
-        Some("live_local" | "live_external") => 1,
-        _ => 0,
-    }
-}
+pub use redstart_protocol::unified_menu::live_state_rank;
 
 fn live_rank(entry: &CatalogSessionEntry) -> u8 {
     live_state_rank(entry.active_turn.is_some(), entry.live_state.as_deref())
@@ -257,12 +245,24 @@ fn live_rank(entry: &CatalogSessionEntry) -> u8 {
 /// Orders catalog sessions with live sessions first (`active_turn` > `live_local`/`live_external` > idle),
 /// then pinned, then most recently updated, then deterministic `session_id` tie-breaker.
 pub fn sort_catalog_entries(entries: &mut [CatalogSessionEntry]) {
+    use redstart_protocol::unified_menu::{UnifiedSessionSortKey, compare_unified_session_order};
     entries.sort_by(|a, b| {
-        live_rank(b)
-            .cmp(&live_rank(a))
-            .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| a.session_id.cmp(&b.session_id))
+        compare_unified_session_order(
+            UnifiedSessionSortKey {
+                has_active_turn: a.active_turn.is_some(),
+                live_state: a.live_state.as_deref(),
+                pinned: a.pinned,
+                updated_at: a.updated_at,
+                session_id: &a.session_id,
+            },
+            UnifiedSessionSortKey {
+                has_active_turn: b.active_turn.is_some(),
+                live_state: b.live_state.as_deref(),
+                pinned: b.pinned,
+                updated_at: b.updated_at,
+                session_id: &b.session_id,
+            },
+        )
     });
 }
 

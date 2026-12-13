@@ -6,7 +6,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ### Pre-1.0 Architecture: Single-Writer Actors & Shared Rust Core
 - **Track 1 — Agent Protocol Cache Reset Unification (`redstart-server`):** Fold remaining per-agent protocol caches (`init_cache`, `pending_rpcs`, `replay_ring`) under unified single-point child reset orchestration so `AgentSessionActor` and protocol state never diverge across restarts.
-- **Track 2 — Shared Protocol Domain Logic (`redstart-protocol`):** Lift duplicated unified-menu, smart-launch, and structured diff/fold logic into `redstart-protocol` with shared golden JSON contract fixtures consumed across server, Web UI, and mobile clients.
 - **Track 3 — Web UI Thin Single-Writer Store (`redstart-server/assets/ts/`):** Replace direct global `state.*` mutations and ad-hoc `*Seq` / `*InFlight` globals with a small zero-Node `Store<S, A>` + keyed `AbortController` effect slots driven by server `rev`.
 - **Track 4 — Mobile Shared Rust Core & Thin Android Shell (`redstart-core`, `android/`):** Move mobile HTTP/JSON clients, duplicated timeline/diff/markdown/menu reducers, and a single-writer `ClientCoreActor` into `crates/redstart-core` exported over UniFFI—leaving Android a thin Compose + OS-bridge shell and making a future iOS SwiftUI client inherit 100% of core logic on day 1.
 
