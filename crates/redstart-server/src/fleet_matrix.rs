@@ -192,7 +192,7 @@ pub(crate) async fn collect_matrix_hosts(
     }];
 
     let peers = enabled_peers(state).await;
-    let mesh_peers = state.mesh.cached_peers().await;
+    let mesh_peers = state.mesh.cached_peers();
     let mut set = JoinSet::new();
     for peer in peers {
         let mesh_match = match_mesh_peer(&peer, &mesh_peers).cloned();

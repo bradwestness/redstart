@@ -207,7 +207,7 @@ impl SchedulerHandle {
         };
         let agent = match task.agent_id.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => self.registry.get_or_spawn(id),
-            _ => Some(self.registry.default_agent()),
+            _ => self.registry.try_default_agent(),
         };
 
         let outcome = if let Some(agent_handle) = agent {

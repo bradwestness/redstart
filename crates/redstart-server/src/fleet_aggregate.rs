@@ -137,7 +137,7 @@ pub(crate) async fn all_effective_peers(state: &RouterState) -> Vec<FleetPeerRec
         Some(db) => list_fleet_peers(db.pool()).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    let mesh = state.mesh.cached_peers().await;
+    let mesh = state.mesh.cached_peers();
     crate::mesh_registry::merge_effective_peers(manual, &mesh, &self_host_id, false)
 }
 
@@ -147,7 +147,7 @@ pub(crate) async fn enabled_peers(state: &RouterState) -> Vec<FleetPeerRecord> {
         Some(db) => list_fleet_peers(db.pool()).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    let mesh = state.mesh.cached_peers().await;
+    let mesh = state.mesh.cached_peers();
     crate::mesh_registry::merge_effective_peers(manual, &mesh, &self_host_id, true)
 }
 

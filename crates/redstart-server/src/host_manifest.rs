@@ -235,14 +235,11 @@ async fn collect_manifest_repos(state: &RouterState) -> Vec<ManifestRepoSummary>
     {
         candidate_dirs.push(default_cwd.to_owned());
     }
-    for cwd in state
-        .app
-        .registry
-        .default_agent()
-        .all_session_cwds(MAX_MANIFEST_REPOS)
-    {
-        if !candidate_dirs.iter().any(|existing| existing == &cwd) {
-            candidate_dirs.push(cwd);
+    if let Some(default_agent) = state.app.registry.try_default_agent() {
+        for cwd in default_agent.all_session_cwds(MAX_MANIFEST_REPOS) {
+            if !candidate_dirs.iter().any(|existing| existing == &cwd) {
+                candidate_dirs.push(cwd);
+            }
         }
     }
     candidate_dirs.truncate(MAX_MANIFEST_REPOS);

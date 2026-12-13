@@ -276,61 +276,59 @@ async fn unified_sessions_and_remote_launch_work_across_two_hosts_and_block_sand
     );
 
     // Seed Host B manifest into mesh_a so launch-targets sees Host B's repos & agents.
-    mesh_a
-        .set_peers_for_test(vec![VerifiedMeshPeer {
+    mesh_a.set_peers_for_test(vec![VerifiedMeshPeer {
+        host_id: "host-b-id".to_owned(),
+        host_name: "gpu-box".to_owned(),
+        dns_name: "gpu-box.tail99.ts.net".to_owned(),
+        web_url: peer_url.clone(),
+        ws_url: format!("ws://127.0.0.1:{}/ws", addr_b.port()),
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        role: "host".to_owned(),
+        tags: vec![],
+        tailscale_auth: true,
+        discovered_at: 1_700_000_000,
+        manifest: Some(HostManifestResponse {
             host_id: "host-b-id".to_owned(),
             host_name: "gpu-box".to_owned(),
-            dns_name: "gpu-box.tail99.ts.net".to_owned(),
+            tailnet_dns_name: Some("gpu-box.tail99.ts.net".to_owned()),
             web_url: peer_url.clone(),
             ws_url: format!("ws://127.0.0.1:{}/ws", addr_b.port()),
             os: "linux".to_owned(),
             arch: "x86_64".to_owned(),
+            server_version: "0.3.0".to_owned(),
+            api_version: 1,
+            capabilities: vec![],
+            tailscale_auth_mode: TailscaleAuthMode::Auto,
+            tailscale_auth_active: true,
+            tailscale_tags: vec![],
             role: "host".to_owned(),
-            tags: vec![],
-            tailscale_auth: true,
-            discovered_at: 1_700_000_000,
-            manifest: Some(HostManifestResponse {
-                host_id: "host-b-id".to_owned(),
-                host_name: "gpu-box".to_owned(),
-                tailnet_dns_name: Some("gpu-box.tail99.ts.net".to_owned()),
-                web_url: peer_url.clone(),
-                ws_url: format!("ws://127.0.0.1:{}/ws", addr_b.port()),
-                os: "linux".to_owned(),
-                arch: "x86_64".to_owned(),
-                server_version: "0.3.0".to_owned(),
-                api_version: 1,
+            agents: vec![ManifestAgentSummary {
+                id: "claude".to_owned(),
+                name: "Claude".to_owned(),
+                running: false,
+                is_default: true,
+                remote_host_id: None,
+                remote_host_name: None,
+                remote_agent_id: None,
+            }],
+            repos: vec![ManifestRepoSummary {
+                name: "redstart".to_owned(),
+                path: peer_cwd.clone(),
+                git_remote_url: Some("https://github.com/bradwestness/redstart".to_owned()),
+                branch: Some("main".to_owned()),
+            }],
+            shared_mcp_servers: vec![],
+            caller: redstart_server::auth::CallerAuthSummary {
+                auth_kind: redstart_server::auth::AuthKind::BearerToken,
+                role: Some("owner".to_owned()),
+                login: None,
+                node_name: None,
+                tags: vec![],
                 capabilities: vec![],
-                tailscale_auth_mode: TailscaleAuthMode::Auto,
-                tailscale_auth_active: true,
-                tailscale_tags: vec![],
-                role: "host".to_owned(),
-                agents: vec![ManifestAgentSummary {
-                    id: "claude".to_owned(),
-                    name: "Claude".to_owned(),
-                    running: false,
-                    is_default: true,
-                    remote_host_id: None,
-                    remote_host_name: None,
-                    remote_agent_id: None,
-                }],
-                repos: vec![ManifestRepoSummary {
-                    name: "redstart".to_owned(),
-                    path: peer_cwd.clone(),
-                    git_remote_url: Some("https://github.com/bradwestness/redstart".to_owned()),
-                    branch: Some("main".to_owned()),
-                }],
-                shared_mcp_servers: vec![],
-                caller: redstart_server::auth::CallerAuthSummary {
-                    auth_kind: redstart_server::auth::AuthKind::BearerToken,
-                    role: Some("owner".to_owned()),
-                    login: None,
-                    node_name: None,
-                    tags: vec![],
-                    capabilities: vec![],
-                },
-            }),
-        }])
-        .await;
+            },
+        }),
+    }]);
 
     let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50000);
     let auth_hdr = [("authorization", "Bearer host-a-tok")];

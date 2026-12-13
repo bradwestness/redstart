@@ -389,7 +389,7 @@ pub(crate) async fn resolve_and_sync_mesh_mcp(
 ) -> ResolvedMeshMcpView {
     let _guard = REMOTE_MCP_SYNC_LOCK.lock().await;
     let effective = enabled_peers(state).await;
-    let mesh_peers = state.mesh.cached_peers().await;
+    let mesh_peers = state.mesh.cached_peers();
     let overrides = list_remote_mcp_overrides(pool).await.unwrap_or_default();
     let self_id = effective_self_identity(state).host_id;
     let view =

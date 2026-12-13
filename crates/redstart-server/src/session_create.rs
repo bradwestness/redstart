@@ -9,8 +9,10 @@ use axum::response::{IntoResponse, Json};
 use serde_json::json;
 use tracing::warn;
 
+use crate::agent::AgentHandle;
 use crate::auth::{CapabilitySet, RequestAuth};
 use crate::fleet_sessions_types::{CreateSessionRequest, CreateSessionResponse};
+use crate::registry::AgentRegistry;
 use crate::scheduler_rpc::{SessionLoadPolicy, prepare_agent_session};
 use crate::server::RouterState;
 
@@ -51,6 +53,33 @@ pub(crate) fn resolve_session_create_cwd(
     Ok(expanded.to_string_lossy().into_owned())
 }
 
+fn resolve_session_create_agent(
+    registry: &AgentRegistry,
+    requested: Option<&str>,
+) -> Result<(String, String, AgentHandle), (StatusCode, String)> {
+    let catalog = registry.list_agents();
+    let (agent_id, handle) = if let Some(id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        let handle = registry
+            .get_or_spawn(id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown ACP agent `{id}`")))?;
+        (id.to_owned(), handle)
+    } else {
+        let handle = registry.try_default_agent().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Default ACP agent is unavailable".to_owned(),
+            )
+        })?;
+        (catalog.default.clone(), handle)
+    };
+    let agent_label = catalog
+        .agents
+        .iter()
+        .find(|a| a.id == agent_id)
+        .map_or_else(|| agent_id.clone(), |a| a.label.clone());
+    Ok((agent_id, agent_label, handle))
+}
+
 /// `POST /api/sessions/create` — creates a new ACP session for the requested agent & directory.
 pub(crate) async fn create_session_handler(
     State(state): State<RouterState>,
@@ -70,29 +99,13 @@ pub(crate) async fn create_session_handler(
         }
     };
 
-    let catalog = state.app.registry.list_agents();
-    let requested = req
-        .agent_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let (agent_id, agent_handle) = if let Some(id) = requested {
-        let Some(handle) = state.app.registry.get_or_spawn(id) else {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": format!("Unknown ACP agent `{id}`") })),
-            )
-                .into_response();
+    let (agent_id, agent_label, agent_handle) =
+        match resolve_session_create_agent(&state.app.registry, req.agent_id.as_deref()) {
+            Ok(resolved) => resolved,
+            Err((status, msg)) => {
+                return (status, Json(json!({ "error": msg }))).into_response();
+            }
         };
-        (id.to_owned(), handle)
-    } else {
-        (catalog.default.clone(), state.app.registry.default_agent())
-    };
-    let agent_label = catalog
-        .agents
-        .iter()
-        .find(|a| a.id == agent_id)
-        .map_or_else(|| agent_id.clone(), |a| a.label.clone());
 
     let seq = CREATE_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
     let prefix = format!("rs-launch-{seq}");

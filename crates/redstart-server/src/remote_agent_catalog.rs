@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use crate::fleet_client::peer_get_json;
 use crate::fleet_store::FleetPeerRecord;
@@ -45,97 +44,6 @@ pub(crate) fn append_remote_descriptors(
             remote_host_name: Some(rspec.remote_host_name.clone()),
             remote_agent_id: Some(rspec.remote_agent_id.clone()),
         });
-    }
-}
-
-/// Thread-safe store of registered single-hop remote peer agent specs.
-#[derive(Clone, Default)]
-pub(crate) struct RemoteAgentStore {
-    specs: Arc<Mutex<Vec<RemoteAgentSpec>>>,
-}
-
-impl RemoteAgentStore {
-    pub(crate) fn replace(&self, specs: Vec<RemoteAgentSpec>) {
-        *self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = specs;
-    }
-
-    /// Merges newly probed remote specs for `refreshed_host_ids` while preserving existing specs
-    /// for other still-enabled peers (preventing transient probe timeouts from tearing down live
-    /// remote-tunnel sessions) and pruning peers no longer in `enabled_host_ids`.
-    pub(crate) fn merge_online_hosts(
-        &self,
-        refreshed: Vec<RemoteAgentSpec>,
-        refreshed_host_ids: &HashSet<String>,
-        enabled_host_ids: &HashSet<String>,
-    ) -> Vec<RemoteAgentSpec> {
-        let mut guard = self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut merged: Vec<RemoteAgentSpec> = guard
-            .iter()
-            .filter(|s| {
-                let hid = s.remote_host_id.to_ascii_lowercase();
-                enabled_host_ids.contains(&hid) && !refreshed_host_ids.contains(&hid)
-            })
-            .cloned()
-            .collect();
-        merged.extend(refreshed);
-        (*guard).clone_from(&merged);
-        merged
-    }
-
-    pub(crate) fn find(&self, key: &str) -> Option<RemoteAgentSpec> {
-        self.specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|s| s.id == key)
-            .cloned()
-    }
-
-    pub(crate) fn ids(&self) -> HashSet<String> {
-        self.specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|s| s.id.clone())
-            .collect()
-    }
-
-    pub(crate) fn contains(&self, key: &str) -> bool {
-        self.specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|s| s.id == key)
-    }
-
-    pub(crate) fn append_descriptors(
-        &self,
-        out: &mut Vec<crate::registry::AgentDescriptor>,
-        handles: &HashMap<String, crate::agent::AgentHandle>,
-    ) {
-        let snap = self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        append_remote_descriptors(out, &snap, handles);
-    }
-
-    pub(crate) fn insert_labels(&self, labels: &mut HashMap<String, String>) {
-        for spec in self
-            .specs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
-            labels.insert(spec.id.clone(), spec.label.clone());
-        }
     }
 }
 
@@ -329,6 +237,14 @@ struct PeerAgentEntry {
     remote_host_id: Option<String>,
 }
 
+fn peer_effective_host_id(peer: &FleetPeerRecord) -> &str {
+    peer.host_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&peer.id)
+}
+
 /// Probes enabled sibling peers for their local agents and registers them in `registry`
 /// as single-hop [`RemoteAgentSpec`] entries.
 pub async fn refresh_remote_agents_for_registry(
@@ -338,14 +254,11 @@ pub async fn refresh_remote_agents_for_registry(
     self_host_name: String,
     default_cwd: PathBuf,
 ) -> usize {
+    let sync_epoch = registry.begin_remote_sync();
     let mut discovered = Vec::new();
     for peer in peers.into_iter().filter(|p| p.enabled) {
-        let peer_host_id = peer
-            .host_id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| peer.id.clone());
-        if peer_host_id == self_host_id {
+        let peer_host_id = peer_effective_host_id(&peer).to_owned();
+        if peer_host_id.eq_ignore_ascii_case(&self_host_id) {
             continue;
         }
         let Ok(payload) =
@@ -377,33 +290,38 @@ pub async fn refresh_remote_agents_for_registry(
         }
     }
     let count = discovered.len();
-    registry.sync_remote_agents(discovered);
-    count
+    if registry.sync_remote_agents_at_epoch(discovered, sync_epoch) {
+        count
+    } else {
+        0
+    }
 }
 
 /// Merges single-hop remote agents discovered during `GET /api/fleet/launch-targets` into
-/// `registry` without evicting live remote-tunnel handles for enabled peers whose probe timed out.
-/// Returns `true` when at least one online sibling peer was merged.
+/// `registry` without evicting live remote-tunnel handles for enabled peers whose probe timed out,
+/// while still pruning disabled/deleted peers even when zero enabled peers are online.
+/// Returns `true` when `registry`'s remote catalog changed (specs refreshed or disabled peers pruned).
 pub(crate) fn sync_remote_agents_from_launch_hosts(
     registry: &AgentRegistry,
     peers: &[FleetPeerRecord],
     self_host: &crate::fleet_sessions_types::LaunchHostInfo,
     hosts: &[crate::fleet_sessions_types::LaunchHostInfo],
+    sync_epoch: Option<u64>,
 ) -> bool {
     let default_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let enabled_host_ids: HashSet<String> = peers
         .iter()
-        .map(|p| p.host_id.as_deref().unwrap_or(&p.id).to_ascii_lowercase())
+        .filter(|p| p.enabled)
+        .map(|p| peer_effective_host_id(p).to_ascii_lowercase())
         .collect();
     let mut refreshed_host_ids = HashSet::new();
     let mut synced = Vec::new();
     for h in hosts.iter().filter(|h| !h.is_self && h.online) {
-        let Some(peer_rec) = peers.iter().find(|p| {
-            p.host_id
-                .as_deref()
-                .unwrap_or(&p.id)
-                .eq_ignore_ascii_case(&h.host_id)
-        }) else {
+        let Some(peer_rec) = peers
+            .iter()
+            .filter(|p| p.enabled)
+            .find(|p| peer_effective_host_id(p).eq_ignore_ascii_case(&h.host_id))
+        else {
             continue;
         };
         refreshed_host_ids.insert(h.host_id.to_ascii_lowercase());
@@ -424,67 +342,39 @@ pub(crate) fn sync_remote_agents_from_launch_hosts(
             });
         }
     }
-    if refreshed_host_ids.is_empty() {
-        return false;
-    }
-    registry
-        .remote_specs
-        .merge_online_hosts(synced, &refreshed_host_ids, &enabled_host_ids);
-    registry.prune_removed_remote_handles();
-    true
+    registry.merge_online_remote_hosts(synced, &refreshed_host_ids, &enabled_host_ids, sync_epoch)
+}
+
+/// Immediately prunes remote specs and live tunnel handles for peers no longer enabled,
+/// advancing the remote-sync epoch so any in-flight probe cannot resurrect them.
+pub(crate) async fn prune_disabled_remote_agents(state: &crate::server::RouterState) -> bool {
+    let enabled_host_ids: HashSet<String> = crate::fleet_aggregate::enabled_peers(state)
+        .await
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| peer_effective_host_id(p).to_ascii_lowercase())
+        .collect();
+    state
+        .app
+        .registry
+        .prune_disabled_remote_hosts(&enabled_host_ids)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn test_spec(host_id: &str, agent: &str) -> RemoteAgentSpec {
-        RemoteAgentSpec {
-            id: format!("remote:{host_id}:{agent}"),
-            label: agent.to_owned(),
-            peer: FleetPeerRecord {
-                id: host_id.to_owned(),
-                host_id: Some(host_id.to_owned()),
-                name: host_id.to_owned(),
-                web_url: "http://127.0.0.1:9123/".to_owned(),
-                ws_url: "ws://127.0.0.1:9123/acp".to_owned(),
-                token: None,
-                tailnet_dns_name: None,
-                mac_address: None,
-                wol_broadcast: None,
-                role: None,
-                enabled: true,
-                source: crate::fleet_store::PeerSource::Manual,
-                tailscale_tags: Vec::new(),
-                created_at: 0,
-                updated_at: 0,
-            },
-            remote_host_id: host_id.to_owned(),
-            remote_host_name: host_id.to_owned(),
-            remote_agent_id: agent.to_owned(),
-            self_host_id: "self".to_owned(),
-            self_host_name: "self".to_owned(),
-            default_cwd: PathBuf::from("."),
-        }
-    }
-
     #[test]
-    fn merge_online_hosts_preserves_transient_offline_peer_and_prunes_disabled() {
-        let store = RemoteAgentStore::default();
-        store.replace(vec![
-            test_spec("gpu-box", "qwen"),
-            test_spec("build-box", "codex"),
-            test_spec("retired-box", "claude"),
-        ]);
-        let refreshed = vec![test_spec("build-box", "gemini")];
-        let refreshed_ids = HashSet::from(["build-box".to_owned()]);
-        let enabled_ids = HashSet::from(["gpu-box".to_owned(), "build-box".to_owned()]);
-
-        let merged = store.merge_online_hosts(refreshed, &refreshed_ids, &enabled_ids);
-        let ids: HashSet<String> = merged.into_iter().map(|s| s.id).collect();
-        assert!(ids.contains("remote:gpu-box:qwen"));
-        assert!(ids.contains("remote:build-box:gemini"));
-        assert!(!ids.contains("remote:build-box:codex"));
-        assert!(!ids.contains("remote:retired-box:claude"));
+    fn pending_create_cwds_fifo_evicts_oldest() {
+        let mut pending = PendingCreateCwds::default();
+        for i in 0..=MAX_PENDING_CREATE_CWDS {
+            pending.insert(format!("n:{i}"), PathBuf::from(format!("/repo/{i}")));
+        }
+        assert!(pending.remove("n:0").is_none());
+        assert_eq!(pending.remove("n:1"), Some(PathBuf::from("/repo/1")));
+        assert_eq!(
+            pending.remove(&format!("n:{MAX_PENDING_CREATE_CWDS}")),
+            Some(PathBuf::from(format!("/repo/{MAX_PENDING_CREATE_CWDS}")))
+        );
     }
 }

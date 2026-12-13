@@ -104,8 +104,9 @@ async fn resolve_peer_launch_host(
         Some(_) => None,
     };
     let mf = mm.and_then(|m| m.manifest.as_ref()).or(probed.as_ref());
-    let canonical_id = mf
-        .map(|m| m.host_id.trim().to_owned())
+    let canonical_id = mm
+        .map(|m| m.host_id.clone())
+        .or_else(|| mf.map(|m| m.host_id.trim().to_owned()))
         .filter(|s| !s.is_empty());
     let pick = |a: Option<&str>, b: Option<&str>, fb: &str| a.or(b).unwrap_or(fb).to_owned();
     let info = LaunchHostInfo {
@@ -204,18 +205,20 @@ pub(crate) async fn launch_targets_handler(
         BTreeMap::new();
     add_repos_from_host(&mut repo_buckets, &self_host, &self_manifest.repos);
 
+    let sync_epoch = state.app.registry.begin_remote_sync();
     let peers = enabled_peers(&state).await;
-    let mesh = state.mesh.cached_peers().await;
+    let mesh = state.mesh.cached_peers();
     for (info, repos) in collect_peer_launch_hosts(&peers, &mesh, &self_host.host_id).await {
         add_repos_from_host(&mut repo_buckets, &info, &repos);
         hosts.push(info);
     }
-
+    let latest_peers = enabled_peers(&state).await;
     if crate::remote_agent_catalog::sync_remote_agents_from_launch_hosts(
         &state.app.registry,
-        &peers,
+        &latest_peers,
         &self_host,
         &hosts,
+        Some(sync_epoch),
     ) && let Some(self_entry) = hosts.first_mut()
     {
         self_entry.agents = build_host_manifest(&state, &auth).await.agents;

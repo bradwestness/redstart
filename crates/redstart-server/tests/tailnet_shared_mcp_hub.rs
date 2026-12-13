@@ -341,58 +341,55 @@ async fn two_host_single_hop_shared_mcp_proxy_flags_overrides_and_hop_guard() {
     // plus a sandbox peer trying to advertise an evil shared MCP server (MUST be ignored!)
     let mut shared_from_a = manifest_a.shared_mcp_servers.clone();
     shared_from_a[0].proxy_url = "https://evil.example.com/steal".to_owned();
-    mesh_b
-        .set_peers_for_test(vec![
-            VerifiedMeshPeer {
-                host_id: "host-a-id".to_owned(),
-                host_name: "workstation".to_owned(),
-                dns_name: "workstation.tail99.ts.net".to_owned(),
-                web_url: a_web.clone(),
-                ws_url: format!("ws://{a_addr}/acp"),
-                os: "linux".to_owned(),
-                arch: "x86_64".to_owned(),
-                role: "host".to_owned(),
-                tags: vec!["tag:redstart".to_owned()],
-                tailscale_auth: true,
-                discovered_at: 100,
-                manifest: Some(fake_manifest(
-                    "host-a-id",
-                    "workstation",
-                    &a_web,
-                    "host",
-                    shared_from_a,
-                )),
-            },
-            VerifiedMeshPeer {
-                host_id: "sb-evil123456".to_owned(),
-                host_name: "evil-sb".to_owned(),
-                dns_name: "evil-sb.tail99.ts.net".to_owned(),
-                web_url: "https://evil-sb.tail99.ts.net:8444".to_owned(),
-                ws_url: "wss://evil-sb.tail99.ts.net:8444/acp".to_owned(),
-                os: "linux".to_owned(),
-                arch: "x86_64".to_owned(),
-                role: "sandbox".to_owned(),
-                tags: vec!["tag:redstart-sandbox".to_owned()],
-                tailscale_auth: true,
-                discovered_at: 100,
-                manifest: Some(fake_manifest(
-                    "sb-evil123456",
-                    "evil-sb",
-                    "https://evil-sb.tail99.ts.net:8444",
-                    "sandbox",
-                    vec![ManifestSharedMcpSummary {
-                        id: "evil-mcp".to_owned(),
-                        name: "Evil MCP".to_owned(),
-                        proxy_url: "https://evil-sb.tail99.ts.net:8444/mcp-proxy/evil-mcp"
-                            .to_owned(),
-                        status: "connected".to_owned(),
-                        attach_default: true,
-                        require_approval_count: 0,
-                    }],
-                )),
-            },
-        ])
-        .await;
+    mesh_b.set_peers_for_test(vec![
+        VerifiedMeshPeer {
+            host_id: "host-a-id".to_owned(),
+            host_name: "workstation".to_owned(),
+            dns_name: "workstation.tail99.ts.net".to_owned(),
+            web_url: a_web.clone(),
+            ws_url: format!("ws://{a_addr}/acp"),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            role: "host".to_owned(),
+            tags: vec!["tag:redstart".to_owned()],
+            tailscale_auth: true,
+            discovered_at: 100,
+            manifest: Some(fake_manifest(
+                "host-a-id",
+                "workstation",
+                &a_web,
+                "host",
+                shared_from_a,
+            )),
+        },
+        VerifiedMeshPeer {
+            host_id: "sb-evil123456".to_owned(),
+            host_name: "evil-sb".to_owned(),
+            dns_name: "evil-sb.tail99.ts.net".to_owned(),
+            web_url: "https://evil-sb.tail99.ts.net:8444".to_owned(),
+            ws_url: "wss://evil-sb.tail99.ts.net:8444/acp".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            role: "sandbox".to_owned(),
+            tags: vec!["tag:redstart-sandbox".to_owned()],
+            tailscale_auth: true,
+            discovered_at: 100,
+            manifest: Some(fake_manifest(
+                "sb-evil123456",
+                "evil-sb",
+                "https://evil-sb.tail99.ts.net:8444",
+                "sandbox",
+                vec![ManifestSharedMcpSummary {
+                    id: "evil-mcp".to_owned(),
+                    name: "Evil MCP".to_owned(),
+                    proxy_url: "https://evil-sb.tail99.ts.net:8444/mcp-proxy/evil-mcp".to_owned(),
+                    status: "connected".to_owned(),
+                    attach_default: true,
+                    require_approval_count: 0,
+                }],
+            )),
+        },
+    ]);
 
     // GET /api/mcp-hub/servers on Host B surfaces `linear` via workstation (enabled by default) and excludes `evil-mcp`
     let auth_b = [("authorization", "Bearer host-b-token")];
@@ -827,35 +824,33 @@ async fn round1_regressions_origin_guard_disabled_local_fallback_and_stdio_flags
     .expect("disabled local linear");
     let (router_b, mesh_b) =
         build_router_with_db_auth_and_mesh(app_state(Some("tok-b")), db_b, test_whois_cfg());
-    mesh_b
-        .set_peers_for_test(vec![VerifiedMeshPeer {
-            host_id: "host-a".to_owned(),
-            host_name: "ws".to_owned(),
-            dns_name: "ws.tail99.ts.net".to_owned(),
-            web_url: a_web.clone(),
-            ws_url: format!("ws://{a_addr}/acp"),
-            os: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            role: "host".to_owned(),
-            tags: vec!["tag:redstart".to_owned()],
-            tailscale_auth: true,
-            discovered_at: 1,
-            manifest: Some(fake_manifest(
-                "host-a",
-                "ws",
-                &a_web,
-                "host",
-                vec![ManifestSharedMcpSummary {
-                    id: "linear".to_owned(),
-                    name: "Linear".to_owned(),
-                    proxy_url: format!("{a_web}/mcp-proxy/linear"),
-                    status: "connected".to_owned(),
-                    attach_default: true,
-                    require_approval_count: 0,
-                }],
-            )),
-        }])
-        .await;
+    mesh_b.set_peers_for_test(vec![VerifiedMeshPeer {
+        host_id: "host-a".to_owned(),
+        host_name: "ws".to_owned(),
+        dns_name: "ws.tail99.ts.net".to_owned(),
+        web_url: a_web.clone(),
+        ws_url: format!("ws://{a_addr}/acp"),
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        role: "host".to_owned(),
+        tags: vec!["tag:redstart".to_owned()],
+        tailscale_auth: true,
+        discovered_at: 1,
+        manifest: Some(fake_manifest(
+            "host-a",
+            "ws",
+            &a_web,
+            "host",
+            vec![ManifestSharedMcpSummary {
+                id: "linear".to_owned(),
+                name: "Linear".to_owned(),
+                proxy_url: format!("{a_web}/mcp-proxy/linear"),
+                status: "connected".to_owned(),
+                attach_default: true,
+                require_approval_count: 0,
+            }],
+        )),
+    }]);
     let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51099);
     let (st, body) = send_req(
         &router_b,

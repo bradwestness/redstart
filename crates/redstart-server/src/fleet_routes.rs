@@ -166,6 +166,14 @@ async fn list_peers_handler(
     Json(json!({ "peers": public })).into_response()
 }
 
+async fn sync_peer_change_side_effects(state: &RouterState, pool: &sqlx::SqlitePool) {
+    let _ = crate::remote_agent_catalog::prune_disabled_remote_agents(state).await;
+    let local = crate::mcp_hub_store::list_mcp_hub_servers(pool)
+        .await
+        .unwrap_or_default();
+    let _ = crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp(state, pool, &local).await;
+}
+
 async fn upsert_peer_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
@@ -180,10 +188,7 @@ async fn upsert_peer_handler(
     };
     match upsert_fleet_peer(db.pool(), &req).await {
         Ok(peer) => {
-            let local = crate::mcp_hub_store::list_mcp_hub_servers(db.pool())
-                .await
-                .unwrap_or_default();
-            let _ = crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
+            sync_peer_change_side_effects(&state, db.pool()).await;
             Json(json!({ "ok": true, "peer": FleetPeerPublic::from(&peer) })).into_response()
         }
         Err(err) => err_resp(StatusCode::BAD_REQUEST, err.to_string()),
@@ -205,11 +210,7 @@ async fn delete_peer_handler(
     match delete_fleet_peer(db.pool(), &id).await {
         Ok(deleted) => {
             if deleted {
-                let local = crate::mcp_hub_store::list_mcp_hub_servers(db.pool())
-                    .await
-                    .unwrap_or_default();
-                let _ =
-                    crate::mcp_hub_mesh::resolve_and_sync_mesh_mcp(&state, db.pool(), &local).await;
+                sync_peer_change_side_effects(&state, db.pool()).await;
             }
             Json(json!({ "ok": deleted })).into_response()
         }

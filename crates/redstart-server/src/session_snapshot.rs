@@ -42,13 +42,24 @@ pub(crate) fn routes() -> Router<RouterState> {
         )
 }
 
-fn resolve_agent(state: &RouterState, requested: Option<&str>) -> Option<(String, AgentHandle)> {
+fn resolve_agent(
+    state: &RouterState,
+    requested: Option<&str>,
+) -> Result<(String, AgentHandle), (StatusCode, &'static str)> {
     if let Some(id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        let handle = state.app.registry.get_or_spawn(id)?;
-        Some((id.to_owned(), handle))
+        let handle = state
+            .app
+            .registry
+            .get_or_spawn(id)
+            .ok_or((StatusCode::NOT_FOUND, "Unknown ACP agent"))?;
+        Ok((id.to_owned(), handle))
     } else {
         let default_id = state.app.registry.list_agents().default;
-        Some((default_id, state.app.registry.default_agent()))
+        let handle = state.app.registry.try_default_agent().ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Default ACP agent is unavailable",
+        ))?;
+        Ok((default_id, handle))
     }
 }
 
@@ -407,8 +418,9 @@ async fn open_session_handler(
         .agent_id
         .as_deref()
         .or_else(|| query.get("agent").map(String::as_str));
-    let Some((agent_id, agent)) = resolve_agent(&state, requested_agent) else {
-        return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
+    let (agent_id, agent) = match resolve_agent(&state, requested_agent) {
+        Ok(resolved) => resolved,
+        Err(err) => return err.into_response(),
     };
     let db_opt = state.db().await;
     let cwd = resolve_open_cwd(db_opt, &agent_id, &agent, &session_id, req.cwd.as_deref()).await;
@@ -464,8 +476,9 @@ async fn session_snapshot_handler(
         Err(err) => return err.into_response(),
     };
     let requested_agent = query.get("agent").map(String::as_str);
-    let Some((agent_id, agent)) = resolve_agent(&state, requested_agent) else {
-        return (StatusCode::NOT_FOUND, "Unknown ACP agent").into_response();
+    let (agent_id, agent) = match resolve_agent(&state, requested_agent) {
+        Ok(resolved) => resolved,
+        Err(err) => return err.into_response(),
     };
     let outcome = AgentLoadOutcome::from_cache(&agent, &session_id, false, true);
     match build_snapshot_response(&state, agent_id, &agent, session_id, &outcome).await {
