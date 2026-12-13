@@ -459,14 +459,7 @@ private fun RedstartAppEffects(
         if (drawerState.isOpen) {
             vm.refreshSessions()
             vm.syncActiveTurns()
-            if (state.isConnected) {
-                val fetched = UnifiedMenuApi.fetchFleetSessions(
-                    wsUrl = state.url,
-                    token = state.token,
-                    includeArchived = modals.unifiedFilters.includeArchived,
-                )
-                if (fetched != null) modals.unifiedSnapshot = fetched
-            }
+            if (state.isConnected) modals.refreshUnifiedSnapshot(state.url, state.token)
         }
     }
 }

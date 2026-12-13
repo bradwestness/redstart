@@ -306,6 +306,7 @@ internal fun buildSessionTeleportAction(
     onRequestTeleport: ((TeleportRequestTarget) -> Unit)?,
 ): (() -> Unit)? {
     val fn = onRequestTeleport ?: return null
+    if (item != null && !item.isSelf) return null
     val cwd = target.cwd?.takeIf { it.isNotBlank() } ?: state.cwd
     val agentId = item?.agentId ?: state.activeAgentId
     return if (cwd.isNotBlank()) {

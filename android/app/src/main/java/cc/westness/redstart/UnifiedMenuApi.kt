@@ -83,6 +83,69 @@ internal object UnifiedMenuApi {
             .mapCatching(::parseFleetLaunchResult)
     }
 
+    suspend fun updateRemoteSessionMeta(
+        wsUrl: String,
+        token: String?,
+        hostId: String,
+        sessionId: String,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+    ): Result<Pair<Boolean?, Boolean?>> {
+        val cleanHost = hostId.trim()
+        val cleanSid = sessionId.trim()
+        if (cleanHost.isEmpty() || cleanSid.isEmpty()) {
+            return Result.failure(IllegalArgumentException("host_id and session_id are required"))
+        }
+        if (pinned == null && archived == null) {
+            return Result.failure(IllegalArgumentException("at least one metadata field is required"))
+        }
+        val body = JSONObject().apply {
+            put("host_id", cleanHost)
+            put("session_id", cleanSid)
+            if (pinned != null) put("pinned", pinned)
+            if (archived != null) put("archived", archived)
+        }
+        return postJson(wsUrl, token, "/api/fleet/sessions/meta", body, READ_TIMEOUT_MS)
+            .map { obj -> parseRemoteSessionMetaResult(obj, pinned, archived) }
+    }
+
+    internal fun parseRemoteSessionMetaResult(
+        obj: JSONObject,
+        requestedPinned: Boolean?,
+        requestedArchived: Boolean?,
+    ): Pair<Boolean?, Boolean?> {
+        val nextPin = if (obj.has("pinned") && !obj.isNull("pinned")) {
+            obj.opt("pinned") as? Boolean ?: requestedPinned
+        } else {
+            requestedPinned
+        }
+        val nextArch = if (obj.has("archived") && !obj.isNull("archived")) {
+            obj.opt("archived") as? Boolean ?: requestedArchived
+        } else {
+            requestedArchived
+        }
+        return Pair(nextPin, nextArch)
+    }
+
+    fun patchSnapshotSessionMeta(
+        snapshot: FleetSessionsSnapshotUi,
+        hostId: String,
+        sessionId: String,
+        pinned: Boolean?,
+        archived: Boolean?,
+    ): FleetSessionsSnapshotUi = snapshot.copy(
+        sessions = snapshot.sessions.map { item ->
+            if (!item.isSelf && item.hostId == hostId && item.sessionId == sessionId) {
+                item.copy(
+                    pinned = pinned ?: item.pinned,
+                    archived = archived ?: item.archived,
+                )
+            } else {
+                item
+            }
+        },
+    )
+
     fun parseFleetSessionsSnapshot(obj: JSONObject): FleetSessionsSnapshotUi {
         val hosts = parseArray(obj.optJSONArray("hosts")) { h ->
             val id = h.optString("host_id", "").trim()

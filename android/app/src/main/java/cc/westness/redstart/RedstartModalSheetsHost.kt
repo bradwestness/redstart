@@ -408,6 +408,9 @@ private fun SessionLifecycleSheetsHost(
         onCloseDrawer = onCloseDrawer,
         sessionActionsItem = modals.sessionActionsItem,
         onSessionMetaMutated = { modals.unifiedRefreshTick += 1 },
+        onDispatchRemoteMeta = { remote, pinned, archived ->
+            dispatchRemoteSessionMeta(remote, state, vm, modals, scope, pinned, archived)
+        },
         onRequestTeleport = { target -> modals.teleportTarget = target },
         onRequestHandoff = { target -> modals.handoffTarget = target },
     )

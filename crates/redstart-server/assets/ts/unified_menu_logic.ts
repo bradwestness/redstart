@@ -1,5 +1,5 @@
 /** Pure parsing, filtering, and metadata formatting helpers for the Stage 3 unified menu. */
-import { isRecord } from '@rs/dom';
+import { escapeHtml, isRecord, lucideSvg } from '@rs/dom';
 import type { ActiveTurnInfo } from '@rs/types';
 
 export type UnifiedFilterTab = 'recent' | 'live' | 'pinned';
@@ -315,4 +315,86 @@ export function resolveLocalSessionUpdatedAt(
     return Math.floor(recencyScoreMs / 1000);
   }
   return Math.floor(Date.now() / 1000);
+}
+
+export interface UnifiedRowRenderOptions {
+  isActive: boolean;
+  showHost: boolean;
+  showAgent: boolean;
+  snippet: string;
+}
+
+export function renderUnifiedErrorsHtml(errors: readonly FleetSessionHostError[]): string {
+  if (!errors.length) return '';
+  return `<div class="rs-unified-errors" role="status">${
+    errors.map((e) => {
+      const host = e.host_name || e.host_id;
+      const full = `${host}: ${e.error}`;
+      return `<div class="rs-unified-error-row" title="${escapeHtml(full)}">${
+        lucideSvg('alertTriangle', 13)
+      }<span><strong>${escapeHtml(host)}</strong> · ${escapeHtml(e.error)}</span></div>`;
+    }).join('')
+  }</div>`;
+}
+
+export function renderUnifiedRowHtml(
+  item: UnifiedSessionRecord,
+  opts: UnifiedRowRenderOptions,
+): string {
+  const { isActive, showHost, showAgent, snippet } = opts;
+  const liveRank = unifiedSessionLiveRank(item);
+  const title = escapeHtml(formatUnifiedSessionTitle(item.title, item.cwd, item.session_id));
+  const parts = formatUnifiedMetaParts(item, showHost, showAgent);
+  const metaBits: string[] = [];
+  if (parts.agent) {
+    metaBits.push(`<span class="rs-session-agent-tag">${escapeHtml(parts.agent)}</span>`);
+  }
+  if (parts.host) {
+    metaBits.push(`<span class="rs-session-host-tag rs-mono">${escapeHtml(parts.host)}</span>`);
+  }
+  if (parts.folder) metaBits.push(`<span class="rs-mono">${escapeHtml(parts.folder)}</span>`);
+  if (parts.age) metaBits.push(`<span>${escapeHtml(parts.age)}</span>`);
+  const pinPrefix = item.pinned
+    ? `<span class="rs-pin-mark" title="Pinned">${lucideSvg('pin', 12)}</span>`
+    : '';
+  const liveDot = liveRank === 2
+    ? '<span class="rs-live-dot" title="Running"></span>'
+    : liveRank === 1
+    ? `<span class="rs-live-dot is-live-ok" title="${
+      item.live_state === 'live_external' ? 'Live · CLI' : 'Live'
+    }"></span>`
+    : '';
+  const miniBtn = (act: string, label: string, icon: string, cls = ''): string =>
+    `<button type="button" class="rs-mini-icon-btn${cls}" data-action="${act}" title="${label}" aria-label="${label}">${icon}</button>`;
+  const handoffBtn = (showAgent || showHost)
+    ? miniBtn('handoff', 'Switch agent — continue in this workspace', lucideSvg('bot', 13))
+    : '';
+  const teleportBtn = showHost && item.cwd
+    ? miniBtn('teleport', 'Move to host — copy worktree', lucideSvg('monitorUp', 13))
+    : '';
+  const localOnlyActions = item.is_self
+    ? `<button type="button" class="rs-mini-icon-btn rs-wt-clean-btn" data-action="cleanup-worktree" hidden></button>${handoffBtn}${teleportBtn}`
+    : '';
+  const pinLabel = item.pinned ? 'Unpin session' : 'Pin session';
+  const archLabel = item.archived ? 'Restore session' : 'Archive session';
+  const actions = `<div class="rs-row-actions">${localOnlyActions}` +
+    miniBtn('pin', pinLabel, lucideSvg('pin', 14), item.pinned ? ' active' : '') +
+    miniBtn('archive', archLabel, lucideSvg(item.archived ? 'archiveRestore' : 'archive', 14)) +
+    `</div>`;
+  const snippetHtml = snippet ? `<div class="rs-session-snippet">${escapeHtml(snippet)}</div>` : '';
+  return (
+    `<div class="rs-session-row${isActive ? ' active' : ''}" tabindex="0" data-unified="1"` +
+    ` data-host-id="${escapeHtml(item.host_id)}"` +
+    ` data-session-id="${escapeHtml(item.session_id)}" data-agent-id="${
+      escapeHtml(item.agent_id)
+    }"` +
+    ` data-is-self="${item.is_self ? '1' : '0'}" data-pinned="${item.pinned ? '1' : '0'}"` +
+    ` data-archived="${item.archived ? '1' : '0'}" data-host-url="${
+      escapeHtml(item.host_web_url)
+    }"` +
+    ` data-cwd="${escapeHtml(item.cwd ?? '')}"><div class="rs-session-meta">` +
+    `<div class="rs-session-title">${liveDot}${pinPrefix}<span class="rs-session-title-text">${title}</span></div>` +
+    `<div class="rs-session-submeta">${metaBits.join('<span class="rs-meta-sep">·</span>')}</div>` +
+    `<div class="rs-session-wt" hidden></div>${snippetHtml}</div>${actions}</div>`
+  );
 }

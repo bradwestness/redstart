@@ -23,13 +23,17 @@ import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.SessionInfo
 
 @Stable
-internal class RedstartModalState(initialTab: UnifiedFilterTab) {
+internal class RedstartModalState(
+    initialTab: UnifiedFilterTab,
+    val remoteMetaCoordinator: RemoteSessionMetaCoordinator = RemoteSessionMetaCoordinator(),
+) {
     var showAttachSheet by mutableStateOf(false)
     var showNewSessionRepoSheet by mutableStateOf(false)
     var newSessionWorktreeMode by mutableStateOf(false)
@@ -56,7 +60,41 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
     var unifiedFilters by mutableStateOf(UnifiedFilterState(tab = initialTab))
     var unifiedSnapshot by mutableStateOf<FleetSessionsSnapshotUi?>(null)
     var unifiedRefreshTick by mutableIntStateOf(0)
+    private val unifiedFetchGenCounter = AtomicLong(0L)
+    val unifiedFetchGen: Long get() = unifiedFetchGenCounter.get()
     var pendingChatDownloadPath by mutableStateOf<String?>(null)
+
+    fun invalidatePendingUnifiedRefresh() {
+        unifiedFetchGenCounter.incrementAndGet()
+    }
+
+    fun applyFetchedUnifiedSnapshot(fetchGen: Long, fetched: FleetSessionsSnapshotUi): Boolean {
+        if (fetchGen != unifiedFetchGenCounter.get()) return false
+        unifiedSnapshot = remoteMetaCoordinator.applyPendingOverrides(fetched)
+        return true
+    }
+
+    suspend fun refreshUnifiedSnapshot(
+        wsUrl: String,
+        token: String?,
+        fetcher: suspend (wsUrl: String, token: String?, includeArchived: Boolean) -> FleetSessionsSnapshotUi? =
+            UnifiedMenuApi::fetchFleetSessions,
+    ) {
+        val fetchGen = unifiedFetchGenCounter.get()
+        val fetched = fetcher(wsUrl, token, unifiedFilters.includeArchived)
+        if (fetched != null) applyFetchedUnifiedSnapshot(fetchGen, fetched)
+    }
+
+    fun patchUnifiedSessionMeta(hostId: String, sessionId: String, pinned: Boolean?, archived: Boolean?) {
+        unifiedSnapshot = unifiedSnapshot?.let { snap ->
+            UnifiedMenuApi.patchSnapshotSessionMeta(snap, hostId, sessionId, pinned, archived)
+        }
+    }
+
+    fun findRemoteSessionMeta(hostId: String, sessionId: String): Pair<Boolean, Boolean>? =
+        unifiedSnapshot?.sessions
+            ?.firstOrNull { !it.isSelf && it.hostId == hostId && it.sessionId == sessionId }
+            ?.let { it.pinned to it.archived }
 
     fun openWorkspace(tab: Int) {
         workspaceInitialTab = tab
@@ -102,6 +140,8 @@ internal class RedstartModalState(initialTab: UnifiedFilterTab) {
         showMatrixSheet = false
         showPrivateShell = false
         privateShellSuggestion = null
+        invalidatePendingUnifiedRefresh()
+        remoteMetaCoordinator.reset()
         unifiedSnapshot = null
         unifiedFilters = UnifiedFilterState(tab = tab)
     }

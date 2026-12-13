@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import uniffi.redstart_core.SessionInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -193,6 +194,7 @@ internal fun ConnectionSettingsContent(
     }
 }
 
+@Suppress("LongParameterList")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionActionsBottomSheet(
@@ -208,6 +210,8 @@ fun SessionActionsBottomSheet(
     onDismiss: () -> Unit,
     onTeleport: (() -> Unit)? = null,
     onHandoff: (() -> Unit)? = null,
+    hostLabel: String? = null,
+    onOpenOnHost: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionActionsContent(
@@ -222,10 +226,38 @@ fun SessionActionsBottomSheet(
             onClose = { onClose(); onDismiss() },
             onTeleport = onTeleport?.let { fn -> { fn(); onDismiss() } },
             onHandoff = onHandoff?.let { fn -> { fn(); onDismiss() } },
+            hostLabel = hostLabel,
+            onOpenOnHost = onOpenOnHost?.let { fn -> { fn(); onDismiss() } },
         )
     }
 }
 
+@Composable
+private fun SessionActionsHeader(session: SessionInfo, cleanHost: String?) {
+    val subtitle = listOfNotNull(cleanHost, session.cwd?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotEmpty()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Suppress("LongParameterList")
 @Composable
 internal fun SessionActionsContent(
     session: SessionInfo,
@@ -239,30 +271,23 @@ internal fun SessionActionsContent(
     onClose: () -> Unit,
     onTeleport: (() -> Unit)? = null,
     onHandoff: (() -> Unit)? = null,
+    hostLabel: String? = null,
+    onOpenOnHost: (() -> Unit)? = null,
 ) {
+    val cleanHost = hostLabel?.trim()?.takeIf { it.isNotEmpty() }
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = session.title?.takeIf { it.isNotBlank() } ?: session.id.take(12),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            session.cwd?.takeIf { it.isNotBlank() }?.let { cwd ->
-                Text(
-                    text = cwd,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        SessionActionsHeader(session, cleanHost)
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+        if (onOpenOnHost != null && cleanHost != null) {
+            SessionActionRow(
+                icon = Icons.Default.Devices,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = "Open on $cleanHost",
+                subtitle = "Switch host and open this session",
+                onClick = onOpenOnHost,
+            )
+        }
         SessionActionRow(
             icon = Icons.Default.PushPin,
             iconTint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -343,4 +368,110 @@ private fun SessionActionRow(
             )
         }
     }
+}
+
+@Suppress("LongParameterList")
+internal fun dispatchRemoteSessionMeta(
+    remote: UnifiedSessionUi,
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    modals: RedstartModalState,
+    scope: CoroutineScope,
+    pinned: Boolean? = null,
+    archived: Boolean? = null,
+) {
+    val hostId = remote.hostId.trim()
+    val hostName = remote.hostName.ifBlank { hostId }
+    modals.remoteMetaCoordinator.dispatch(
+        scope = scope,
+        request = RemoteSessionMetaDispatch(
+            wsUrl = state.url,
+            token = state.token,
+            hostId = hostId,
+            sessionId = remote.sessionId,
+            pinned = pinned,
+            archived = archived,
+        ),
+        readCurrent = { modals.findRemoteSessionMeta(hostId, remote.sessionId) },
+        onPatchSnapshot = { h, sid, nextPin, nextArch ->
+            modals.patchUnifiedSessionMeta(h, sid, nextPin, nextArch)
+        },
+        onRefresh = { modals.unifiedRefreshTick += 1 },
+        onFailure = { err ->
+            vm.showBannerNotice("Could not update session on $hostName: ${err.message ?: "peer unavailable"}")
+        },
+        onInvalidatePendingRefresh = { modals.invalidatePendingUnifiedRefresh() },
+    )
+}
+
+private fun buildRemoteOpenAction(
+    remote: UnifiedSessionUi?,
+    vm: RedstartViewModel,
+    onCloseDrawer: () -> Unit,
+): (() -> Unit)? {
+    if (remote == null || remote.isSelf) return null
+    return {
+        onCloseDrawer()
+        val ok = vm.fleet.jumpToHostSession(
+            hostId = remote.hostId,
+            hostWsUrl = remote.hostWsUrl,
+            hostWebUrl = remote.hostWebUrl,
+            isSelf = false,
+            sessionId = remote.sessionId,
+            agentId = remote.agentId,
+            fallbackCwd = remote.cwd,
+        )
+        if (!ok) vm.openHostManager()
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+internal fun RenderSessionActionsSheetHost(
+    target: SessionInfo,
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    item: UnifiedSessionUi?,
+    onCloseDrawer: () -> Unit,
+    onDismiss: () -> Unit,
+    onSessionMetaMutated: () -> Unit,
+    onDispatchRemoteMeta: (remote: UnifiedSessionUi, pinned: Boolean?, archived: Boolean?) -> Unit,
+    onRequestTeleport: ((TeleportRequestTarget) -> Unit)?,
+    onRequestHandoff: ((HandoffRequestTarget) -> Unit)?,
+) {
+    val remote = item?.takeIf { !it.isSelf }
+    val isOther = remote != null || (item != null && item.agentId.isNotBlank() && item.agentId != state.activeAgentId)
+    val otherItem = item?.takeIf { isOther }
+    val isPinned = otherItem?.pinned ?: (target.id in state.pinnedSessionIds)
+    val isArchived = otherItem?.archived ?: (target.id in state.archivedSessionIds)
+    SessionActionsBottomSheet(
+        session = target,
+        isPinned = isPinned,
+        isArchived = isArchived,
+        canFork = !isOther && state.agentCapabilities?.forkSession == true,
+        canClose = !isOther && state.agentCapabilities?.closeSession == true,
+        onTogglePin = {
+            if (remote != null) {
+                onDispatchRemoteMeta(remote, !isPinned, null)
+            } else {
+                vm.setSessionPinned(target, !isPinned, onSessionMetaMutated)
+            }
+        },
+        onToggleArchive = {
+            if (remote != null) {
+                onDispatchRemoteMeta(remote, null, !isArchived)
+            } else if (isArchived) {
+                vm.unarchiveSession(target, onSessionMetaMutated)
+            } else {
+                vm.archiveSession(target, onSessionMetaMutated)
+            }
+        },
+        onFork = { vm.forkSession(target); onCloseDrawer() },
+        onClose = { vm.closeSession(target) },
+        onTeleport = buildSessionTeleportAction(target, state, item, onCloseDrawer, onRequestTeleport),
+        onHandoff = buildSessionHandoffAction(target, state, item, onCloseDrawer, onRequestHandoff),
+        hostLabel = remote?.let { it.hostName.ifBlank { it.hostId } },
+        onOpenOnHost = buildRemoteOpenAction(remote, vm, onCloseDrawer),
+        onDismiss = onDismiss,
+    )
 }

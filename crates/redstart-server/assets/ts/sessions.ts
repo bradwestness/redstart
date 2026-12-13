@@ -132,17 +132,18 @@ async function handleSessionListClick(ev: Event): Promise<void> {
   const sid = clickedRow?.dataset.sessionId;
   if (!sid || !clickedRow) return;
   const isUnified = clickedRow.dataset.unified === '1';
-  if (closestElement(ev.target, 'button[data-action="pin"]')) {
-    ev.stopPropagation();
-    const pinned = isUnified ? clickedRow.dataset.pinned === '1' : Boolean(state.meta[sid]?.pinned);
-    return void (await updateMeta(sid, { pinned: !pinned }));
+  if (isUnified && clickedRow.dataset.isSelf === '0') {
+    return void unifiedMenu.handleUnifiedRowSelection(clickedRow, ev);
   }
-  if (closestElement(ev.target, 'button[data-action="archive"]')) {
+  const metaField = closestElement(ev.target, 'button[data-action="pin"]')
+    ? 'pinned'
+    : (closestElement(ev.target, 'button[data-action="archive"]') ? 'archived' : null);
+  if (metaField) {
     ev.stopPropagation();
-    const archived = isUnified
-      ? clickedRow.dataset.archived === '1'
-      : Boolean(state.meta[sid]?.archived);
-    return void (await updateMeta(sid, { archived: !archived }));
+    const cur = isUnified
+      ? clickedRow.dataset[metaField] === '1'
+      : Boolean(state.meta[sid]?.[metaField]);
+    return void (await updateMeta(sid, { [metaField]: !cur }));
   }
   if (closestElement(ev.target, 'button[data-action="cleanup-worktree"]')) {
     return (ev.stopPropagation(),
@@ -334,7 +335,7 @@ export async function updateMeta(
   const res = await apiPost<SessionMetaRecord>('/api/meta', { session_id: sessionId, ...patch });
   if (res) state.meta[sessionId] = res;
   renderSessions();
-  void unifiedMenu.refreshUnifiedSessions();
+  void unifiedMenu.refreshUnifiedSessions({ force: true });
 }
 
 function syncCatalogActiveTurns(rawTurns: unknown[], agentId: string | null): void {
