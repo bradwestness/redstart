@@ -235,7 +235,6 @@ fn kill_and_reap_child(child: &mut Box<dyn Child + Send + Sync>) {
     let _ = child.wait();
 }
 
-
 fn spawn_pty_reader_thread(
     mut reader: Box<dyn Read + Send>,
     mut child: Box<dyn Child + Send + Sync>,

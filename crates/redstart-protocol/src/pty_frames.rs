@@ -193,6 +193,22 @@ impl PtyFrame {
                 }
                 Ok(Self::Keepalive)
             }
+            TAG_ACTIVITY => {
+                if rest.is_empty() {
+                    return Ok(Self::Activity { process: None });
+                }
+                let raw =
+                    std::str::from_utf8(rest).map_err(|_| PtyCryptoError::InvalidPlaintextFrame)?;
+                let clean: String = raw
+                    .trim()
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(MAX_PTY_ACTIVITY_NAME_CHARS)
+                    .collect();
+                Ok(Self::Activity {
+                    process: (!clean.is_empty()).then_some(clean),
+                })
+            }
             _ => Err(PtyCryptoError::InvalidPlaintextFrame),
         }
     }
