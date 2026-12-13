@@ -21,7 +21,6 @@ use crate::agent_state::{EventRingBuffer, InitAttempt, InitCache, PendingInitGua
 pub(crate) use crate::agent_supervisor::SupervisorState;
 use crate::agent_supervisor::{SpawnTarget, SupervisorState as SupState, supervise_agent};
 pub(crate) use crate::agent_turn_coord::ActiveSteerAttempt;
-use crate::agent_turn_coord::ActiveTurnTracker;
 pub use crate::agent_turn_coord::{ActiveTurnInfo, SteerTransitionGuard};
 use crate::indexer_queue::{IndexerSlot, emit_index};
 
@@ -61,7 +60,6 @@ pub struct AgentHandle {
     init_cache: InitCache,
     canonical: CanonicalSessionTracker,
     replay_ring: EventRingBuffer,
-    active_turns: ActiveTurnTracker,
     pending_rpcs: PendingRpcMap,
     preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
@@ -94,12 +92,11 @@ impl AgentHandle {
         let (stdout_tx, _) = broadcast::channel::<OutboundFrame>(BROADCAST_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (restart_tx, restart_rx) = watch::channel(0u64);
-        let sessions = AgentSessionActor::default();
+        let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
+        let sessions = AgentSessionActor::with_indexer(Arc::clone(&indexer_tx));
         let init_cache = InitCache::default();
         let canonical = CanonicalSessionTracker::new(command_key, cwd);
         let replay_ring = EventRingBuffer::default();
-        let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
-        let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), sessions.clone());
         let pending_rpcs = PendingRpcMap::default();
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
@@ -112,7 +109,6 @@ impl AgentHandle {
             init_cache: init_cache.clone(),
             canonical: canonical.clone(),
             replay_ring: replay_ring.clone(),
-            active_turns: active_turns.clone(),
             pending_rpcs: pending_rpcs.clone(),
             preempt: preempt.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
@@ -126,7 +122,6 @@ impl AgentHandle {
             init_cache,
             canonical,
             replay_ring,
-            active_turns,
             pending_rpcs,
             preempt,
             indexer_tx,
@@ -355,26 +350,28 @@ impl AgentHandle {
     /// Holds `has_active_turn(session_id) == true` across a steer cancel -> dispatch transition.
     #[must_use]
     pub fn begin_steer_transition(&self, session_id: &str) -> SteerTransitionGuard {
-        self.active_turns.begin_transition(session_id, true)
+        self.sessions.turns().begin_transition(session_id, true)
     }
 
     /// Atomically probes whether `session_id` has an in-flight prompt for native steering,
     /// returning a [`SteerTransitionGuard`] only when a prompt is actively executing on the child.
     #[must_use]
     pub(crate) fn try_begin_active_steer(&self, session_id: &str) -> ActiveSteerAttempt {
-        self.active_turns.try_begin_active_steer(session_id)
+        self.sessions.turns().try_begin_active_steer(session_id)
     }
 
     /// Holds `has_active_turn(session_id) == true` across a steer or queued dispatch transition.
     #[must_use]
     pub fn begin_transition(&self, session_id: &str, is_steer: bool) -> SteerTransitionGuard {
-        self.active_turns.begin_transition(session_id, is_steer)
+        self.sessions.turns().begin_transition(session_id, is_steer)
     }
 
     /// Atomically reserves `session_id` as active if and only if no turn is currently active.
     #[must_use]
     pub fn try_begin_dispatch_reservation(&self, session_id: &str) -> Option<SteerTransitionGuard> {
-        self.active_turns.try_begin_dispatch_reservation(session_id)
+        self.sessions
+            .turns()
+            .try_begin_dispatch_reservation(session_id)
     }
 
     /// Acquires a bounded concurrency permit for a host-managed client `session/prompt` task.
@@ -387,12 +384,16 @@ impl AgentHandle {
 
     /// Removes a timed-out or evicted prompt ID from `ActiveTurnTracker`.
     pub fn unregister_pending_prompt(&self, session_id: &str, id: &Value) {
-        self.active_turns.unregister_pending_prompt(session_id, id);
+        self.sessions
+            .turns()
+            .unregister_pending_prompt(session_id, id);
     }
 
     /// Removes a `session/load` tracking entry on timeout or cancellation.
     pub fn unregister_loading_session(&self, session_id: &str, id: &Value) {
-        self.active_turns.unregister_loading_session(session_id, id);
+        self.sessions
+            .turns()
+            .unregister_loading_session(session_id, id);
     }
 
     /// Sends `session/cancel` for `session_id` if and only if `expected_gen` is still the current
@@ -426,7 +427,8 @@ impl AgentHandle {
         my_preempt_gen: u64,
         timeout: Duration,
     ) -> bool {
-        self.active_turns
+        self.sessions
+            .turns()
             .wait_for_prompts_idle(
                 session_id,
                 gen_rx,
@@ -452,22 +454,19 @@ impl AgentHandle {
 
     #[must_use]
     pub fn active_turns(&self) -> Vec<ActiveTurnInfo> {
-        crate::agent_prompt_wait::merge_active_and_bg_turns(
-            self.active_turns.snapshot(),
-            self.sessions.open_background_turns(),
-        )
+        self.sessions.active_turns_live()
     }
 
     /// Returns whether `session_id` currently has an in-flight `session/load` replay.
     #[must_use]
     pub fn is_loading_session(&self, session_id: &str) -> bool {
-        self.active_turns.is_loading_session(session_id)
+        self.sessions.turns().is_loading_session(session_id)
     }
 
     /// Returns whether `session_id` has a recently started or actively streaming `session/load`.
     #[must_use]
     pub fn has_active_load(&self, session_id: &str) -> bool {
-        self.active_turns.has_active_load(session_id)
+        self.sessions.turns().has_active_load(session_id)
     }
 
     /// Returns the agent's canonicalized default working directory, if configured.
@@ -485,13 +484,13 @@ impl AgentHandle {
     /// Returns whether `session_id` currently has an active turn or transition guard.
     #[must_use]
     pub fn has_active_turn(&self, session_id: &str) -> bool {
-        self.active_turns.has_active_turn(session_id)
+        self.sessions.turns().has_active_turn(session_id)
     }
 
     /// Returns whether `session_id` currently has a `session/prompt` committed to child stdin.
     #[must_use]
     pub fn has_in_flight_prompts(&self, session_id: &str) -> bool {
-        self.active_turns.has_in_flight_prompts(session_id)
+        self.sessions.turns().has_in_flight_prompts(session_id)
     }
 
     #[must_use]
@@ -499,7 +498,8 @@ impl AgentHandle {
         self.sessions.has_open_background_tool(session_id)
             || self.sessions.has_pending_interactive(session_id)
             || self
-                .active_turns
+                .sessions
+                .turns()
                 .last_activity(session_id)
                 .is_some_and(|t| t.elapsed() < idle_window)
     }
@@ -508,8 +508,8 @@ impl AgentHandle {
     /// `session/load`, or open background tool) that must be protected from pruning/compaction.
     #[must_use]
     pub fn is_session_live(&self, session_id: &str) -> bool {
-        self.active_turns.has_active_turn(session_id)
-            || self.active_turns.has_active_load(session_id)
+        self.sessions.turns().has_active_turn(session_id)
+            || self.sessions.turns().has_active_load(session_id)
             || self.sessions.has_open_background_tool(session_id)
     }
 
@@ -518,7 +518,8 @@ impl AgentHandle {
     #[must_use]
     pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
         crate::agent_load_tracker::try_short_circuit_active_session_load(line, |sid| {
-            self.active_turns.has_active_turn(sid) || self.sessions.has_open_background_tool(sid)
+            self.sessions.turns().has_active_turn(sid)
+                || self.sessions.has_open_background_tool(sid)
         })
         .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
@@ -638,7 +639,7 @@ impl AgentHandle {
         line: String,
     ) -> Result<bool> {
         check_single_line(&line)?;
-        if self.active_turns.has_active_turn(session_id) {
+        if self.sessions.turns().has_active_turn(session_id) {
             return Ok(false);
         }
         let permit = self
@@ -647,19 +648,24 @@ impl AgentHandle {
             .await
             .map_err(|_| anyhow!("ACP agent supervisor channel closed"))?;
         let line = self.canonical.rewrite_session_cwd(line);
-        let mut cancelled_steer = None;
-        let committed = self.active_turns.try_commit_load_if_idle(
-            session_id,
-            Value::String(req_id.to_owned()),
-            || {
-                let line = self.canonical.rewrite_inbound_phase2(line);
-                self.sessions.observe_stdin_line(&line);
-                cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
-                permit.send(line);
-            },
-        );
+        let (line, staged_tok) = self.canonical.rewrite_inbound_phase2(line);
+        let req_id_val = Value::String(req_id.to_owned());
+        let cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
+        let committed_seq =
+            self.sessions
+                .try_record_load_if_idle(session_id, req_id_val.clone(), line, |l| permit.send(l));
+        if let Some(commit_seq) = committed_seq {
+            if let Some(ref staged) = staged_tok {
+                self.canonical
+                    .ctx_binding()
+                    .commit_staged(staged, commit_seq);
+            }
+        } else {
+            self.canonical
+                .abort_staged_load(&req_id_val, staged_tok.as_ref());
+        }
         self.settle_cancelled_steer(cancelled_steer);
-        Ok(committed)
+        Ok(committed_seq.is_some())
     }
 
     /// Reserves a FIFO `stdin_tx` permit and sends `line` if and only if `expected_gen` is still
@@ -709,13 +715,18 @@ impl AgentHandle {
                 emit_index(&self.indexer_tx, ev);
             }
             let line = self.canonical.rewrite_session_cwd(line);
-            let line = self.canonical.rewrite_inbound_phase2(line);
-            self.sessions.observe_stdin_line(&line);
+            let (line, staged_tok) = self.canonical.rewrite_inbound_phase2(line);
             evicted_steer = self
                 .canonical
                 .observe_stdin_line_with_steer(&line, steer_ctx.take());
-            self.active_turns
+            let commit_seq = self
+                .sessions
                 .observe_stdin_and_commit(line, |l| permit.send(l));
+            if let Some(ref staged) = staged_tok {
+                self.canonical
+                    .ctx_binding()
+                    .commit_staged(staged, commit_seq);
+            }
         });
         self.settle_cancelled_steer(evicted_steer);
         drop(steer_ctx);
@@ -756,11 +767,21 @@ impl AgentHandle {
             emit_index(&self.indexer_tx, ev);
         }
         let line = self.canonical.rewrite_session_cwd(line);
-        let line = self.canonical.rewrite_inbound_phase2(line);
-        self.sessions.observe_stdin_line(&line);
-        let cancelled_steer = self.canonical.observe_stdin_line_returning(&line);
-        self.active_turns
+        let (line, staged_tok) = self.canonical.rewrite_inbound_phase2(line);
+        let (cancelled_steer, close_ctx) = self.canonical.observe_stdin_for_commit(&line);
+        let commit_seq = self
+            .sessions
             .observe_stdin_and_commit(line, |l| permit.send(l));
+        if let Some(ref staged) = staged_tok {
+            self.canonical
+                .ctx_binding()
+                .commit_staged(staged, commit_seq);
+        }
+        if let Some((sid, max_ctx_seq)) = close_ctx {
+            self.canonical
+                .ctx_binding()
+                .revoke_for_session_at(&sid, commit_seq, max_ctx_seq);
+        }
         self.settle_cancelled_steer(cancelled_steer);
     }
 
@@ -798,6 +819,7 @@ impl AgentHandle {
     #[must_use]
     pub fn begin_session_open(&self, session_id: &str) -> SessionOpenGuard {
         self.sessions
+            .auto_close()
             .begin_session_open(Some(self.clone()), session_id)
     }
 
@@ -810,6 +832,7 @@ impl AgentHandle {
     #[must_use]
     pub fn begin_bg_session_create(&self, req_id: &str) -> BgSessionCreateGuard {
         self.sessions
+            .auto_close()
             .begin_bg_session_create(Some(self.clone()), req_id)
     }
 
@@ -821,9 +844,10 @@ impl AgentHandle {
         db: Option<crate::db::ServerDb>,
     ) {
         let can_sweep = self.supports_session_close() && self.is_running();
-        if let Some(running) = self
-            .sessions
-            .finish_session_open(guard, should_sweep, can_sweep, db)
+        if let Some(running) =
+            self.sessions
+                .auto_close()
+                .finish_session_open(guard, should_sweep, can_sweep, db)
         {
             self.spawn_auto_close_sweep(running);
         }
@@ -833,7 +857,7 @@ impl AgentHandle {
         if !self.supports_session_close() || !self.is_running() {
             return;
         }
-        if let Some(running) = self.sessions.request_resweep_current() {
+        if let Some(running) = self.sessions.auto_close().request_resweep_current() {
             self.spawn_auto_close_sweep(running);
         }
     }
@@ -847,7 +871,11 @@ impl AgentHandle {
         if !self.supports_session_close() || !self.is_running() {
             return;
         }
-        if let Some(running) = self.sessions.request_sweep(keep_session_id, db) {
+        if let Some(running) = self
+            .sessions
+            .auto_close()
+            .request_sweep(keep_session_id, db)
+        {
             self.spawn_auto_close_sweep(running);
         }
     }
@@ -860,14 +888,14 @@ impl AgentHandle {
     }
 
     async fn run_auto_close_sweep(&self, mut running: AutoCloseRunningGuard) {
-        let Some(mut pass_state) = self.sessions.snapshot_for_sweep_pass() else {
+        let Some(mut pass_state) = self.sessions.auto_close().snapshot_for_sweep_pass() else {
             return;
         };
         for _ in 0..AUTO_CLOSE_MAX_PASSES {
             let (keep_sid, handled_seq, db) = pass_state;
             if self.supports_session_close() && self.is_running() {
                 let start_gen = self.sessions.current_child_gen();
-                let start_turn_gen = self.active_turns.current_reset_gen();
+                let start_turn_gen = self.sessions.turns().current_reset_gen();
                 let candidates = self.sessions.loaded_sessions_except(&keep_sid);
                 if !candidates.is_empty() {
                     let queued: HashSet<String> = match db.as_ref() {
@@ -887,7 +915,7 @@ impl AgentHandle {
                             break;
                         }
                         if queued.contains(&sid)
-                            || self.sessions.is_protected(&sid)
+                            || self.sessions.auto_close().is_protected(&sid)
                             || self.sessions.is_user_live_empty(&sid)
                         {
                             continue;
@@ -914,13 +942,15 @@ impl AgentHandle {
         if !self.is_running()
             || !self.supports_session_close()
             || self.is_session_live(session_id)
-            || !self
-                .sessions
-                .try_authorize_hibernation(session_id, has_connected_clients, false)
+            || !self.sessions.auto_close().try_authorize_hibernation(
+                session_id,
+                has_connected_clients,
+                false,
+            )
         {
             return false;
         }
-        let expected_turn_gen = self.active_turns.current_reset_gen();
+        let expected_turn_gen = self.sessions.turns().current_reset_gen();
         self.close_session_if_idle(expected_turn_gen, session_id, Some(has_connected_clients))
             .await
     }
@@ -946,23 +976,20 @@ impl AgentHandle {
         })
         .to_string();
         let rpc_rx = self.register_internal_rpc(&req_id);
-        let mut cancelled_steer = None;
-        let committed =
-            self.active_turns
-                .try_commit_close_if_idle(expected_turn_gen, session_id, || {
-                    if !self.sessions.try_authorize_and_record_idle_close(
-                        session_id,
-                        &close_req,
-                        hibernation_clients,
-                    ) {
-                        return false;
-                    }
-                    cancelled_steer = self.canonical.observe_stdin_line_returning(&close_req);
-                    permit.send(close_req);
-                    true
-                });
-        self.settle_cancelled_steer(cancelled_steer);
-        if !committed {
+        let max_ctx_seq = self.canonical.current_ctx_token_seq();
+        let committed_seq = self.sessions.try_authorize_and_record_idle_close(
+            Some(expected_turn_gen),
+            session_id,
+            close_req,
+            hibernation_clients,
+            |req| permit.send(req),
+        );
+        if let Some(close_seq) = committed_seq {
+            let cancelled_steer =
+                self.canonical
+                    .observe_idle_close(session_id, close_seq, max_ctx_seq);
+            self.settle_cancelled_steer(cancelled_steer);
+        } else {
             self.remove_internal_rpc(&req_id);
             return false;
         }

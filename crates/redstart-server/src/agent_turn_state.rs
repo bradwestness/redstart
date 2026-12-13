@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::time::Instant;
 
+use crate::agent_frame_security::{canonicalize_id_value, rpc_ids_equal};
 use crate::agent_prompt_wait::now_unix_secs;
+use crate::agent_session_actor::AgentSessionActor;
 
 const MAX_TRACKED_SESSIONS: usize = 512;
 const MAX_IDS_PER_SESSION: usize = 64;
@@ -93,7 +94,8 @@ impl ActiveTurnEntry {
     }
 
     pub(crate) fn push_id(&mut self, id: Value) {
-        if !self.prompt_ids.contains(&id) {
+        let id = canonicalize_id_value(&id).unwrap_or(id);
+        if !self.prompt_ids.iter().any(|p| rpc_ids_equal(p, &id)) {
             if self.prompt_ids.len() >= MAX_IDS_PER_SESSION {
                 self.prompt_ids.remove(0);
             }
@@ -101,9 +103,13 @@ impl ActiveTurnEntry {
         }
     }
 
-    pub(crate) fn touch(&mut self, label: &str) {
-        label.clone_into(&mut self.label);
+    pub(crate) fn touch(&mut self, label: &str) -> bool {
+        let changed = self.label != label;
+        if changed {
+            label.clone_into(&mut self.label);
+        }
         self.last_activity = Instant::now();
+        changed
     }
 }
 
@@ -128,7 +134,11 @@ impl ActiveTurnState {
     ) -> CompletePromptOutcome {
         let mut outcome = CompletePromptOutcome::default();
         self.entries.retain(|sid, entry| {
-            if let Some(pos) = entry.prompt_ids.iter().position(|p| p == resp_id) {
+            if let Some(pos) = entry
+                .prompt_ids
+                .iter()
+                .position(|p| rpc_ids_equal(p, resp_id))
+            {
                 entry.prompt_ids.remove(pos);
                 if entry.prompt_ids.is_empty() {
                     outcome.notify_idle = true;
@@ -164,31 +174,33 @@ impl ActiveTurnState {
         }
     }
 
-    pub(crate) fn upsert_entry(&mut self, sid: &str, label: &str) -> &mut ActiveTurnEntry {
+    /// Inserts or updates `sid`; returns `(entry, snapshot_changed)`.
+    pub(crate) fn upsert_entry(&mut self, sid: &str, label: &str) -> (&mut ActiveTurnEntry, bool) {
         self.prune_if_full(sid);
+        let inserted = !self.entries.contains_key(sid);
         let entry = self
             .entries
             .entry(sid.to_owned())
             .or_insert_with(|| ActiveTurnEntry::new(label));
-        entry.touch(label);
-        entry
+        let label_changed = entry.touch(label);
+        (entry, inserted || label_changed)
     }
 
     /// Removes `id` from `session_id`'s in-flight prompt list, evicting the entry when idle;
-    /// returns `true` when `session_id` has no remaining in-flight prompt IDs.
-    pub(crate) fn remove_prompt(&mut self, session_id: &str, id: &Value) -> bool {
+    /// returns `(became_empty, entry_removed)`.
+    pub(crate) fn remove_prompt(&mut self, session_id: &str, id: &Value) -> (bool, bool) {
         let (empty, remove) = self
             .entries
             .get_mut(session_id)
             .map_or((false, false), |e| {
-                e.prompt_ids.retain(|p| p != id);
+                e.prompt_ids.retain(|p| !rpc_ids_equal(p, id));
                 let empty = e.prompt_ids.is_empty();
                 (empty, empty && e.steer_pending == 0)
             });
         if remove {
             self.entries.remove(session_id);
         }
-        empty
+        (empty, remove)
     }
 
     pub(crate) fn drain_for_reset(&mut self) -> Vec<String> {
@@ -199,34 +211,24 @@ impl ActiveTurnState {
 
 /// Lightweight non-owning handle to clear stale `suppressed_finish` outside `canonical.inner`.
 pub(crate) struct SteerFinishHandle {
-    inner: Arc<Mutex<ActiveTurnState>>,
+    sessions: AgentSessionActor,
     session_id: String,
     reset_gen: u64,
 }
 
 impl SteerFinishHandle {
-    pub(crate) fn new(
-        inner: Arc<Mutex<ActiveTurnState>>,
-        session_id: String,
-        reset_gen: u64,
-    ) -> Self {
+    pub(crate) fn new(sessions: AgentSessionActor, session_id: String, reset_gen: u64) -> Self {
         Self {
-            inner,
+            sessions,
             session_id,
             reset_gen,
         }
     }
 
     pub(crate) fn clear_suppressed_finish(self) {
-        let mut state = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.reset_gen == self.reset_gen
-            && let Some(entry) = state.entries.get_mut(&self.session_id)
-        {
-            entry.suppressed_finish = None;
-        }
+        self.sessions
+            .turns()
+            .set_suppressed_finish(&self.session_id, self.reset_gen, None);
     }
 }
 

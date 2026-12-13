@@ -25,7 +25,6 @@ use crate::fleet_sessions_types::{
 };
 use crate::fleet_store::FleetPeerRecord;
 use crate::mcp_fleet::parse_fleet_hop;
-use crate::registry::AgentActiveTurn;
 use crate::server::RouterState;
 use crate::session_catalog::{fetch_agent_session_list, merge_and_enrich_session_catalog};
 use crate::session_list_paging::ListPagingLimits;
@@ -95,14 +94,12 @@ pub(crate) async fn collect_host_all_sessions(
         .map(|(agent_id, agent_label, handle)| {
             let state = state.clone();
             let meta_list = meta_list.clone();
-            let turns: Vec<AgentActiveTurn> = all_active_turns
-                .iter()
-                .filter(|t| t.agent_id == agent_id)
-                .cloned()
-                .collect();
             async move {
                 let mut raw = fetch_agent_session_list(&state, &agent_id, &handle, paging).await;
                 let snap = handle.session_snapshot();
+                let turns = crate::agent_session_snapshot::snapshot_active_turns_for_agent(
+                    &agent_id, &snap,
+                );
                 crate::agent_live_empty::append_missing_live_empty_raw_sessions(
                     &mut raw,
                     &snap.live_empty_user,

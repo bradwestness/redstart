@@ -18,13 +18,11 @@ use crate::agent_frame_security::frame_has_json_escapes;
 use crate::agent_live_empty::emit_user_session_created;
 use crate::agent_rpc_waiter::{PendingRpcMap, SessionPreemptTracker};
 use crate::agent_session_actor::AgentSessionActor;
-use crate::agent_session_world::SessionWorldEffect;
 use crate::agent_state::{EventRingBuffer, InitCache};
-use crate::agent_turn_coord::ActiveTurnTracker;
 use crate::indexer_queue::{IndexerSlot, emit_index};
 use crate::terminal::TerminalManager;
 
-fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Option<String> {
+fn is_loading_session_update(line: &str, sessions: &AgentSessionActor) -> Option<String> {
     if !frame_has_json_escapes(line) && !line.contains("\"session/update\"") {
         return None;
     }
@@ -35,7 +33,7 @@ fn is_loading_session_update(line: &str, active_turns: &ActiveTurnTracker) -> Op
     val.get("params")
         .and_then(|p| p.get("sessionId"))
         .and_then(Value::as_str)
-        .filter(|sid| active_turns.is_loading_session(sid))
+        .filter(|sid| sessions.turns().is_loading_session(sid))
         .map(str::to_owned)
 }
 
@@ -51,7 +49,6 @@ pub(crate) struct SupervisorState {
     pub(crate) init_cache: InitCache,
     pub(crate) canonical: CanonicalSessionTracker,
     pub(crate) replay_ring: EventRingBuffer,
-    pub(crate) active_turns: ActiveTurnTracker,
     pub(crate) pending_rpcs: PendingRpcMap,
     pub(crate) preempt: SessionPreemptTracker,
     pub(crate) indexer_tx: IndexerSlot,
@@ -59,10 +56,9 @@ pub(crate) struct SupervisorState {
 
 impl SupervisorState {
     pub(crate) fn reset_child_state(&self) {
-        let (_next_gen, bg_sids) = self.sessions.reset_for_new_child();
+        let _ = self.sessions.reset_for_new_child();
         self.init_cache.reset();
         self.pending_rpcs.reset();
-        self.active_turns.reset_with_bg(bg_sids);
         let interrupted_steers = self.canonical.reset();
         for req_id in interrupted_steers {
             self.broadcast_retry_error(&req_id, "Agent connection interrupted");
@@ -117,12 +113,8 @@ impl SupervisorState {
             return false;
         }
         let sent = self
-            .active_turns
-            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| {
-                if self.sessions.observe_stdin_line_if_gen(expected_gen, &l) {
-                    permit.send(l);
-                }
-            });
+            .sessions
+            .observe_stdin_if_gen_and_commit(expected_gen, line, |l| permit.send(l));
         if let Some(parked) = cancelled_steer {
             parked.settle(&self.pending_rpcs, |reply| {
                 self.broadcast_synthetic_rpc_reply(reply);
@@ -196,7 +188,7 @@ impl SupervisorState {
         }
         if let Ok(permit) = self.stdin_tx.reserve().await {
             let _ = self
-                .active_turns
+                .sessions
                 .observe_stdin_if_gen_and_commit(expected_gen, reply, |l| permit.send(l));
         }
     }
@@ -232,7 +224,7 @@ impl SupervisorState {
             self.pending_rpcs.try_resolve(&line);
             return;
         }
-        let is_loading_update = is_loading_session_update(&line, &self.active_turns);
+        let is_loading_update = is_loading_session_update(&line, &self.sessions);
         let (line, sidecar_opt) = match self
             .canonical
             .process_stdout_line(line, is_loading_update.is_some())
@@ -325,22 +317,14 @@ impl SupervisorState {
         is_loading_update: Option<String>,
     ) {
         self.init_cache.observe_stdout_line(&line);
-        let (finished_session_id, loading_session_id) =
-            self.active_turns.observe_stdout_line(&line);
+        let dispatch = self
+            .sessions
+            .observe_stdout_line(&line, is_loading_update.is_some());
+        let finished_session_id = dispatch.finished_session_id;
+        let loading_session_id = dispatch.loading_session_id;
         let is_loading = is_loading_update.is_some() || loading_session_id.is_some();
-        let (_created, effects) = self.sessions.observe_stdout_line(&line, is_loading);
-        for eff in effects {
-            match eff {
-                SessionWorldEffect::EmitUserSessionCreated { session_id, cwd } => {
-                    emit_user_session_created(self, &session_id, cwd);
-                }
-                SessionWorldEffect::EmitSessionAgent { session_id } => {
-                    self.sessions
-                        .emit_session_agent(&self.indexer_tx, &session_id);
-                }
-                SessionWorldEffect::NotifyAttentionChanged { .. }
-                | SessionWorldEffect::DispatchInteractivePush { .. } => {}
-            }
+        for (session_id, cwd) in dispatch.created_user_sessions {
+            emit_user_session_created(self, &session_id, cwd);
         }
         if let Some(sidecar) = sidecar_opt
             && !is_loading
@@ -404,10 +388,9 @@ mod tests {
         let (phone_tx, _phone_rx) = broadcast::channel(16);
         let indexer = spawn_indexer(Arc::clone(&db_cell), phone_tx);
         let indexer_slot: IndexerSlot = Arc::new(Mutex::new(Some(indexer.clone())));
-        let sessions = AgentSessionActor::default();
+        let sessions = AgentSessionActor::with_indexer(indexer_slot.clone());
         sessions.set_agent_id("claude".to_owned());
         sessions.set_running(true);
-        let active_turns = ActiveTurnTracker::with_deps(indexer_slot.clone(), sessions.clone());
         let (stdin_tx, _stdin_rx) = mpsc::channel(16);
         let (stdout_tx, _stdout_rx) = broadcast::channel(16);
         let sup = SupervisorState {
@@ -419,7 +402,6 @@ mod tests {
             init_cache: InitCache::default(),
             canonical: CanonicalSessionTracker::default(),
             replay_ring: EventRingBuffer::default(),
-            active_turns,
             pending_rpcs: PendingRpcMap::default(),
             preempt: SessionPreemptTracker::default(),
             indexer_tx: indexer_slot,
@@ -436,7 +418,7 @@ mod tests {
             }
         })
         .to_string();
-        sup.active_turns.observe_stdin_line(&prompt_req);
+        sup.sessions.observe_stdin_line(&prompt_req);
         indexer.send(IndexEvent::Inbound(prompt_req));
         sup.handle_stdout_line(
             json!({

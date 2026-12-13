@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent_canonical::{CanonicalStdoutAction, RetryStdinRequest};
+use crate::agent_turn_coord::ActiveTurnTracker;
 use serde_json::json;
 
 #[test]
@@ -174,9 +175,8 @@ fn make_test_supervisor_state() -> (
     let (stdin_tx, stdin_rx) = mpsc::channel::<String>(16);
     let (stdout_tx, stdout_rx) = broadcast::channel::<OutboundFrame>(32);
     let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
-    let sessions = AgentSessionActor::default();
+    let sessions = AgentSessionActor::with_indexer(Arc::clone(&indexer_tx));
     sessions.set_running(true);
-    let active_turns = ActiveTurnTracker::with_deps(Arc::clone(&indexer_tx), sessions.clone());
     let state = SupervisorState {
         agent_id: Some("omp".to_owned()),
         auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
@@ -186,7 +186,6 @@ fn make_test_supervisor_state() -> (
         init_cache: InitCache::default(),
         canonical: CanonicalSessionTracker::new("omp", None),
         replay_ring: EventRingBuffer::default(),
-        active_turns,
         pending_rpcs: PendingRpcMap::default(),
         preempt: SessionPreemptTracker::default(),
         indexer_tx,
@@ -264,10 +263,10 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
     let (st, mut stdin_rx, mut stdout_rx) = make_test_supervisor_state();
 
     // Case 1: Preempted by session/cancel -> no fallback prompt sent, synthetic cancelled reply.
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s-1","prompt":[]}}"#,
     );
-    let guard1 = expect_in_flight_steer(&st.active_turns, "s-1");
+    let guard1 = expect_in_flight_steer(&st.sessions.turns(), "s-1");
     let gen1 = st.preempt.current_gen("s-1");
     let steer1 = r#"{"jsonrpc":"2.0","id":42,"method":"_session/steering","params":{"sessionId":"s-1","prompt":[{"type":"text","text":"pivot"}]}}"#;
     assert!(
@@ -278,12 +277,14 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
 
     // Turn 1 finishes while steer is in flight -> active_turns stays live (no idle gap).
     let (fin, _) = st
-        .active_turns
+        .sessions
+        .turns()
         .observe_stdout_line(r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#);
     assert!(fin.is_none());
-    assert!(st.active_turns.has_active_turn("s-1"));
+    assert!(st.sessions.turns().has_active_turn("s-1"));
     assert!(
-        st.active_turns
+        st.sessions
+            .turns()
             .try_begin_dispatch_reservation("s-1")
             .is_none()
     );
@@ -298,7 +299,7 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
         panic!("expected RetryStdin on promptRequired");
     };
     // Still guarded while RetryStdin is queued for commit_retry_stdin.
-    assert!(st.active_turns.has_active_turn("s-1"));
+    assert!(st.sessions.turns().has_active_turn("s-1"));
     st.commit_retry_stdin(0, retry1).await;
 
     assert!(
@@ -312,15 +313,15 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
     assert_eq!(v["id"], 42);
     assert_eq!(v["result"]["stopReason"], "cancelled");
     assert!(
-        !st.active_turns.has_active_turn("s-1"),
+        !st.sessions.turns().has_active_turn("s-1"),
         "guard must release cleanly after preempted retry"
     );
 
     // Case 2: Healthy promptRequired -> zero idle gap across handoff to fallback session/prompt.
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-2","prompt":[]}}"#,
     );
-    let guard2 = expect_in_flight_steer(&st.active_turns, "s-2");
+    let guard2 = expect_in_flight_steer(&st.sessions.turns(), "s-2");
     let gen2 = st.preempt.current_gen("s-2");
     let steer2 = r#"{"jsonrpc":"2.0","id":43,"method":"_session/steering","params":{"sessionId":"s-2","prompt":[{"type":"text","text":"follow-up"}]}}"#;
     assert!(
@@ -328,12 +329,20 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
             .observe_stdin_line_with_steer(steer2, Some((gen2, guard2)))
             .is_none()
     );
-    st.active_turns
+    st.sessions
+        .turns()
         .observe_stdout_line(r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#);
-    assert!(st.active_turns.has_active_turn("s-2"));
+    assert!(st.sessions.turns().has_active_turn("s-2"));
     assert!(
-        !st.active_turns
-            .try_commit_load_if_idle("s-2", json!("load-1"), || {}),
+        st.sessions
+            .try_record_load_if_idle(
+                "s-2",
+                json!("load-1"),
+                r#"{"jsonrpc":"2.0","id":"load-1","method":"session/load","params":{"sessionId":"s-2"}}"#
+                    .to_owned(),
+                |_| panic!("rejected session/load must not invoke commit"),
+            )
+            .is_none(),
         "session/load must be blocked across native steer promptRequired window"
     );
     let CanonicalStdoutAction::RetryStdin(retry2) = st.canonical.process_stdout_line(
@@ -350,12 +359,13 @@ async fn native_steer_prompt_required_respects_preempt_and_keeps_turn_guarded() 
     assert_eq!(written_v["method"], "session/prompt");
     assert_eq!(written_v["id"], 43);
     assert!(
-        st.active_turns.has_active_turn("s-2"),
+        st.sessions.turns().has_active_turn("s-2"),
         "session must stay continuously active after fallback prompt commit"
     );
-    st.active_turns
+    st.sessions
+        .turns()
         .observe_stdout_line(r#"{"jsonrpc":"2.0","id":43,"result":{"stopReason":"end_turn"}}"#);
-    assert!(!st.active_turns.has_active_turn("s-2"));
+    assert!(!st.sessions.turns().has_active_turn("s-2"));
 }
 
 #[tokio::test]
@@ -363,10 +373,10 @@ async fn native_steer_retry_notifies_client_on_child_restart_or_closed_stdin() {
     let (st, stdin_rx, mut stdout_rx) = make_test_supervisor_state();
 
     // Case 1: Child generation changed before commit_retry_stdin -> broadcasts -32000 error.
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s-r","prompt":[]}}"#,
     );
-    let guard = expect_in_flight_steer(&st.active_turns, "s-r");
+    let guard = expect_in_flight_steer(&st.sessions.turns(), "s-r");
     let preempt_gen = st.preempt.current_gen("s-r");
     let steer = r#"{"jsonrpc":"2.0","id":50,"method":"_session/steering","params":{"sessionId":"s-r","prompt":[{"type":"text","text":"hi"}]}}"#;
     let _ = st
@@ -394,10 +404,10 @@ async fn native_steer_retry_notifies_client_on_child_restart_or_closed_stdin() {
     );
 
     // Case 2: Pending native steer dropped during child reset also broadcasts -32000 error.
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-r2","prompt":[]}}"#,
     );
-    let guard2 = expect_in_flight_steer(&st.active_turns, "s-r2");
+    let guard2 = expect_in_flight_steer(&st.sessions.turns(), "s-r2");
     let steer2 = r#"{"jsonrpc":"2.0","id":51,"method":"_session/steering","params":{"sessionId":"s-r2","prompt":[{"type":"text","text":"hi2"}]}}"#;
     let _ = st
         .canonical
@@ -432,10 +442,10 @@ async fn reset_after_committed_prompt_required_fallback_notifies_client_once() {
     let (st, mut stdin_rx, mut stdout_rx) = make_test_supervisor_state();
 
     // Case 1: Fallback prompt committed, then child restarts mid-turn -> broadcasts -32000.
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s-f1","prompt":[]}}"#,
     );
-    let g1 = expect_in_flight_steer(&st.active_turns, "s-f1");
+    let g1 = expect_in_flight_steer(&st.sessions.turns(), "s-f1");
     let steer1 = r#"{"jsonrpc":"2.0","id":53,"method":"_session/steering","params":{"sessionId":"s-f1","prompt":[{"type":"text","text":"fallback"}]}}"#;
     let _ = st
         .canonical
@@ -460,10 +470,10 @@ async fn reset_after_committed_prompt_required_fallback_notifies_client_once() {
 
     // Case 2: Fallback prompt completes normally -> later child reset emits NO error for it.
     let gen2 = st.sessions.current_child_gen();
-    st.active_turns.observe_stdin_line(
+    st.sessions.observe_stdin_line(
         r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s-f2","prompt":[]}}"#,
     );
-    let g2 = expect_in_flight_steer(&st.active_turns, "s-f2");
+    let g2 = expect_in_flight_steer(&st.sessions.turns(), "s-f2");
     let steer2 = r#"{"jsonrpc":"2.0","id":54,"method":"_session/steering","params":{"sessionId":"s-f2","prompt":[{"type":"text","text":"done"}]}}"#;
     let _ = st
         .canonical

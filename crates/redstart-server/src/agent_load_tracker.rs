@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,9 +9,6 @@ use tokio::time::Instant;
 
 use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method};
 
-const MAX_LOADING_SESSIONS: usize = 256;
-const MAX_IDS_PER_SESSION: usize = 64;
-const LOADING_SESSION_TTL: Duration = Duration::from_secs(120);
 pub(crate) const STALE_LOAD_IDLE_THRESHOLD: Duration = Duration::from_secs(5);
 
 const MAX_CLIENT_LOAD_SESSIONS: usize = 128;
@@ -138,142 +136,43 @@ pub fn validate_client_rpc_metadata(line: &str) -> Option<String> {
     None
 }
 
-struct LoadEntry {
-    id: Value,
-    inserted_at: Instant,
-    last_activity: Option<Instant>,
-}
-
-type LoadingSessionMap = HashMap<String, Vec<LoadEntry>>;
-
-/// Agent-wide bounded tracker for in-flight `session/load` replays with automatic TTL expiry.
+/// Standalone mutex wrapper over [`crate::agent_turn_world::SessionLoadState`] retained for unit tests.
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct SessionLoadTracker {
-    loading_sessions: Arc<Mutex<LoadingSessionMap>>,
+    state: Arc<Mutex<crate::agent_turn_world::SessionLoadState>>,
 }
 
+#[cfg(test)]
 impl SessionLoadTracker {
-    fn lock_loads(&self) -> std::sync::MutexGuard<'_, LoadingSessionMap> {
-        self.loading_sessions
+    fn lock_loads(&self) -> std::sync::MutexGuard<'_, crate::agent_turn_world::SessionLoadState> {
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn prune_expired(loads: &mut LoadingSessionMap, now: Instant) {
-        loads.retain(|_, entries| {
-            entries.retain(|e| now.saturating_duration_since(e.inserted_at) < LOADING_SESSION_TTL);
-            !entries.is_empty()
-        });
-    }
-
     pub(crate) fn record_load(&self, session_id: &str, id: Value) {
-        if session_id.len() > MAX_RPC_SESSION_ID_BYTES || !is_valid_rpc_id(&id) {
-            return;
-        }
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        if loads.len() >= MAX_LOADING_SESSIONS
-            && !loads.contains_key(session_id)
-            && let Some(oldest) = loads
-                .iter()
-                .min_by_key(|(_, v)| v.first().map_or(now, |e| e.inserted_at))
-                .map(|(k, _)| k.clone())
-        {
-            loads.remove(&oldest);
-        }
-        let ids = loads.entry(session_id.to_owned()).or_default();
-        if !ids.iter().any(|e| e.id == id) {
-            if ids.len() >= MAX_IDS_PER_SESSION {
-                ids.remove(0);
-            }
-            ids.push(LoadEntry {
-                id,
-                inserted_at: now,
-                last_activity: None,
-            });
-        }
-    }
-
-    pub(crate) fn unregister(&self, session_id: &str, id: &Value) {
-        let mut loads = self.lock_loads();
-        if let Some(ids) = loads.get_mut(session_id) {
-            ids.retain(|e| &e.id != id);
-            if ids.is_empty() {
-                loads.remove(session_id);
-            }
-        }
-    }
-
-    pub(crate) fn complete_by_response_id(&self, resp_id: &Value) {
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        loads.retain(|_, ids| {
-            ids.retain(|e| &e.id != resp_id);
-            !ids.is_empty()
-        });
-    }
-
-    pub(crate) fn has_any(&self) -> bool {
-        !self.lock_loads().is_empty()
+        self.lock_loads()
+            .record_load_at(session_id, id, Instant::now());
     }
 
     pub(crate) fn is_loading(&self, session_id: &str) -> bool {
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        loads.contains_key(session_id)
+        self.lock_loads().is_loading_at(session_id, Instant::now())
     }
 
-    /// Stamps `last_activity` when a `session/update` replay frame arrives for an in-flight load.
-    pub(crate) fn note_replay_update(&self, session_id: &str) -> bool {
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        if let Some(entries) = loads.get_mut(session_id) {
-            for entry in entries.iter_mut() {
-                entry.last_activity = Some(now);
-            }
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Returns `true` when `session_id` has a freshly sent or actively streaming `session/load`
-    /// whose last replay activity (or start time) is within `idle_threshold`.
     pub(crate) fn has_active_load(&self, session_id: &str, idle_threshold: Duration) -> bool {
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        loads.get(session_id).is_some_and(|entries| {
-            entries.iter().any(|e| {
-                now.saturating_duration_since(e.last_activity.unwrap_or(e.inserted_at))
-                    < idle_threshold
-            })
-        })
+        self.lock_loads()
+            .has_active_load_at(session_id, idle_threshold, Instant::now())
     }
 
-    /// Clears stale or unresponsive `session/load` entries for `session_id` while preserving
-    /// entries that are actively streaming replay frames within `idle_threshold`.
+    pub(crate) fn note_replay_update(&self, session_id: &str) -> bool {
+        self.lock_loads()
+            .note_replay_update_at(session_id, Instant::now())
+    }
+
     pub(crate) fn clear_stale_session(&self, session_id: &str, idle_threshold: Duration) {
-        let now = Instant::now();
-        let mut loads = self.lock_loads();
-        Self::prune_expired(&mut loads, now);
-        if let Some(entries) = loads.get_mut(session_id) {
-            entries.retain(|e| {
-                now.saturating_duration_since(e.last_activity.unwrap_or(e.inserted_at))
-                    < idle_threshold
-            });
-            if entries.is_empty() {
-                loads.remove(session_id);
-            }
-        }
-    }
-
-    pub(crate) fn clear(&self) {
-        self.lock_loads().clear();
+        self.lock_loads()
+            .clear_stale_session_at(session_id, idle_threshold, Instant::now());
     }
 }
 

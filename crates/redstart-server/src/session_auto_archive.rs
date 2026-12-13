@@ -164,13 +164,11 @@ async fn run_auto_archive_pass_inner(
         return 0;
     }
     let cutoff = now_secs.saturating_sub(i64::from(days) * SECS_PER_DAY);
-    let mut active_ids: HashSet<String> = registry
-        .active_turns()
-        .into_iter()
-        .map(|t| t.session_id)
-        .collect();
+    let mut active_ids: HashSet<String> = HashSet::new();
     for (_, _, handle) in registry.running_handles_with_labels() {
-        active_ids.extend(handle.session_snapshot().loaded_sessions.iter().cloned());
+        let snap = handle.session_snapshot();
+        active_ids.extend(snap.active_turns.iter().map(|t| t.session_id.clone()));
+        active_ids.extend(snap.loaded_sessions.iter().cloned());
     }
     let has_omp = registry
         .list_agents()

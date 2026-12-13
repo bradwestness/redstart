@@ -311,6 +311,16 @@ impl AsyncSteerTracker {
         Some(parked)
     }
 
+    /// Removes a parked async steer for `session_id` only if it has no `SteerTransitionGuard`.
+    /// Used by delayed post-unlock idle-close cleanup so a newly started guarded turn cannot be
+    /// cancelled by a prior idle close.
+    pub(crate) fn remove_unguarded(&mut self, session_id: &str) -> Option<ParkedAsyncSteer> {
+        if self.turns.get(session_id)?.steer_guard.is_some() {
+            return None;
+        }
+        self.remove(session_id)
+    }
+
     pub(crate) fn drain_all(&mut self) -> Vec<ParkedAsyncSteer> {
         self.order.clear();
         self.turns.drain().map(|(_, v)| v).collect()

@@ -2,14 +2,12 @@
 //! unambiguously to their originating durable run, session, agent, and workspace `cwd`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
-use crate::agent_frame_security::rpc_ids_equal;
-use crate::agent_mcp_inject::{local_mcp_ctx_url, local_mcp_url};
+pub(crate) use crate::mcp_context_binding::{
+    RpcPrefixCtxTokenGuard, SessionCtxTokenBinding, StagedCtxToken,
+};
 
 const MAX_CONTEXT_TOKENS: usize = 256;
 const CONTEXT_TOKEN_TTL: Duration = Duration::from_hours(24);
@@ -28,6 +26,8 @@ struct TokenEntry {
     ctx: McpCorrelationContext,
     expires_at: Instant,
     seq: u64,
+    staged: bool,
+    world_seq: Option<u64>,
 }
 
 #[derive(Default)]
@@ -68,31 +68,38 @@ impl McpContextTokenStore {
         map.retain(|_, entry| entry.expires_at > now);
     }
 
-    /// Issues a fresh opaque correlation token bound to `ctx`.
-    #[must_use]
-    pub fn issue(&self, ctx: McpCorrelationContext) -> String {
+    fn issue_inner(&self, ctx: McpCorrelationContext, staged: bool) -> String {
         let now = Instant::now();
         let token = Self::generate_token();
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         Self::prune_locked(&mut guard.entries, now);
-        // Replace any existing token for the same run_id (or interactive session_id) to keep cardinality bounded.
-        if !ctx.run_id.is_empty() {
-            guard
-                .entries
-                .retain(|_, entry| entry.ctx.run_id != ctx.run_id);
-        } else if !ctx.session_id.is_empty() {
-            guard.entries.retain(|_, entry| {
-                !(entry.ctx.run_id.is_empty() && entry.ctx.session_id == ctx.session_id)
-            });
+        if !staged {
+            // Replace any existing committed token for the same run_id (or interactive session_id)
+            // to keep cardinality bounded while never clobbering an in-flight staged load token.
+            if !ctx.run_id.is_empty() {
+                guard
+                    .entries
+                    .retain(|_, entry| entry.ctx.run_id != ctx.run_id);
+            } else if !ctx.session_id.is_empty() {
+                guard.entries.retain(|_, entry| {
+                    !(entry.ctx.run_id.is_empty()
+                        && !entry.staged
+                        && entry.ctx.session_id == ctx.session_id)
+                });
+            }
         }
         if guard.entries.len() >= MAX_CONTEXT_TOKENS
             && let Some(oldest_key) = guard
                 .entries
                 .iter()
+                .filter(|(_, entry)| !entry.staged)
                 .min_by_key(|(_, entry)| entry.expires_at)
+                .or_else(|| {
+                    guard
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.expires_at)
+                })
                 .map(|(k, _)| k.clone())
         {
             guard.entries.remove(&oldest_key);
@@ -105,9 +112,98 @@ impl McpContextTokenStore {
                 ctx,
                 expires_at: now + CONTEXT_TOKEN_TTL,
                 seq,
+                staged,
+                world_seq: None,
             },
         );
         token
+    }
+
+    /// Issues a fresh opaque correlation token bound to `ctx`.
+    #[must_use]
+    pub fn issue(&self, ctx: McpCorrelationContext) -> String {
+        self.issue_inner(ctx, false)
+    }
+
+    /// Issues a staged correlation token that resolves immediately without evicting prior
+    /// session tokens or participating in concurrent `session/close` revocation until committed
+    /// with its authoritative [`crate::agent_session_world::AgentSessionWorld`] sequence.
+    #[must_use]
+    pub(crate) fn issue_staged(&self, ctx: McpCorrelationContext) -> String {
+        self.issue_inner(ctx, true)
+    }
+
+    /// Marks an existing token (e.g. a durable-run prefix token) as staged while its
+    /// `session/load` or `session/new` RPC is in flight before `AgentSessionWorld` commit.
+    pub(crate) fn mark_staged(&self, token: &str) {
+        if let Some(entry) = self.lock().entries.get_mut(token) {
+            entry.staged = true;
+        }
+    }
+
+    /// Clears the staged flag on a prefix token that was never committed to stdin.
+    pub(crate) fn clear_staged_if_uncommitted(&self, token: &str) {
+        if let Some(entry) = self.lock().entries.get_mut(token)
+            && entry.world_seq.is_none()
+        {
+            entry.staged = false;
+        }
+    }
+
+    /// Finalizes a staged token once `AgentSessionWorld` commits its RPC at `world_seq`:
+    /// - If a `session/close` with `closed_world_seq >= world_seq` already committed, revokes `token`.
+    /// - If a newer interactive `session/load` (`w > world_seq`) already committed, revokes `token`.
+    /// - Otherwise clears `staged`, records `world_seq`, and (for interactive loads) evicts older
+    ///   committed interactive tokens for the same `(agent_id, session_id)`.
+    pub(crate) fn commit_staged(
+        &self,
+        token: &str,
+        world_seq: u64,
+        evict_older_interactive: bool,
+        closed_world_seq: Option<u64>,
+        agent_id: Option<&str>,
+    ) {
+        let mut guard = self.lock();
+        let Some((sid, entry_seq, is_interactive)) = guard
+            .entries
+            .get(token)
+            .map(|e| (e.ctx.session_id.clone(), e.seq, e.ctx.run_id.is_empty()))
+        else {
+            return;
+        };
+        if !sid.is_empty() && closed_world_seq.is_some_and(|c| world_seq <= c) {
+            guard.entries.remove(token);
+            return;
+        }
+        if evict_older_interactive
+            && is_interactive
+            && !sid.is_empty()
+            && guard.entries.iter().any(|(k, e)| {
+                k != token
+                    && !e.staged
+                    && e.ctx.run_id.is_empty()
+                    && e.ctx.session_id == sid
+                    && agent_id.is_none_or(|aid| e.ctx.agent_id == aid)
+                    && e.world_seq.is_some_and(|w| w > world_seq)
+            })
+        {
+            guard.entries.remove(token);
+            return;
+        }
+        if let Some(entry) = guard.entries.get_mut(token) {
+            entry.staged = false;
+            entry.world_seq = Some(world_seq);
+        }
+        if evict_older_interactive && is_interactive && !sid.is_empty() {
+            guard.entries.retain(|k, e| {
+                k == token
+                    || !(e.ctx.run_id.is_empty()
+                        && !e.staged
+                        && e.ctx.session_id == sid
+                        && agent_id.is_none_or(|aid| e.ctx.agent_id == aid)
+                        && e.world_seq.map_or(e.seq < entry_seq, |w| w < world_seq))
+            });
+        }
     }
 
     /// Resolves an active correlation token if present, well-formed, and unexpired.
@@ -118,20 +214,14 @@ impl McpContextTokenStore {
             return None;
         }
         let now = Instant::now();
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         Self::prune_locked(&mut guard.entries, now);
         guard.entries.get(trimmed).map(|entry| entry.ctx.clone())
     }
 
     /// Updates the `session_id` bound to a correlation token after `session/new` assigns a real ID.
     pub fn update_session_id(&self, run_id: &str, session_id: &str) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         for entry in guard.entries.values_mut() {
             if entry.ctx.run_id == run_id {
                 session_id.clone_into(&mut entry.ctx.session_id);
@@ -142,21 +232,18 @@ impl McpContextTokenStore {
     /// Updates the `session_id` bound to a specific correlation token (used when interactive
     /// `session/new` or `session/fork` resolves its assigned `sessionId`).
     pub fn update_session_id_by_token(&self, token: &str, session_id: &str) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         if let Some(entry) = guard.entries.get_mut(token) {
             session_id.clone_into(&mut entry.ctx.session_id);
+            if entry.world_seq.is_none() {
+                entry.staged = false;
+            }
         }
     }
 
     /// Revokes a single correlation token directly (e.g. if `session/new` fails).
     pub fn revoke_token(&self, token: &str) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.entries.remove(token);
     }
 
@@ -165,10 +252,7 @@ impl McpContextTokenStore {
         if run_id.is_empty() {
             return;
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock();
         guard.entries.retain(|_, entry| entry.ctx.run_id != run_id);
     }
 
@@ -180,23 +264,31 @@ impl McpContextTokenStore {
         if run_id.is_empty() {
             return;
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let matches: Vec<(String, String, u64)> = guard
+        let mut guard = self.lock();
+        let matches: Vec<(String, String, u64, Option<u64>)> = guard
             .entries
             .iter()
             .filter(|(_, entry)| entry.ctx.run_id == run_id)
-            .map(|(k, entry)| (k.clone(), entry.ctx.session_id.clone(), entry.seq))
+            .map(|(k, entry)| {
+                (
+                    k.clone(),
+                    entry.ctx.session_id.clone(),
+                    entry.seq,
+                    entry.world_seq,
+                )
+            })
             .collect();
-        for (tok, sid, seq) in matches {
+        for (tok, sid, seq, run_world_seq) in matches {
             let has_real_session = !sid.is_empty() && !sid.starts_with("pending-");
             let superseded = has_real_session
-                && guard
-                    .entries
-                    .iter()
-                    .any(|(k, e)| k != &tok && e.ctx.session_id == sid && e.seq > seq);
+                && guard.entries.iter().any(|(k, e)| {
+                    k != &tok
+                        && !e.staged
+                        && e.ctx.session_id == sid
+                        && e.world_seq
+                            .zip(run_world_seq)
+                            .map_or(e.seq > seq, |(ew, rw)| ew > rw)
+                });
             if !has_real_session || superseded {
                 guard.entries.remove(&tok);
                 continue;
@@ -207,279 +299,81 @@ impl McpContextTokenStore {
             guard.entries.retain(|k, entry| {
                 k == &tok
                     || !(entry.ctx.run_id.is_empty()
+                        && !entry.staged
                         && entry.ctx.session_id == sid
-                        && entry.seq < seq)
+                        && entry
+                            .world_seq
+                            .zip(run_world_seq)
+                            .map_or(entry.seq < seq, |(ew, rw)| ew < rw))
             });
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TokenStoreState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Returns the latest monotonically increasing token issuance sequence number.
+    #[must_use]
+    pub fn current_seq(&self) -> u64 {
+        self.lock().next_seq
     }
 
     /// Revokes all correlation tokens bound to `session_id` (e.g. when `session/close` evicts
     /// the session from ACP child memory).
     pub fn revoke_for_session(&self, session_id: &str) {
+        self.revoke_for_session_up_to(session_id, u64::MAX);
+    }
+
+    /// Revokes correlation tokens bound to `session_id` issued at or before `max_seq`,
+    /// preserving any fresh token issued for a concurrent reopen after an idle close.
+    pub fn revoke_for_session_up_to(&self, session_id: &str, max_seq: u64) {
         if session_id.is_empty() {
             return;
         }
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+        self.lock()
             .entries
-            .retain(|_, entry| entry.ctx.session_id != session_id);
+            .retain(|_, entry| !(entry.ctx.session_id == session_id && entry.seq <= max_seq));
+    }
+
+    /// Revokes non-staged tokens for `(agent_id, session_id)` ordered at or before
+    /// `close_world_seq` (falling back to `max_store_seq` for tokens with `world_seq == None`).
+    pub(crate) fn revoke_for_session_at_world_seq(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+        close_world_seq: u64,
+        max_store_seq: u64,
+    ) {
+        if session_id.is_empty() {
+            return;
+        }
+        self.lock().entries.retain(|_, entry| {
+            if entry.ctx.session_id != session_id
+                || agent_id.is_some_and(|aid| entry.ctx.agent_id != aid)
+                || entry.staged
+            {
+                return true;
+            }
+            match entry.world_seq {
+                Some(w) => w > close_world_seq,
+                None => entry.seq > max_store_seq,
+            }
+        });
     }
 
     /// Returns the number of currently registered tokens (for diagnostics/tests).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .len()
+        self.lock().entries.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-/// Per-agent MCP correlation token binding state for durable-run prefix overrides and
-/// interactive `session/new` / `session/load` / `session/fork` token issuance.
-#[derive(Clone, Default)]
-pub(crate) struct SessionCtxTokenBinding {
-    inner: Arc<Mutex<SessionCtxTokenInner>>,
-}
-
-#[derive(Default)]
-struct SessionCtxTokenInner {
-    agent_id: Option<String>,
-    store: Option<McpContextTokenStore>,
-    rpc_prefix_tokens: Vec<(String, String, Arc<AtomicBool>)>,
-    pending_new_tokens: Vec<(Value, String)>,
-}
-
-/// RAII guard unregistering a durable-run RPC prefix -> MCP correlation token override on drop.
-pub(crate) struct RpcPrefixCtxTokenGuard {
-    inner: Arc<Mutex<SessionCtxTokenInner>>,
-    prefix: String,
-    token: String,
-    used: Arc<AtomicBool>,
-}
-
-impl RpcPrefixCtxTokenGuard {
-    #[must_use]
-    pub(crate) fn was_used(&self) -> bool {
-        self.used.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for RpcPrefixCtxTokenGuard {
-    fn drop(&mut self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pos) = guard
-            .rpc_prefix_tokens
-            .iter()
-            .rposition(|(p, t, _)| p == &self.prefix && t == &self.token)
-        {
-            guard.rpc_prefix_tokens.remove(pos);
-        }
-    }
-}
-
-impl SessionCtxTokenBinding {
-    pub(crate) fn attach(&self, agent_id: String, store: McpContextTokenStore) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.agent_id = Some(agent_id);
-        guard.store = Some(store);
-    }
-
-    #[must_use]
-    pub(crate) fn bind_rpc_prefix(&self, prefix: &str, token: &str) -> RpcPrefixCtxTokenGuard {
-        let used = Arc::new(AtomicBool::new(false));
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .rpc_prefix_tokens
-            .push((prefix.to_owned(), token.to_owned(), Arc::clone(&used)));
-        RpcPrefixCtxTokenGuard {
-            inner: Arc::clone(&self.inner),
-            prefix: prefix.to_owned(),
-            token: token.to_owned(),
-            used,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn resolve_mcp_url(
-        &self,
-        line: &str,
-        default_cwd: Option<&str>,
-        max_pending: usize,
-    ) -> Option<String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let SessionCtxTokenInner {
-            agent_id,
-            store,
-            rpc_prefix_tokens,
-            pending_new_tokens,
-        } = &mut *guard;
-        resolve_session_mcp_url(
-            line,
-            default_cwd,
-            agent_id.as_deref(),
-            store.as_ref(),
-            rpc_prefix_tokens,
-            pending_new_tokens,
-            max_pending,
-        )
-    }
-
-    pub(crate) fn complete_new_session(&self, resp_id: &Value, session_id: Option<&str>) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(pos) = guard
-            .pending_new_tokens
-            .iter()
-            .position(|(p, _)| rpc_ids_equal(p, resp_id))
-        else {
-            return;
-        };
-        let (_, tok) = guard.pending_new_tokens.remove(pos);
-        if let Some(ref store) = guard.store {
-            match session_id {
-                Some(sid) => store.update_session_id_by_token(&tok, sid),
-                None => store.revoke_token(&tok),
-            }
-        }
-    }
-
-    pub(crate) fn revoke_for_session(&self, session_id: &str) {
-        let store = {
-            let guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.store.clone()
-        };
-        if let Some(store) = store {
-            store.revoke_for_session(session_id);
-        }
-    }
-
-    pub(crate) fn reset_pending(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let drained: Vec<String> = guard
-            .pending_new_tokens
-            .drain(..)
-            .map(|(_, tok)| tok)
-            .collect();
-        if let Some(ref store) = guard.store {
-            for tok in drained {
-                store.revoke_token(&tok);
-            }
-        }
-    }
-}
-
-#[must_use]
-fn resolve_session_mcp_url(
-    line: &str,
-    default_cwd: Option<&str>,
-    agent_id: Option<&str>,
-    ctx_tokens: Option<&McpContextTokenStore>,
-    rpc_prefix_tokens: &[(String, String, Arc<AtomicBool>)],
-    pending_ctx_tokens: &mut Vec<(Value, String)>,
-    max_pending: usize,
-) -> Option<String> {
-    let base_url = local_mcp_url()?;
-    if !line.contains("\"session/new\"")
-        && !line.contains("\"session/load\"")
-        && !line.contains("\"session/fork\"")
-    {
-        return Some(base_url);
-    }
-    let Ok(val) = serde_json::from_str::<Value>(line) else {
-        return Some(base_url);
-    };
-    let Some(method) = val.get("method").and_then(Value::as_str) else {
-        return Some(base_url);
-    };
-    if !matches!(method, "session/new" | "session/load" | "session/fork") {
-        return Some(base_url);
-    }
-    if let Some(id_str) = val.get("id").and_then(Value::as_str)
-        && let Some((_, tok, used)) = rpc_prefix_tokens
-            .iter()
-            .rev()
-            .find(|(prefix, _, _)| id_str.starts_with(prefix.as_str()))
-        && let Some(url) = local_mcp_ctx_url(tok)
-    {
-        used.store(true, Ordering::Release);
-        return Some(url);
-    }
-    let Some(store) = ctx_tokens else {
-        return Some(base_url);
-    };
-    let params = val.get("params").and_then(Value::as_object);
-    let cwd = params
-        .and_then(|p| p.get("cwd"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(default_cwd)
-        .unwrap_or("")
-        .to_owned();
-    let aid = agent_id.unwrap_or("").to_owned();
-    if method == "session/load" {
-        let sid = params
-            .and_then(|p| p.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let tok = store.issue(McpCorrelationContext {
-            run_id: String::new(),
-            session_id: sid.to_owned(),
-            agent_id: aid,
-            cwd,
-        });
-        return local_mcp_ctx_url(&tok).or(Some(base_url));
-    }
-    if let Some(req_id) = val
-        .get("id")
-        .filter(|v| matches!(v, Value::Number(_) | Value::String(_)))
-        .cloned()
-    {
-        let tok = store.issue(McpCorrelationContext {
-            run_id: String::new(),
-            session_id: String::new(),
-            agent_id: aid,
-            cwd,
-        });
-        if pending_ctx_tokens.len() >= max_pending {
-            let (_, evicted) = pending_ctx_tokens.remove(0);
-            store.revoke_token(&evicted);
-        }
-        pending_ctx_tokens.push((req_id, tok.clone()));
-        return local_mcp_ctx_url(&tok).or(Some(base_url));
-    }
-    Some(base_url)
 }
 
 #[cfg(test)]

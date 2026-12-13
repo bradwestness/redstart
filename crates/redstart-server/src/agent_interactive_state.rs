@@ -82,8 +82,8 @@ impl InteractiveState {
                 (None, false)
             }
             ("session/cancel", _, Some(s)) => {
-                self.bg_tools.remove_session(&s);
-                (Some(s), false)
+                let bg_changed = self.bg_tools.remove_session(&s);
+                (Some(s), bg_changed)
             }
             ("session/close", _, Some(s)) => {
                 let changed = self.evict_session(&s);
@@ -179,26 +179,26 @@ impl InteractiveState {
         InteractiveStdoutOutcome::default()
     }
 
-    pub(crate) fn observe_background_tool_update(&mut self, val: &Value, now: Instant) {
+    pub(crate) fn observe_background_tool_update(&mut self, val: &Value, now: Instant) -> bool {
         let Some(sid) = extract_param_session_id(val) else {
-            return;
+            return false;
         };
         let Some(upd) = val.get("params").and_then(|p| p.get("update")) else {
-            return;
+            return false;
         };
         let kind = upd
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or("");
         if kind != "tool_call" && kind != "tool_call_update" {
-            return;
+            return false;
         }
         let Some(tool_id) = upd
             .get("toolCallId")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty() && s.len() <= MAX_RPC_ID_BYTES)
         else {
-            return;
+            return false;
         };
         let status = upd
             .get("status")
@@ -213,7 +213,7 @@ impl InteractiveState {
         let name = upd.get("name").and_then(Value::as_str).unwrap_or("");
         let title = upd.get("title").and_then(Value::as_str).unwrap_or("");
         self.bg_tools
-            .observe(sid, tool_id, name, title, is_terminal, now);
+            .observe(sid, tool_id, name, title, is_terminal, now)
     }
 
     pub(crate) fn unregister_pending_prompt(&mut self, session_id: &str, id: &Value) {
@@ -229,6 +229,11 @@ impl InteractiveState {
     #[must_use]
     pub(crate) fn open_background_turns_at(&mut self, now: Instant) -> Vec<ActiveTurnInfo> {
         self.bg_tools.open_turns_at(now)
+    }
+
+    #[must_use]
+    pub(crate) fn open_background_turns_readonly(&self, now: Instant) -> Vec<ActiveTurnInfo> {
+        self.bg_tools.open_turns_unexpired_at(now)
     }
 
     #[must_use]
@@ -297,15 +302,15 @@ impl InteractiveState {
         true
     }
 
-    /// Evicts `sid`; returns `true` if it was previously loaded.
+    /// Evicts `sid`; returns `true` if loaded or background-tool state changed.
     pub(crate) fn evict_session(&mut self, sid: &str) -> bool {
         let was_loaded = self.loaded_set.remove(sid);
         self.native_new_set.remove(sid);
         self.loaded_order.retain(|s| s != sid);
         self.pending_load_ids.retain(|(_, s)| s != sid);
         self.pending_prompt_ids.retain(|(_, s)| s != sid);
-        self.bg_tools.remove_session(sid);
-        was_loaded
+        let bg_removed = self.bg_tools.remove_session(sid);
+        was_loaded || bg_removed
     }
 
     pub(crate) fn reset(&mut self) {

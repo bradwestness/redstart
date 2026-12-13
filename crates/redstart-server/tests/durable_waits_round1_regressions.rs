@@ -1121,6 +1121,16 @@ async fn woken_run_completion_demotes_ctx_token_for_followup_turns_and_close_rev
         .expect("injected /mcp/ctx/<tok> in woken session/load");
 
     // 4. Token MUST remain valid as a session-scoped token (run_id cleared) after finish_run!
+    let demoted_ok = poll_until(Duration::from_secs(3), || {
+        let store = ctx_tokens.clone();
+        let tok = injected_tok.clone();
+        async move { store.resolve(&tok).is_some_and(|c| c.run_id.is_empty()) }
+    })
+    .await;
+    assert!(
+        demoted_ok,
+        "token must demote to empty run_id after finish_run"
+    );
     let demoted = ctx_tokens
         .resolve(&injected_tok)
         .expect("token must remain valid after finish_run for follow-up turns");

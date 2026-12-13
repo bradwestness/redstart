@@ -8,6 +8,7 @@ pub(crate) use crate::agent_canonical_dispatch::{
     CanonicalStdoutAction, NativeSteerRetryContext, RetryStdinRequest,
 };
 use crate::agent_canonical_dispatch::{handle_stdout_method, handle_stdout_response};
+use crate::agent_canonical_inbound::{InboundTrackFlags, track_inbound_rpc};
 use crate::agent_dialect::{CANONICAL_ACP_V1, resolve_abs_cwd};
 use crate::agent_dialect_config::{
     FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
@@ -20,7 +21,7 @@ use crate::agent_phase3::Phase3State;
 use crate::agent_stream_state::CancelledAsyncSteer;
 use crate::agent_turn_coord::SteerTransitionGuard;
 use crate::mcp_context_tokens::{
-    McpContextTokenStore, RpcPrefixCtxTokenGuard, SessionCtxTokenBinding,
+    McpContextTokenStore, RpcPrefixCtxTokenGuard, SessionCtxTokenBinding, StagedCtxToken,
 };
 use crate::session_cwd::{
     SessionCwdCache, collect_known_session_cwds, rewrite_session_rpc_cwd_with_lookup,
@@ -95,6 +96,52 @@ impl CanonicalSessionTracker {
         self.observe_stdin_line_with_steer(line, None)
     }
 
+    pub(crate) fn abort_staged_load(&self, req_id: &Value, staged: Option<&StagedCtxToken>) {
+        let binding = {
+            let mut guard = self.lock();
+            if let Some(pos) = guard
+                .pending_load_ids
+                .iter()
+                .rposition(|(id, _, _)| rpc_ids_equal(id, req_id))
+            {
+                guard.pending_load_ids.remove(pos);
+            }
+            guard.ctx_binding.clone()
+        };
+        if let Some(tok) = staged {
+            binding.abort_staged(tok);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn ctx_binding(&self) -> SessionCtxTokenBinding {
+        self.lock().ctx_binding.clone()
+    }
+
+    #[must_use]
+    pub(crate) fn current_ctx_token_seq(&self) -> u64 {
+        self.ctx_binding().current_seq()
+    }
+
+    /// Runs `session/close` canonical cleanup after an atomic idle-close commit without
+    /// revoking tokens ordered after `close_world_seq` or cancelling a newer guarded async steer.
+    #[must_use]
+    pub(crate) fn observe_idle_close(
+        &self,
+        session_id: &str,
+        close_world_seq: u64,
+        max_ctx_seq: u64,
+    ) -> Option<CancelledAsyncSteer> {
+        let mut guard = self.lock();
+        guard
+            .ctx_binding
+            .revoke_for_session_at(session_id, close_world_seq, max_ctx_seq);
+        guard
+            .async_steers
+            .remove_unguarded(session_id)
+            .map(CancelledAsyncSteer::cancelled)
+    }
+
     /// Observes a host-generated retry RPC iff `reset_gen == expected_gen`, marking any
     /// fallback `session/prompt` so [`Self::reset`] notifies the client on child crash/restart.
     #[must_use]
@@ -103,7 +150,35 @@ impl CanonicalSessionTracker {
         line: &str,
         expected_gen: u64,
     ) -> (bool, Option<CancelledAsyncSteer>) {
-        self.observe_stdin_inner(line, None, Some(expected_gen), true)
+        let (ok, evicted, _) = self.observe_stdin_inner(
+            line,
+            None,
+            Some(expected_gen),
+            InboundTrackFlags {
+                notify_prompt_on_reset: true,
+                defer_close_token_revoke: false,
+            },
+        );
+        (ok, evicted)
+    }
+
+    /// Observes an inbound RPC before `AgentSessionWorld` commit, deferring `session/close`
+    /// correlation-token revocation so it can be ordered by the authoritative world `commit_seq`.
+    #[must_use]
+    pub(crate) fn observe_stdin_for_commit(
+        &self,
+        line: &str,
+    ) -> (Option<CancelledAsyncSteer>, Option<(String, u64)>) {
+        let (_, evicted, close_ctx) = self.observe_stdin_inner(
+            line,
+            None,
+            None,
+            InboundTrackFlags {
+                notify_prompt_on_reset: false,
+                defer_close_token_revoke: true,
+            },
+        );
+        (evicted, close_ctx)
     }
 
     /// Observes an outbound JSON-RPC line written to child stdin, optionally binding a
@@ -115,7 +190,8 @@ impl CanonicalSessionTracker {
         line: &str,
         steer_ctx: Option<(u64, SteerTransitionGuard)>,
     ) -> Option<CancelledAsyncSteer> {
-        self.observe_stdin_inner(line, steer_ctx, None, false).1
+        self.observe_stdin_inner(line, steer_ctx, None, InboundTrackFlags::default())
+            .1
     }
 
     fn observe_stdin_inner(
@@ -123,8 +199,8 @@ impl CanonicalSessionTracker {
         line: &str,
         mut steer_ctx: Option<(u64, SteerTransitionGuard)>,
         expected_gen: Option<u64>,
-        notify_prompt_on_reset: bool,
-    ) -> (bool, Option<CancelledAsyncSteer>) {
+        flags: InboundTrackFlags,
+    ) -> (bool, Option<CancelledAsyncSteer>, Option<(String, u64)>) {
         let parsed = serde_json::from_str::<Value>(line).ok();
         let method = parsed
             .as_ref()
@@ -132,14 +208,14 @@ impl CanonicalSessionTracker {
         let (Some(value), Some(method)) = (parsed.as_ref(), method) else {
             let ok = expected_gen.is_none_or(|g| self.lock().reset_gen == g);
             drop(steer_ctx);
-            return (ok, None);
+            return (ok, None, None);
         };
         let mut committed = true;
-        let evicted = {
+        let (evicted, close_ctx) = {
             let mut guard = self.lock();
             if expected_gen.is_some_and(|g| guard.reset_gen != g) {
                 committed = false;
-                None
+                (None, None)
             } else {
                 let resolved_cwd = value
                     .get("params")
@@ -152,19 +228,19 @@ impl CanonicalSessionTracker {
                         raw_cwd.clone(),
                     );
                 }
-                crate::agent_dialect_config::track_inbound_rpc(
+                track_inbound_rpc(
                     &mut guard,
                     method,
                     value,
                     resolved_cwd,
                     line,
                     &mut steer_ctx,
-                    notify_prompt_on_reset,
+                    flags,
                 )
             }
         };
         drop(steer_ctx);
-        (committed, evicted)
+        (committed, evicted, close_ctx)
     }
 
     /// Intercepts inbound `session/set_config_option` for host-managed extensions (`fast_model`).
@@ -324,10 +400,10 @@ impl CanonicalSessionTracker {
     }
 
     #[must_use]
-    pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> String {
+    pub(crate) fn rewrite_inbound_phase2(&self, line: String) -> (String, Option<StagedCtxToken>) {
         let mut guard = self.lock();
         let allow_hint = guard.phase2.system_prompt_mode != SystemPromptMode::PromptFallback;
-        let url = guard.ctx_binding.resolve_mcp_url(
+        let (url, staged) = guard.ctx_binding.resolve_mcp_url_staged(
             &line,
             guard.default_cwd.as_deref(),
             MAX_PENDING_CONFIG_REQS,
@@ -340,7 +416,7 @@ impl CanonicalSessionTracker {
             url.as_deref(),
             exe.as_deref(),
         );
-        guard.phase2.rewrite_inbound_line(with_mcp)
+        (guard.phase2.rewrite_inbound_line(with_mcp), staged)
     }
 
     #[must_use]
@@ -404,65 +480,4 @@ impl CanonicalSessionTracker {
         drop((dropped_steers, dropped_async));
         interrupted_ids
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn track_inbound_aux_rpc(
-    guard: &mut CanonicalState,
-    method: &str,
-    id: Option<Value>,
-    value: &Value,
-    line: &str,
-    steer_ctx: &mut Option<(u64, SteerTransitionGuard)>,
-    max_reqs: usize,
-    max_steers: usize,
-) -> Option<CancelledAsyncSteer> {
-    use crate::agent_dialect_config::{
-        parse_set_config_request, push_bounded, push_bounded_returning,
-    };
-    match method {
-        "authenticate" => {
-            if let Some(req_id) = id {
-                push_bounded(&mut guard.pending_auth_ids, req_id, max_reqs);
-            }
-        }
-        "_session/steering" => {
-            if let Some(req_id) = id {
-                let (expected_preempt_gen, steer_guard) = match steer_ctx.take() {
-                    Some((g, guard)) => (Some(g), Some(guard)),
-                    None => (None, None),
-                };
-                let pending = crate::agent_elicitation::build_pending_native_steer(
-                    req_id,
-                    value,
-                    expected_preempt_gen,
-                    steer_guard,
-                );
-                return push_bounded_returning(&mut guard.pending_steer_ids, pending, max_steers)
-                    .map(|evicted| CancelledAsyncSteer {
-                        req_id: evicted.req_id,
-                        steer_guard: evicted.steer_guard,
-                        mark_cancelled: true,
-                    });
-            }
-        }
-        "session/set_config_option" => {
-            if let Some(req) = parse_set_config_request(line) {
-                push_bounded(
-                    &mut guard.pending_config_reqs,
-                    PendingConfigChange {
-                        req_id: req.req_id,
-                        session_id: req.session_id,
-                        config_id: req.config_id,
-                        value: req.value,
-                        fallback_sent: false,
-                        is_fast_model_rpc: false,
-                    },
-                    max_reqs,
-                );
-            }
-        }
-        _ => {}
-    }
-    None
 }
