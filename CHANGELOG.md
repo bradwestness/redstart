@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Added
 - **End-to-End Encrypted, Agent-Blind PTY Terminal Passthrough ("Private Shell") (`redstart-protocol`, `redstart-server`, `redstart-core`, Web UI & Android):**
   - Added a dedicated `/ws/pty` (and `/acp/ws/pty`) interactive shell endpoint backed by `portable-pty` with ephemeral P-256 ECDH + HKDF-SHA256 + AES-256-GCM frame encryption (strict monotonic per-direction sequence nonces, transcript-bound AAD, `zeroize` key & plaintext cleanup, and `XXXX-XXXX` visual verification fingerprint) ([pty_crypto.rs](crates/redstart-protocol/src/pty_crypto.rs), [pty_frames.rs](crates/redstart-protocol/src/pty_frames.rs), [pty_routes.rs](crates/redstart-server/src/pty_routes.rs), [pty_session.rs](crates/redstart-server/src/pty_session.rs)).
@@ -778,7 +780,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/bradwestness/redstart/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/bradwestness/redstart/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/bradwestness/redstart/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/bradwestness/redstart/compare/v0.6.3...v0.6.4
