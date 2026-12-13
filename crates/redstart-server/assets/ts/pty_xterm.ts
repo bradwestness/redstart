@@ -122,11 +122,11 @@ function loadScriptOnce(src: string, marker: string): Promise<void> {
   return promise;
 }
 
-export function ensureXtermLoaded(dlg: HTMLDialogElement): Promise<void> {
+export function ensureXtermLoaded(host: HTMLElement): Promise<void> {
   if (xtermLoadPromise) return xtermLoadPromise;
-  const cssUrl = dlg.dataset.xtermCss || '';
-  const jsUrl = dlg.dataset.xtermJs || '';
-  const fitUrl = dlg.dataset.xtermFitJs || '';
+  const cssUrl = host.dataset.xtermCss || '';
+  const jsUrl = host.dataset.xtermJs || '';
+  const fitUrl = host.dataset.xtermFitJs || '';
   xtermLoadPromise = Promise.all([
     loadStylesheetOnce(cssUrl),
     loadScriptOnce(jsUrl, 'data-rs-xterm-js').then(() =>
@@ -145,4 +145,168 @@ export function ensureXtermLoaded(dlg: HTMLDialogElement): Promise<void> {
     throw err;
   });
   return xtermLoadPromise;
+}
+
+const PTY_PANE_HEIGHT_KEY = 'rs_pty_pane_height';
+const PTY_MIN_HEIGHT_PX = 180;
+
+function maxDockedHeightPx(pane: HTMLElement): number {
+  const parentH = pane.parentElement?.clientHeight || globalThis.innerHeight || 720;
+  return Math.max(PTY_MIN_HEIGHT_PX + 40, parentH - 44);
+}
+
+export function applySavedPtyPaneHeight(pane: HTMLElement): void {
+  try {
+    const raw = localStorage.getItem(PTY_PANE_HEIGHT_KEY);
+    if (!raw) return;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= PTY_MIN_HEIGHT_PX) {
+      const clamped = Math.min(parsed, maxDockedHeightPx(pane));
+      pane.style.setProperty('--rs-pty-pane-h', `${clamped}px`);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function setPtyPaneMaximized(
+  pane: HTMLElement,
+  maximized: boolean,
+  onLayoutChanged?: () => void,
+): void {
+  pane.classList.toggle('is-maximized', maximized);
+  pane.closest('.rs-main')?.classList.toggle('is-pty-maximized', maximized);
+  const btn = document.getElementById('rs-pty-max-btn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', maximized ? 'true' : 'false');
+    btn.title = maximized ? 'Restore bottom pane' : 'Maximize to full screen';
+    btn.setAttribute(
+      'aria-label',
+      maximized ? 'Restore Private Shell to bottom pane' : 'Maximize Private Shell',
+    );
+    const maxIcon = btn.querySelector<HTMLElement>('.rs-pty-icon-max');
+    const minIcon = btn.querySelector<HTMLElement>('.rs-pty-icon-min');
+    if (maxIcon) maxIcon.hidden = maximized;
+    if (minIcon) minIcon.hidden = !maximized;
+  }
+  onLayoutChanged?.();
+}
+
+export interface MountedXterm {
+  term: XtermInstance;
+  fitAddon: XtermFitAddon;
+  dispose: () => void;
+}
+
+export function mountXtermInstance(
+  stage: HTMLElement,
+  onData: (data: string) => void,
+  onResize: (cols: number, rows: number) => void,
+): MountedXterm {
+  const win = globalThis as unknown as XtermWindow;
+  if (!win.Terminal || !win.FitAddon?.FitAddon) {
+    throw new Error('xterm.js not loaded');
+  }
+  const theme = document.documentElement.dataset.theme === 'light'
+    ? PTY_LIGHT_THEME
+    : PTY_DARK_THEME;
+  const term = new win.Terminal({
+    cursorBlink: true,
+    convertEol: false,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: 13.5,
+    lineHeight: 1.25,
+    scrollback: 2000,
+    theme,
+  });
+  const fitAddon = new win.FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  // Defense-in-depth: swallow OSC 52 clipboard read queries (`?`) on the browser side too.
+  const osc52 = term.parser.registerOscHandler(52, (data: string) => {
+    const parts = data.split(';');
+    return (parts[1] ?? '').trim() === '?';
+  });
+  stage.innerHTML = '';
+  term.open(stage);
+  fitAddon.fit();
+  const dataSub = term.onData(onData);
+  const observer = new ResizeObserver(() => {
+    fitAddon.fit();
+    onResize(term.cols, term.rows);
+  });
+  observer.observe(stage);
+  return {
+    term,
+    fitAddon,
+    dispose: () => {
+      observer.disconnect();
+      dataSub.dispose();
+      osc52.dispose();
+      fitAddon.dispose();
+      term.dispose();
+      stage.innerHTML = '';
+    },
+  };
+}
+
+export function bindPtyPaneResizer(
+  pane: HTMLElement,
+  resizer: HTMLElement,
+  onLayoutChanged?: () => void,
+): void {
+  const applyHeight = (px: number, persist: boolean): void => {
+    const clamped = Math.max(PTY_MIN_HEIGHT_PX, Math.min(Math.round(px), maxDockedHeightPx(pane)));
+    pane.style.setProperty('--rs-pty-pane-h', `${clamped}px`);
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    if (persist) {
+      try {
+        localStorage.setItem(PTY_PANE_HEIGHT_KEY, String(clamped));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    onLayoutChanged?.();
+  };
+
+  resizer.addEventListener('dblclick', () => {
+    pane.style.removeProperty('--rs-pty-pane-h');
+    try {
+      localStorage.removeItem(PTY_PANE_HEIGHT_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    onLayoutChanged?.();
+  });
+
+  resizer.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+    ev.preventDefault();
+    const cur = pane.getBoundingClientRect().height || 300;
+    applyHeight(cur + (ev.key === 'ArrowUp' ? 32 : -32), true);
+  });
+
+  resizer.addEventListener('pointerdown', (ev: PointerEvent) => {
+    if (ev.button !== 0 || pane.classList.contains('is-maximized')) return;
+    ev.preventDefault();
+    const startY = ev.clientY;
+    const startH = pane.getBoundingClientRect().height || 300;
+    resizer.classList.add('is-dragging');
+    resizer.setPointerCapture?.(ev.pointerId);
+    let lastH = startH;
+
+    const onMove = (moveEv: PointerEvent): void => {
+      lastH = startH + (startY - moveEv.clientY);
+      applyHeight(lastH, false);
+    };
+    const finish = (): void => {
+      resizer.classList.remove('is-dragging');
+      globalThis.removeEventListener('pointermove', onMove);
+      globalThis.removeEventListener('pointerup', finish);
+      globalThis.removeEventListener('pointercancel', finish);
+      applyHeight(lastH, true);
+    };
+    globalThis.addEventListener('pointermove', onMove);
+    globalThis.addEventListener('pointerup', finish);
+    globalThis.addEventListener('pointercancel', finish);
+  });
 }

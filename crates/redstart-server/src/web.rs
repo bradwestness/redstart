@@ -269,6 +269,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                         }
+                        (crate::web_pty_dialog::render_pty_pane(&assets.xterm_css, &assets.xterm_js, &assets.xterm_fit_js))
                     }
 
                     // Right Workspace Inspector Pane (Changes, History & Host rendered as HTMX Maud partials)
@@ -329,7 +330,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
                     }
                 }
-                (render_dialogs(&favicon_href, &schedules_post_url, base_prefix, &assets))
+                (render_dialogs(&favicon_href, &schedules_post_url, base_prefix))
                 script type="module" src=(assets.entry_module_js) {}
             }
         }
@@ -341,7 +342,6 @@ fn render_dialogs(
     favicon_href: &str,
     schedules_post_url: &str,
     base_prefix: &str,
-    assets: &web_assets::AssetUrls,
 ) -> Markup {
     html! {
         dialog id="rs-new-session-dialog" {
@@ -478,7 +478,6 @@ fn render_dialogs(
         (crate::web_hosts_partial::render_hosts_dialog(base_prefix))
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
         (crate::web_teleport_dialogs::render_teleport_and_matrix_dialogs())
-        (crate::web_pty_dialog::render_pty_dialog(&assets.xterm_css, &assets.xterm_js, &assets.xterm_fit_js))
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {

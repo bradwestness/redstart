@@ -1668,7 +1668,11 @@ fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
 
     for selector in [
         "#rs-pty-btn",
-        "dialog#rs-pty-dialog",
+        "main.rs-main section#rs-pty-pane",
+        "#rs-pty-resizer",
+        "#rs-pty-clear-btn",
+        "#rs-pty-reconnect-btn",
+        "#rs-pty-max-btn",
         "#rs-pty-fp",
         "#rs-pty-status",
         "#rs-pty-suggest-bar",
@@ -1682,12 +1686,12 @@ fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
             "expected Private Shell element {selector}"
         );
     }
-    let pty_dlg = doc
-        .select(&sel("dialog#rs-pty-dialog"))
+    let pty_pane = doc
+        .select(&sel("section#rs-pty-pane"))
         .next()
-        .expect("pty dialog");
+        .expect("pty pane");
     for attr in ["data-xterm-css", "data-xterm-js", "data-xterm-fit-js"] {
-        let url = pty_dlg
+        let url = pty_pane
             .value()
             .attr(attr)
             .expect("fingerprinted xterm asset attr");

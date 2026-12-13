@@ -18,13 +18,15 @@ import {
   sanitizeSuggestedCommand,
 } from '@rs/pty_crypto';
 import {
+  applySavedPtyPaneHeight,
+  bindPtyPaneResizer,
   ensureXtermLoaded,
+  type MountedXterm,
+  mountXtermInstance,
   PTY_DARK_THEME,
   PTY_LIGHT_THEME,
-  type XtermDisposable,
-  type XtermFitAddon,
+  setPtyPaneMaximized,
   type XtermInstance,
-  type XtermWindow,
 } from '@rs/pty_xterm';
 import { state } from '@rs/state';
 
@@ -34,11 +36,7 @@ export interface OpenPrivateShellOptions {
   reason?: string;
 }
 
-let term: XtermInstance | null = null;
-let fitAddon: XtermFitAddon | null = null;
-let onDataDisposable: XtermDisposable | null = null;
-let osc52Disposable: XtermDisposable | null = null;
-let resizeObserver: ResizeObserver | null = null;
+let mounted: MountedXterm | null = null;
 let ws: WebSocket | null = null;
 let cipher: PtyCipher | null = null;
 let connectEpoch = 0;
@@ -54,6 +52,16 @@ function setStatus(label: string, kind: 'idle' | 'connecting' | 'connected' | 'e
   if (!el) return;
   el.textContent = label;
   el.dataset.state = kind;
+}
+
+function isPaneOpen(pane: HTMLElement | null): boolean {
+  return Boolean(pane && !pane.hidden);
+}
+
+function refitTerminal(): void {
+  if (!mounted) return;
+  mounted.fitAddon.fit();
+  sendEncryptedResize(mounted.term.cols, mounted.term.rows);
 }
 
 function setDimsLabel(cols: number, rows: number): void {
@@ -162,82 +170,38 @@ function clearSuggestionBar(): void {
 }
 
 function mountTerminal(stage: HTMLElement): XtermInstance {
-  const theme = document.documentElement.dataset.theme === 'light'
-    ? PTY_LIGHT_THEME
-    : PTY_DARK_THEME;
-  if (term) {
-    term.options.theme = theme;
-    fitAddon?.fit();
-    return term;
+  if (mounted) {
+    mounted.term.options.theme = document.documentElement.dataset.theme === 'light'
+      ? PTY_LIGHT_THEME
+      : PTY_DARK_THEME;
+    mounted.fitAddon.fit();
+    return mounted.term;
   }
-  const win = globalThis as unknown as XtermWindow;
-  if (!win.Terminal || !win.FitAddon?.FitAddon) {
-    throw new Error('xterm.js not loaded');
-  }
-  const instance = new win.Terminal({
-    cursorBlink: true,
-    convertEol: false,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    fontSize: 13.5,
-    lineHeight: 1.25,
-    scrollback: 2000,
-    theme,
-  });
-  const fit = new win.FitAddon.FitAddon();
-  instance.loadAddon(fit);
-  // Defense-in-depth: swallow OSC 52 clipboard read queries (`?`) on the browser side too.
-  const osc52 = instance.parser.registerOscHandler(52, (data: string) => {
-    const parts = data.split(';');
-    const payload = (parts[1] ?? '').trim();
-    return payload === '?';
-  });
-  stage.innerHTML = '';
-  instance.open(stage);
-  fit.fit();
-  const onData = instance.onData((data: string) => {
-    sendEncryptedData(data);
-  });
-
-  const observer = new ResizeObserver(() => {
-    if (!term || !fitAddon) return;
-    fitAddon.fit();
-    sendEncryptedResize(term.cols, term.rows);
-  });
-  observer.observe(stage);
-
-  term = instance;
-  fitAddon = fit;
-  osc52Disposable = osc52;
-  onDataDisposable = onData;
-  resizeObserver = observer;
-  setDimsLabel(instance.cols, instance.rows);
-  return instance;
+  mounted = mountXtermInstance(
+    stage,
+    (data) => {
+      sendEncryptedData(data);
+    },
+    (cols, rows) => sendEncryptedResize(cols, rows),
+  );
+  setDimsLabel(mounted.term.cols, mounted.term.rows);
+  return mounted.term;
 }
 
 function disposeTerminal(): void {
-  resizeObserver?.disconnect();
-  resizeObserver = null;
-  onDataDisposable?.dispose();
-  onDataDisposable = null;
-  osc52Disposable?.dispose();
-  osc52Disposable = null;
-  fitAddon?.dispose();
-  fitAddon = null;
-  term?.dispose();
-  term = null;
-  const stage = $('rs-pty-stage');
-  if (stage) stage.innerHTML = '';
+  mounted?.dispose();
+  mounted = null;
 }
 
 async function connectPty(cwd: string): Promise<void> {
   teardownConnection();
   const myEpoch = ++connectEpoch;
-  const dlg = $<HTMLDialogElement>('rs-pty-dialog');
+  const pane = $('rs-pty-pane');
   const stage = $('rs-pty-stage');
   const insecure = $('rs-pty-insecure');
   const fpEl = $('rs-pty-fp');
   const cwdEl = $('rs-pty-cwd');
-  if (!dlg || !stage || !insecure) return;
+  if (!pane || !stage || !insecure) return;
 
   if (!isSecurePtyContext()) {
     stage.hidden = true;
@@ -251,13 +215,13 @@ async function connectPty(cwd: string): Promise<void> {
 
   setStatus('Loading terminal…', 'connecting');
   try {
-    await ensureXtermLoaded(dlg);
+    await ensureXtermLoaded(pane);
   } catch (err) {
-    if (myEpoch !== connectEpoch || !dlg.open) return;
+    if (myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
     setStatus(`Load error: ${getErrorMessage(err)}`, 'error');
     return;
   }
-  if (myEpoch !== connectEpoch || !dlg.open) return;
+  if (myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
 
   const xterm = mountTerminal(stage);
   xterm.reset();
@@ -268,11 +232,11 @@ async function connectPty(cwd: string): Promise<void> {
   try {
     localKp = await createPtyHandshake();
   } catch (err) {
-    if (myEpoch !== connectEpoch || !dlg.open) return;
+    if (myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
     setStatus(`Keygen failed: ${getErrorMessage(err)}`, 'error');
     return;
   }
-  if (myEpoch !== connectEpoch || !dlg.open) return;
+  if (myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
 
   const [cols, rows] = clampPtyDimensions(xterm.cols, xterm.rows);
   lastCols = cols;
@@ -294,7 +258,7 @@ async function connectPty(cwd: string): Promise<void> {
   };
 
   socket.onopen = () => {
-    if (ws !== socket || myEpoch !== connectEpoch || !dlg.open) return;
+    if (ws !== socket || myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
     const hello: PtyClientHello = {
       type: 'client_hello',
       v: PTY_PROTOCOL_VERSION,
@@ -308,7 +272,7 @@ async function connectPty(cwd: string): Promise<void> {
   };
 
   socket.onmessage = (ev: MessageEvent) => {
-    if (ws !== socket || myEpoch !== connectEpoch || !dlg.open) return;
+    if (ws !== socket || myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
     if (typeof ev.data === 'string') {
       if (handshakeReceived || handshakeComplete) {
         failConnection('Protocol violation');
@@ -316,7 +280,7 @@ async function connectPty(cwd: string): Promise<void> {
       }
       handshakeReceived = true;
       recvChain = recvChain.then(async () => {
-        if (ws !== socket || myEpoch !== connectEpoch || !dlg.open) return;
+        if (ws !== socket || myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
         const parsed = JSON.parse(ev.data) as Omit<Partial<PtyServerHello>, 'type'> & {
           type?: string;
           message?: string;
@@ -335,7 +299,7 @@ async function connectPty(cwd: string): Promise<void> {
           return;
         }
         const finished = await finishPtyHandshake(localKp, 'client', parsed.pub_key, parsed.salt);
-        if (ws !== socket || myEpoch !== connectEpoch || !dlg.open) {
+        if (ws !== socket || myEpoch !== connectEpoch || !isPaneOpen(pane)) {
           finished.cipher.destroy();
           return;
         }
@@ -357,8 +321,7 @@ async function connectPty(cwd: string): Promise<void> {
           } · Agent-blind · No history`;
         }
         setStatus('Connected', 'connected');
-        fitAddon?.fit();
-        sendEncryptedResize(xterm.cols, xterm.rows);
+        refitTerminal();
         xterm.focus();
       }).catch((err) => {
         if (ws !== socket || myEpoch !== connectEpoch) return;
@@ -370,15 +333,13 @@ async function connectPty(cwd: string): Promise<void> {
     if (ev.data instanceof ArrayBuffer) {
       const wire = new Uint8Array(ev.data);
       recvChain = recvChain.then(async () => {
-        if (ws !== socket || !cipher || myEpoch !== connectEpoch || !dlg.open) return;
+        if (ws !== socket || !cipher || myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
         const frame = await cipher.openFrame(wire);
-        if (ws !== socket || myEpoch !== connectEpoch || !dlg.open) return;
+        if (ws !== socket || myEpoch !== connectEpoch || !isPaneOpen(pane)) return;
         if (frame.kind === 'data') {
           xterm.write(decoder.decode(frame.bytes, { stream: true }));
         } else if (frame.kind === 'exit') {
-          setStatus(`Exited (${frame.code})`, 'idle');
-          xterm.write(`\r\n\x1b[90m[Private Shell exited with code ${frame.code}]\x1b[0m\r\n`);
-          teardownConnection();
+          closePrivateShell();
         }
       }).catch((err) => {
         if (ws !== socket || myEpoch !== connectEpoch) return;
@@ -412,13 +373,16 @@ export function closePrivateShell(): void {
   teardownConnection();
   clearSuggestionBar();
   disposeTerminal();
-  const dlg = $<HTMLDialogElement>('rs-pty-dialog');
-  if (dlg?.open) dlg.close();
+  const pane = $('rs-pty-pane');
+  if (pane) {
+    setPtyPaneMaximized(pane, false);
+    pane.hidden = true;
+  }
 }
 
 export function openPrivateShell(opts?: OpenPrivateShellOptions): void {
-  const dlg = $<HTMLDialogElement>('rs-pty-dialog');
-  if (!dlg) return;
+  const pane = $('rs-pty-pane');
+  if (!pane) return;
   const cwd = (opts?.cwd || state.cwd || '').trim();
   activeCwd = cwd;
   if (opts?.suggestedCommand) {
@@ -426,21 +390,25 @@ export function openPrivateShell(opts?: OpenPrivateShellOptions): void {
   } else {
     clearSuggestionBar();
   }
-  if (!dlg.open) dlg.showModal();
+  if (pane.hidden) {
+    applySavedPtyPaneHeight(pane);
+    pane.hidden = false;
+  }
   if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
     void connectPty(activeCwd);
   } else {
-    term?.focus();
+    refitTerminal();
+    mounted?.term.focus();
   }
 }
 
 export function bindPrivateShell(): void {
-  const dlg = $<HTMLDialogElement>('rs-pty-dialog');
-  if (!dlg) return;
+  const pane = $('rs-pty-pane');
+  if (!pane) return;
   syncSuggestionButtons();
-  // Let Esc pass through to interactive TUI apps (vim/less/htop); close via button or Ctrl+Shift+Q.
-  dlg.addEventListener('cancel', (ev) => ev.preventDefault());
-  dlg.addEventListener('keydown', (ev) => {
+  const resizer = $('rs-pty-resizer');
+  if (resizer) bindPtyPaneResizer(pane, resizer, refitTerminal);
+  pane.addEventListener('keydown', (ev) => {
     if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'q') {
       ev.preventDefault();
       closePrivateShell();
@@ -448,9 +416,16 @@ export function bindPrivateShell(): void {
   });
   $('rs-pty-btn')?.addEventListener('click', () => openPrivateShell());
   $('rs-pty-close-btn')?.addEventListener('click', () => closePrivateShell());
+  $('rs-pty-max-btn')?.addEventListener('click', () => {
+    const next = !pane.classList.contains('is-maximized');
+    setPtyPaneMaximized(pane, next, () => {
+      refitTerminal();
+      mounted?.term.focus();
+    });
+  });
   $('rs-pty-clear-btn')?.addEventListener('click', () => {
-    term?.clear();
-    term?.focus();
+    mounted?.term.clear();
+    mounted?.term.focus();
   });
   $('rs-pty-reconnect-btn')?.addEventListener('click', () => {
     void connectPty(activeCwd || state.cwd || '');
@@ -458,13 +433,13 @@ export function bindPrivateShell(): void {
   const sendSuggested = (suffix: string): void => {
     if (!pendingSuggestedCmd || !sendEncryptedData(`${pendingSuggestedCmd}${suffix}`)) return;
     clearSuggestionBar();
-    term?.focus();
+    mounted?.term.focus();
   };
   $('rs-pty-suggest-insert-btn')?.addEventListener('click', () => sendSuggested(''));
   $('rs-pty-suggest-run-btn')?.addEventListener('click', () => sendSuggested('\r'));
   $('rs-pty-suggest-dismiss-btn')?.addEventListener('click', () => {
     clearSuggestionBar();
-    term?.focus();
+    mounted?.term.focus();
   });
 }
 

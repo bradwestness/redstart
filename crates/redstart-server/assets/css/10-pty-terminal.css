@@ -1,45 +1,93 @@
-/* Private Shell (End-to-End Encrypted, Agent-Blind PTY) Dialog */
+/* Private Shell (End-to-End Encrypted, Agent-Blind PTY) — Bottom Dock & Full-Screen Pane */
 
-dialog.rs-pty-dialog {
-  padding: 0;
-  border: 1px solid var(--rs-border-strong, var(--rs-border));
-  border-radius: 0.95rem;
+.rs-main.is-pty-maximized {
+  contain: none;
+  overflow: visible;
+}
+
+section.rs-pty-pane {
+  position: relative;
+  display: flex;
+  margin: 0;
+  flex-direction: column;
+  flex: 0 0 auto;
+  height: var(--rs-pty-pane-h, 38vh);
+  min-height: 180px;
+  max-height: calc(100% - 44px);
+  width: 100%;
+  border-top: 1px solid var(--rs-border-strong, var(--rs-border));
   background: var(--rs-surface);
   color: var(--rs-text);
-  width: min(1140px, 94vw);
-  height: min(84vh, 820px);
-  max-width: 96vw;
-  max-height: 92vh;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
   overflow: hidden;
+  z-index: 15;
 }
 
-dialog.rs-pty-dialog::backdrop {
-  background: rgba(8, 10, 14, 0.72);
-  backdrop-filter: blur(4px);
+section.rs-pty-pane[hidden] {
+  display: none !important;
 }
 
-dialog.rs-pty-dialog > article.rs-pty-article {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: none;
-  height: 100%;
-  max-height: none;
-  margin: 0;
-  padding: 0;
+section.rs-pty-pane.is-maximized {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 100dvh;
+  border-top: 0;
+  z-index: 60;
+}
+
+.rs-pty-resizer {
+  position: relative;
+  height: 6px;
+  margin-top: -2px;
+  cursor: row-resize;
+  flex-shrink: 0;
+  touch-action: none;
   background: transparent;
-  box-shadow: none;
-  border: 0;
-  overflow: hidden;
+  transition: background-color 120ms ease;
+}
+
+.rs-pty-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--rs-border-strong, var(--rs-border));
+  opacity: 0.65;
+  transition: opacity 120ms ease, background-color 120ms ease, width 120ms ease;
+}
+
+.rs-pty-resizer:hover,
+.rs-pty-resizer:focus-visible,
+.rs-pty-resizer.is-dragging {
+  background: rgba(var(--rs-accent-rgb), 0.16);
+  outline: none;
+}
+
+.rs-pty-resizer:hover::after,
+.rs-pty-resizer:focus-visible::after,
+.rs-pty-resizer.is-dragging::after {
+  background: var(--rs-accent);
+  width: 56px;
+  opacity: 1;
+}
+
+section.rs-pty-pane.is-maximized .rs-pty-resizer {
+  display: none;
 }
 
 .rs-pty-hdr {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.65rem 0.9rem;
+  gap: 0.65rem;
+  padding: 0.42rem 0.8rem;
   margin: 0;
   border-bottom: 1px solid var(--rs-border);
   background: var(--rs-surface-elev, var(--rs-surface));
@@ -50,14 +98,15 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.1rem;
 }
 
 .rs-pty-title-row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.45rem;
   flex-wrap: wrap;
+  font-size: 0.86rem;
 }
 
 .rs-pty-shield {
@@ -67,10 +116,10 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 }
 
 .rs-pty-badge {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 600;
   font-family: var(--rs-font-mono, ui-monospace, monospace);
-  padding: 0.12rem 0.45rem;
+  padding: 0.08rem 0.42rem;
   border-radius: 999px;
   border: 1px solid rgba(52, 211, 153, 0.38);
   background: rgba(52, 211, 153, 0.12);
@@ -88,7 +137,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 }
 
 .rs-pty-status {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: var(--rs-muted);
 }
 
@@ -101,7 +150,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 }
 
 .rs-pty-subtitle {
-  font-size: 0.74rem;
+  font-size: 0.71rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -110,8 +159,18 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 .rs-pty-actions {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.25rem;
   flex-shrink: 0;
+}
+
+.rs-pty-actions .rs-pty-icon-max,
+.rs-pty-actions .rs-pty-icon-min {
+  display: inline-flex;
+  align-items: center;
+}
+
+.rs-pty-actions [hidden] {
+  display: none !important;
 }
 
 .rs-pty-suggest-bar {
@@ -119,7 +178,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.6rem 0.9rem;
+  padding: 0.5rem 0.85rem;
   border-bottom: 1px solid var(--rs-border);
   background: color-mix(in srgb, var(--rs-accent) 10%, var(--rs-surface));
   flex-shrink: 0;
@@ -131,7 +190,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   flex: 1 1 280px;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 0.18rem;
 }
 
 .rs-pty-suggest-label {
@@ -141,14 +200,14 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 }
 
 .rs-pty-suggest-reason {
-  font-size: 0.75rem;
+  font-size: 0.74rem;
 }
 
 .rs-pty-suggest-cmd {
   display: block;
-  font-size: 0.8rem;
-  padding: 0.3rem 0.5rem;
-  border-radius: 0.45rem;
+  font-size: 0.79rem;
+  padding: 0.26rem 0.48rem;
+  border-radius: 0.4rem;
   background: var(--rs-bg);
   border: 1px solid var(--rs-border);
   white-space: pre-wrap;
@@ -163,7 +222,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 }
 
 .rs-pty-suggest-btns button.rs-sm-btn {
-  padding: 0.32rem 0.72rem;
+  padding: 0.3rem 0.68rem;
   font-size: 0.78rem;
   font-weight: 600;
   border-radius: 0.45rem;
@@ -183,7 +242,7 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 .rs-pty-stage {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 0.5rem 0.65rem;
+  padding: 0.45rem 0.65rem;
   background: #0d1016;
   overflow: hidden;
   position: relative;
@@ -207,7 +266,8 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 1.5rem;
+  padding: 1rem;
+  overflow: auto;
 }
 
 .rs-pty-insecure-card {
@@ -216,8 +276,8 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 0.65rem;
-  padding: 1.5rem;
+  gap: 0.55rem;
+  padding: 1.25rem;
   border-radius: 0.85rem;
   border: 1px solid var(--rs-border);
   background: var(--rs-bg);
@@ -226,11 +286,11 @@ dialog.rs-pty-dialog > article.rs-pty-article {
 .rs-pty-setup-cmd {
   width: 100%;
   margin: 0;
-  padding: 0.6rem 0.85rem;
+  padding: 0.55rem 0.8rem;
   border-radius: 0.5rem;
   background: var(--rs-surface);
   border: 1px solid var(--rs-border);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   overflow-x: auto;
 }
 
@@ -239,21 +299,16 @@ dialog.rs-pty-dialog > article.rs-pty-article {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.4rem 0.9rem;
+  padding: 0.32rem 0.8rem;
   margin: 0;
   border-top: 1px solid var(--rs-border);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   background: var(--rs-surface-elev, var(--rs-surface));
   flex-shrink: 0;
 }
 
 @media (max-width: 720px) {
-  dialog.rs-pty-dialog {
-    width: 100vw;
-    height: 100dvh;
-    max-width: 100vw;
-    max-height: 100dvh;
-    border-radius: 0;
-    border: 0;
+  section.rs-pty-pane {
+    height: var(--rs-pty-pane-h, 54dvh);
   }
 }
