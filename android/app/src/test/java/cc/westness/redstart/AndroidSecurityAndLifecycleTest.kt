@@ -13,10 +13,10 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -550,18 +550,22 @@ class AndroidSecurityAndLifecycleTest {
 
     @Test
     fun autoReconnectCoordinatorDeduplicatesConcurrentSchedulesAndHonorsCancelAndRelease() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val coordinator = AutoReconnectCoordinator(dispatcher = Dispatchers.Unconfined)
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val coordinator = AutoReconnectCoordinator(dispatcher = dispatcher)
         try {
             val scheduledCount = AtomicInteger(0)
+            val startGate = CountDownLatch(1)
             val threads = (1..8).map {
                 Thread {
+                    startGate.await(2, TimeUnit.SECONDS)
                     if (coordinator.schedule(scope, canSchedule = { true }, canFire = { true }, onTrigger = {})) {
                         scheduledCount.incrementAndGet()
                     }
                 }
             }
             threads.forEach { it.start() }
+            startGate.countDown()
             threads.forEach { it.join() }
 
             assertEquals(1, scheduledCount.get())

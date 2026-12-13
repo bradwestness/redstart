@@ -17,13 +17,15 @@ use crate::agent_interactive::{
     extract_client_response_id_json,
 };
 use crate::agent_prompt_wait::ActiveTurnInfo;
-use crate::agent_session_snapshot::StdoutDispatchResult;
+use crate::agent_session_snapshot::{
+    StdoutDispatchResult, dispatch_world_effects, stamp_catalog_rev_on_effects,
+};
 use crate::agent_session_world::{
     AgentSessionSnapshot, AgentSessionWorld, SessionWorldEffect, StdoutWorldOutcome,
 };
 use crate::agent_turn_coord::ActiveTurnTracker;
-use crate::indexer::IndexEvent;
-use crate::indexer_queue::{IndexerSlot, emit_index};
+use crate::catalog_rev::CatalogRevClock;
+use crate::indexer_queue::IndexerSlot;
 
 /// Single-writer coordinator for per-agent session lifecycle, active turns, `session/load`
 /// replays, live-empty cache, auto-close pins, pending interactive prompts, child generation,
@@ -81,15 +83,38 @@ impl AgentSessionActor {
     }
 
     /// Runs a mutation against [`AgentSessionWorld`], publishing an atomic `watch` snapshot
-    /// whenever `changed` is `true` while holding the single leaf lock so published `rev`s are
-    /// strictly monotonic.
+    /// BEFORE advancing `catalog_rev` while holding the single leaf lock so readers that observe
+    /// `catalog_rev >= R` are guaranteed to observe the published snapshot.
     pub(crate) fn mutate<R>(&self, f: impl FnOnce(&mut AgentSessionWorld) -> (R, bool)) -> R {
         let mut world = self.lock_world();
         let (res, changed) = f(&mut world);
         if changed {
             self.snapshot_tx.send_replace(world.snapshot());
+            let _ = world.bump_catalog_rev();
         }
         res
+    }
+
+    /// Runs a mutation returning explicit [`SessionWorldEffect`]s, publishing `watch` first,
+    /// then bumping `catalog_rev` and stamping it onto any `BroadcastCatalogChanged` effects
+    /// before releasing the world lock.
+    pub(crate) fn mutate_with_effects<R>(
+        &self,
+        f: impl FnOnce(&mut AgentSessionWorld) -> (R, bool, Vec<SessionWorldEffect>),
+    ) -> (R, Vec<SessionWorldEffect>) {
+        let mut world = self.lock_world();
+        let (res, changed, mut effects) = f(&mut world);
+        let has_catalog_push = effects
+            .iter()
+            .any(|e| matches!(e, SessionWorldEffect::BroadcastCatalogChanged { .. }));
+        if changed {
+            self.snapshot_tx.send_replace(world.snapshot());
+        }
+        if changed || has_catalog_push {
+            let rev = world.bump_catalog_rev();
+            stamp_catalog_rev_on_effects(&mut effects, rev);
+        }
+        (res, effects)
     }
 
     #[must_use]
@@ -97,46 +122,18 @@ impl AgentSessionActor {
         &self.idle_notify
     }
 
-    /// Executes indexer, attention, push, and idle-waiter effects strictly outside the world lock;
-    /// returns any `(session_id, cwd)` pairs needing supervisor-level `SessionCreated` emission.
+    /// Executes indexer, attention, catalog-push, and idle-waiter effects strictly outside the
+    /// world lock; returns any `(session_id, cwd)` pairs needing supervisor `SessionCreated`.
     pub(crate) fn apply_effects(
         &self,
         effects: Vec<SessionWorldEffect>,
     ) -> Vec<(String, Option<String>)> {
-        let mut created_user = Vec::new();
-        for eff in effects {
-            match eff {
-                SessionWorldEffect::EmitUserSessionCreated { session_id, cwd } => {
-                    created_user.push((session_id, cwd));
-                }
-                SessionWorldEffect::EmitSessionAgent { session_id } => {
-                    self.emit_session_agent(&self.indexer_tx, &session_id);
-                }
-                SessionWorldEffect::EmitTurnFinished { session_id, finish } => {
-                    self.emit_session_agent(&self.indexer_tx, &session_id);
-                    finish.emit_index_events(&self.indexer_tx, session_id);
-                }
-                SessionWorldEffect::EmitChildExited { session_ids } => {
-                    emit_index(&self.indexer_tx, IndexEvent::ChildExited(session_ids));
-                }
-                SessionWorldEffect::NotifyAttentionChanged { session_id } => {
-                    self.attention
-                        .notify_attention_changed(session_id.as_deref());
-                }
-                SessionWorldEffect::DispatchInteractivePush {
-                    kind,
-                    session_id,
-                    frame,
-                } => {
-                    self.attention
-                        .dispatch_interactive_push(kind, session_id, &frame);
-                }
-                SessionWorldEffect::NotifyIdle => {
-                    self.idle_notify.notify_waiters();
-                }
-            }
-        }
-        created_user
+        dispatch_world_effects(
+            effects,
+            &self.indexer_tx,
+            &self.attention,
+            &self.idle_notify,
+        )
     }
 
     // --- Zero-lock atomic snapshot & generation subscriptions ---
@@ -175,10 +172,10 @@ impl AgentSessionActor {
     /// `ChildExited` / attention / idle notifications strictly outside the lock.
     pub(crate) fn reset_for_new_child(&self) -> u64 {
         let now = Instant::now();
-        let (next_gen, effects) = self.mutate(|w| {
+        let (next_gen, effects) = self.mutate_with_effects(|w| {
             let (g, effs) = w.reset_for_new_child(now);
             self.child_gen_tx.send_replace(g);
-            ((g, effs), true)
+            (g, true, effs)
         });
         let _ = self.apply_effects(effects);
         next_gen
@@ -189,7 +186,7 @@ impl AgentSessionActor {
         let now = Instant::now();
         let effects = self.mutate(|w| {
             let mut interrupted = w.turns.reset();
-            for turn in w.open_background_turns_at(now) {
+            for turn in w.interactive.open_background_turns_at(now) {
                 if !interrupted.contains(&turn.session_id) {
                     interrupted.push(turn.session_id);
                 }
@@ -221,14 +218,14 @@ impl AgentSessionActor {
         f: impl FnOnce(&mut AgentSessionWorld, &str, Instant) -> (bool, bool, Vec<SessionWorldEffect>),
     ) -> Option<u64> {
         let now = Instant::now();
-        let (commit_seq, effects) = self.mutate(|w| {
+        let (commit_seq, effects) = self.mutate_with_effects(|w| {
             let (ok, changed, effs) = f(w, &line, now);
             let seq = ok.then(|| {
                 let s = w.next_stdin_seq();
                 commit(line);
                 s
             });
-            ((seq, effs), changed)
+            (seq, changed, if seq.is_some() { effs } else { Vec::new() })
         });
         if commit_seq.is_some() {
             let _ = self.apply_effects(effects);
@@ -290,15 +287,18 @@ impl AgentSessionActor {
         is_loading_hint: bool,
     ) -> StdoutDispatchResult {
         let now = Instant::now();
-        let out: StdoutWorldOutcome = self.mutate(|w| {
-            let out = w.observe_stdout_line(line, is_loading_hint, now);
-            let changed = out.snapshot_changed;
-            (out, changed)
+        let ((finished_session_id, loading_session_id), effects) = self.mutate_with_effects(|w| {
+            let out: StdoutWorldOutcome = w.observe_stdout_line(line, is_loading_hint, now);
+            (
+                (out.finished_session_id, out.loading_session_id),
+                out.snapshot_changed,
+                out.effects,
+            )
         });
-        let created_user_sessions = self.apply_effects(out.effects);
+        let created_user_sessions = self.apply_effects(effects);
         StdoutDispatchResult {
-            finished_session_id: out.finished_session_id,
-            loading_session_id: out.loading_session_id,
+            finished_session_id,
+            loading_session_id,
             created_user_sessions,
         }
     }
@@ -314,17 +314,18 @@ impl AgentSessionActor {
         config_options: &Value,
     ) {
         self.lock_world()
-            .update_live_empty_config_options(session_id, config_options);
+            .live_empty
+            .update_config_options(session_id, config_options);
     }
 
     #[must_use]
     pub(crate) fn try_handle_live_empty_load(&self, line: &str) -> Option<String> {
-        self.lock_world().try_handle_live_empty_load(line)
+        self.lock_world().live_empty.try_handle_load_or_resume(line)
     }
 
     #[must_use]
     pub(crate) fn is_user_live_empty(&self, session_id: &str) -> bool {
-        self.lock_world().is_user_live_empty(session_id)
+        self.lock_world().live_empty.is_user_live_empty(session_id)
     }
 
     #[must_use]
@@ -374,6 +375,10 @@ impl AgentSessionActor {
         self.attention.set_agent_id(agent_id);
     }
 
+    pub(crate) fn set_catalog_rev(&self, clock: CatalogRevClock) {
+        self.lock_world().set_catalog_rev(clock);
+    }
+
     pub(crate) fn set_phone_action_tx(&self, tx: broadcast::Sender<String>) {
         self.attention.set_phone_action_tx(tx);
     }
@@ -383,15 +388,7 @@ impl AgentSessionActor {
     }
 
     pub(crate) fn emit_session_agent(&self, slot: &IndexerSlot, sid: &str) {
-        if let Some(agent_id) = self.attention.agent_id() {
-            emit_index(
-                slot,
-                IndexEvent::SessionAgent {
-                    session_id: sid.to_owned(),
-                    agent_id,
-                },
-            );
-        }
+        crate::agent_session_snapshot::emit_session_agent_index(slot, &self.attention, sid);
     }
 
     #[must_use]
@@ -400,19 +397,22 @@ impl AgentSessionActor {
         let mut world = self.lock_world();
         crate::agent_prompt_wait::merge_active_and_bg_turns(
             world.turns.active_turns_snapshot(),
-            world.open_background_turns_at(now),
+            world.interactive.open_background_turns_at(now),
         )
     }
 
     #[must_use]
     pub(crate) fn has_open_background_tool(&self, session_id: &str) -> bool {
         self.lock_world()
+            .interactive
             .has_open_background_tool_at(session_id, Instant::now())
     }
 
     #[must_use]
     pub(crate) fn loaded_sessions_except(&self, keep_sid: &str) -> Vec<String> {
-        self.lock_world().loaded_sessions_except(keep_sid)
+        self.lock_world()
+            .interactive
+            .loaded_sessions_except(keep_sid)
     }
 
     #[must_use]
@@ -422,7 +422,7 @@ impl AgentSessionActor {
 
     #[must_use]
     pub(crate) fn is_native_session(&self, session_id: &str) -> bool {
-        self.lock_world().is_native_session(session_id)
+        self.lock_world().interactive.is_native_session(session_id)
     }
 
     #[cfg(test)]
@@ -442,7 +442,7 @@ impl AgentSessionActor {
         let resp_id_json = extract_client_response_id_json(line)?;
         let resolved = self
             .lock_world()
-            .pending_mut()
+            .pending
             .resolve_by_request_id_json(&resp_id_json)?;
         self.attention
             .notify_attention_changed(Some(&resolved.session_id));
@@ -457,7 +457,7 @@ impl AgentSessionActor {
         request_id_json: &str,
     ) -> Option<PendingInteractiveSnapshot> {
         self.lock_world()
-            .pending()
+            .pending
             .peek(kind, session_id, request_id_json)
     }
 
@@ -470,7 +470,7 @@ impl AgentSessionActor {
     ) -> Option<ResolvedInteractive> {
         let resolved =
             self.lock_world()
-                .pending_mut()
+                .pending
                 .resolve_by_key(kind, session_id, request_id_json)?;
         self.attention
             .notify_attention_changed(Some(&resolved.session_id));
@@ -479,16 +479,16 @@ impl AgentSessionActor {
 
     #[must_use]
     pub(crate) fn all_pending(&self) -> Vec<PendingInteractiveSnapshot> {
-        self.lock_world().pending().all_pending()
+        self.lock_world().pending.all_pending()
     }
 
     #[must_use]
     pub(crate) fn pending_for_session(&self, session_id: &str) -> (Vec<Value>, Vec<Value>) {
-        self.lock_world().pending().pending_for_session(session_id)
+        self.lock_world().pending.pending_for_session(session_id)
     }
 
     #[must_use]
     pub(crate) fn has_pending_interactive(&self, session_id: &str) -> bool {
-        self.lock_world().pending().has_for_session(session_id)
+        self.lock_world().pending.has_for_session(session_id)
     }
 }

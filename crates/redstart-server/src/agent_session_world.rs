@@ -17,10 +17,13 @@ use crate::agent_frame_security::frame_has_json_escapes;
 use crate::agent_interactive::{CreatedSessionEvent, InteractiveKind, PendingInteractiveState};
 use crate::agent_interactive_state::InteractiveState;
 use crate::agent_live_empty::LiveEmptyState;
-use crate::agent_prompt_wait::{ActiveTurnInfo, merge_active_and_bg_turns};
 pub use crate::agent_session_snapshot::AgentSessionSnapshot;
-pub(crate) use crate::agent_session_snapshot::{SessionWorldEffect, StdoutWorldOutcome};
+pub(crate) use crate::agent_session_snapshot::{
+    SessionWorldEffect, StdoutWorldOutcome, build_session_snapshot, push_bg_tool_catalog_effect,
+    push_live_state_catalog_effect, push_stdin_catalog_effect, push_user_created_catalog_effect,
+};
 use crate::agent_turn_world::TurnWorldState;
+use crate::catalog_rev::{CatalogChangeReason, CatalogRevClock};
 
 /// Plain, lock-free session & turn lifecycle world owned exclusively by
 /// [`crate::agent_session_actor::AgentSessionActor`].
@@ -30,34 +33,25 @@ pub(crate) struct AgentSessionWorld {
     stdin_seq: u64,
     child_gen: u64,
     running: bool,
-    live_empty: LiveEmptyState,
+    catalog_rev: CatalogRevClock,
+    pub(crate) live_empty: LiveEmptyState,
     pub(crate) auto_close: AutoCloseState,
-    interactive: InteractiveState,
-    pending: PendingInteractiveState,
+    pub(crate) interactive: InteractiveState,
+    pub(crate) pending: PendingInteractiveState,
     pub(crate) turns: TurnWorldState,
 }
 
 impl AgentSessionWorld {
     #[must_use]
     pub(crate) fn snapshot(&self) -> Arc<AgentSessionSnapshot> {
-        let active = merge_active_and_bg_turns(
-            self.turns.active_turns_snapshot(),
-            self.interactive
-                .open_background_turns_readonly(Instant::now()),
-        );
-        Arc::new(AgentSessionSnapshot {
-            rev: self.rev,
-            child_gen: self.child_gen,
-            running: self.running,
-            loaded_sessions: Arc::new(self.interactive.loaded_set_snapshot()),
-            loaded_order: Arc::new(self.interactive.loaded_order_snapshot()),
-            live_empty_user: Arc::new(self.live_empty.user_sessions()),
-            live_empty_hidden_ids: Arc::new(
-                self.live_empty.non_user_session_ids().into_iter().collect(),
-            ),
-            live_empty_cwds: Arc::new(self.live_empty.cwd_map()),
-            active_turns: Arc::new(active),
-        })
+        build_session_snapshot(
+            self.rev,
+            self.child_gen,
+            self.running,
+            &self.turns,
+            &self.interactive,
+            &self.live_empty,
+        )
     }
 
     #[must_use]
@@ -67,6 +61,15 @@ impl AgentSessionWorld {
 
     pub(crate) fn bump_rev(&mut self) {
         self.rev = self.rev.wrapping_add(1);
+    }
+
+    pub(crate) fn set_catalog_rev(&mut self, clock: CatalogRevClock) {
+        self.catalog_rev = clock;
+    }
+
+    #[must_use]
+    pub(crate) fn bump_catalog_rev(&self) -> u64 {
+        self.catalog_rev.bump()
     }
 
     pub(crate) fn next_stdin_seq(&mut self) -> u64 {
@@ -107,6 +110,12 @@ impl AgentSessionWorld {
         if self.pending.reset() {
             effects.push(SessionWorldEffect::NotifyAttentionChanged { session_id: None });
         }
+        effects.push(SessionWorldEffect::BroadcastCatalogChanged {
+            rev: 0,
+            reason: CatalogChangeReason::ChildReset,
+            session_id: None,
+            session: None,
+        });
         effects.push(SessionWorldEffect::NotifyIdle);
         (self.child_gen, effects)
     }
@@ -162,6 +171,13 @@ impl AgentSessionWorld {
         if notify_idle {
             effects.push(SessionWorldEffect::NotifyIdle);
         }
+        push_stdin_catalog_effect(
+            &val,
+            turn_changed,
+            loaded_or_bg_changed,
+            empty_changed,
+            &mut effects,
+        );
         let changed = empty_changed || loaded_or_bg_changed || turn_changed;
         if changed {
             self.bump_rev();
@@ -221,10 +237,30 @@ impl AgentSessionWorld {
             "session/update"
                 if !is_loading && self.interactive.observe_background_tool_update(val, now) =>
             {
+                if let Some(sid) = crate::agent_rpc_waiter::extract_param_session_id(val) {
+                    let still_active = self.turns.has_active_turn(sid)
+                        || self.interactive.has_open_background_tool_at(sid, now);
+                    push_bg_tool_catalog_effect(
+                        val,
+                        still_active,
+                        self.interactive.is_loaded(sid),
+                        effects,
+                    );
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    fn push_turn_finished_catalog(&self, sid: &str, effects: &mut Vec<SessionWorldEffect>) {
+        let live_state = self.interactive.is_loaded(sid).then_some("live_local");
+        push_live_state_catalog_effect(
+            CatalogChangeReason::TurnFinished,
+            sid.to_owned(),
+            live_state,
+            effects,
+        );
     }
 
     /// Atomically observes one outbound ACP stdout JSON-RPC frame across `turns`, `loads`,
@@ -242,11 +278,14 @@ impl AgentSessionWorld {
         let turn_out = self
             .turns
             .observe_stdout_value(&val, TokioInstant::from_std(now));
-        if let (Some(sid), Some(finish)) = (&turn_out.finished_sid, turn_out.finished_info) {
-            effects.push(SessionWorldEffect::EmitTurnFinished {
-                session_id: sid.clone(),
-                finish: Box::new(finish),
-            });
+        if let Some(sid) = &turn_out.finished_sid {
+            if let Some(finish) = turn_out.finished_info {
+                effects.push(SessionWorldEffect::EmitTurnFinished {
+                    session_id: sid.clone(),
+                    finish: Box::new(finish),
+                });
+            }
+            self.push_turn_finished_catalog(sid, &mut effects);
         }
         for sid in turn_out.clear_pending_sids {
             self.clear_pending_sid(sid, &mut effects);
@@ -259,7 +298,7 @@ impl AgentSessionWorld {
         let empty_changed = self.live_empty.observe_stdout_value(&val);
         let mut changed = empty_changed || turn_out.snapshot_changed;
 
-        if let Some(method) = val
+        let created = if let Some(method) = val
             .get("method")
             .and_then(Value::as_str)
             .filter(|m| !m.trim().is_empty())
@@ -267,68 +306,55 @@ impl AgentSessionWorld {
             if self.observe_stdout_method(method, &val, is_loading, now, &mut effects) {
                 changed = true;
             }
-            if changed {
-                self.bump_rev();
-            }
-            return StdoutWorldOutcome {
-                #[cfg(test)]
-                created: None,
-                finished_session_id: turn_out.finished_sid,
-                loading_session_id: turn_out.loading_sid,
-                snapshot_changed: changed,
-                effects,
-            };
-        }
-
-        let Some(resp_id) = val.get("id") else {
-            if changed {
-                self.bump_rev();
-            }
-            return StdoutWorldOutcome {
-                #[cfg(test)]
-                created: None,
-                finished_session_id: turn_out.finished_sid,
-                loading_session_id: turn_out.loading_sid,
-                snapshot_changed: changed,
-                effects,
-            };
-        };
-
-        let outcome = self.interactive.observe_stdout_response(resp_id, &val);
-        if outcome.membership_changed {
-            changed = true;
-        }
-        let created = if let Some((ev, sid, is_native_new)) = outcome.created {
-            match &ev {
-                CreatedSessionEvent::User(new_sid) => {
-                    self.auto_close.note_session_created_at(new_sid, now);
-                    effects.push(SessionWorldEffect::EmitUserSessionCreated {
-                        session_id: new_sid.clone(),
-                        cwd: self.live_empty.session_cwd(new_sid),
-                    });
-                }
-                CreatedSessionEvent::InternalBg { req_id, session_id } => {
-                    let _ = self
-                        .auto_close
-                        .pin_bg_created_if_waiting(req_id, session_id);
-                    effects.push(SessionWorldEffect::EmitSessionAgent {
-                        session_id: session_id.clone(),
-                    });
-                }
-            }
-            if self.interactive.mark_loaded(&sid, is_native_new) {
+            None
+        } else if let Some(resp_id) = val.get("id") {
+            let outcome = self.interactive.observe_stdout_response(resp_id, &val);
+            if outcome.membership_changed {
                 changed = true;
             }
-            Some(ev)
-        } else {
-            if let Some(sid) = outcome.clear_pending_sid {
-                self.clear_pending_sid(sid, &mut effects);
+            if let Some((ev, sid, is_native_new)) = outcome.created {
+                match &ev {
+                    CreatedSessionEvent::User(new_sid) => {
+                        self.auto_close.note_session_created_at(new_sid, now);
+                        let cwd = self.live_empty.session_cwd(new_sid);
+                        effects.push(SessionWorldEffect::EmitUserSessionCreated {
+                            session_id: new_sid.clone(),
+                            cwd: cwd.clone(),
+                        });
+                        push_user_created_catalog_effect(new_sid.clone(), cwd, &mut effects);
+                    }
+                    CreatedSessionEvent::InternalBg { req_id, session_id } => {
+                        let _ = self
+                            .auto_close
+                            .pin_bg_created_if_waiting(req_id, session_id);
+                        effects.push(SessionWorldEffect::EmitSessionAgent {
+                            session_id: session_id.clone(),
+                        });
+                    }
+                }
+                if self.interactive.mark_loaded(&sid, is_native_new) {
+                    changed = true;
+                }
+                Some(ev)
+            } else {
+                if let Some(sid) = outcome.loaded_sid {
+                    push_live_state_catalog_effect(
+                        CatalogChangeReason::SessionLoaded,
+                        sid,
+                        Some("live_local"),
+                        &mut effects,
+                    );
+                }
+                if let Some(sid) = outcome.clear_pending_sid {
+                    self.clear_pending_sid(sid, &mut effects);
+                }
+                None
             }
+        } else {
             None
         };
         #[cfg(not(test))]
         let _ = created;
-
         if changed {
             self.bump_rev();
         }
@@ -349,25 +375,6 @@ impl AgentSessionWorld {
             self.bump_rev();
         }
         changed
-    }
-
-    pub(crate) fn update_live_empty_config_options(
-        &mut self,
-        session_id: &str,
-        config_options: &Value,
-    ) {
-        self.live_empty
-            .update_config_options(session_id, config_options);
-    }
-
-    #[must_use]
-    pub(crate) fn try_handle_live_empty_load(&self, line: &str) -> Option<String> {
-        self.live_empty.try_handle_load_or_resume(line)
-    }
-
-    #[must_use]
-    pub(crate) fn is_user_live_empty(&self, session_id: &str) -> bool {
-        self.live_empty.is_user_live_empty(session_id)
     }
 
     /// Atomically verifies turn generation, zero active turns/loads/pending-prompts/bg-tools,
@@ -416,6 +423,7 @@ impl AgentSessionWorld {
         let mut effects = Vec::new();
         if became_empty {
             self.clear_pending_sid(session_id.to_owned(), &mut effects);
+            self.push_turn_finished_catalog(session_id, &mut effects);
             effects.push(SessionWorldEffect::NotifyIdle);
         }
         if removed {
@@ -446,6 +454,7 @@ impl AgentSessionWorld {
                     finish: Box::new(finish),
                 });
             }
+            self.push_turn_finished_catalog(sid, &mut effects);
             self.clear_pending_sid(sid.to_owned(), &mut effects);
             self.bump_rev();
         }
@@ -454,41 +463,11 @@ impl AgentSessionWorld {
     }
 
     #[must_use]
-    pub(crate) fn open_background_turns_at(&mut self, now: Instant) -> Vec<ActiveTurnInfo> {
-        self.interactive.open_background_turns_at(now)
-    }
-
-    #[must_use]
-    pub(crate) fn has_open_background_tool_at(&mut self, session_id: &str, now: Instant) -> bool {
-        self.interactive
-            .has_open_background_tool_at(session_id, now)
-    }
-
-    #[must_use]
-    pub(crate) fn loaded_sessions_except(&self, keep_sid: &str) -> Vec<String> {
-        self.interactive.loaded_sessions_except(keep_sid)
-    }
-
-    #[must_use]
-    pub(crate) fn is_native_session(&self, session_id: &str) -> bool {
-        self.interactive.is_native_session(session_id)
-    }
-
-    #[must_use]
     pub(crate) fn is_idle_closeable_at(&mut self, session_id: &str, now: Instant) -> bool {
         !self.pending.has_for_session(session_id)
             && self
                 .interactive
                 .is_idle_closeable_without_pending(session_id, now)
-    }
-
-    #[must_use]
-    pub(crate) fn pending(&self) -> &PendingInteractiveState {
-        &self.pending
-    }
-
-    pub(crate) fn pending_mut(&mut self) -> &mut PendingInteractiveState {
-        &mut self.pending
     }
 }
 

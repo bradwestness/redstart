@@ -177,6 +177,7 @@ internal class SessionSwitchCoordinator(
         rt.voiceCoordinator.stopActiveVoice()
         rt.stopTurnServiceIf { !NotificationQuickReply.hasActiveBackgroundReplies() }
         RedstartNotifications.clearSessionNotification(rt.application, session.id, activeHost)
+        rt.catalogRevTracker.beginSnapshotSession(session.id, expectedEpoch = myEpoch)
         rt.replayBuffer.begin(session.id)
         rt.state.update {
             SessionHistoryReconciler.clearSessionAttention(it, session.id).clearUsage().copy(

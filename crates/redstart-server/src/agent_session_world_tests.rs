@@ -44,8 +44,10 @@ fn session_new_atomically_updates_live_empty_loaded_auto_close_and_rev() {
     );
     assert!(matches!(
         out.effects.as_slice(),
-        [SessionWorldEffect::EmitUserSessionCreated { session_id, cwd }]
-            if session_id == "s-fresh-1" && cwd.as_deref() == Some("/repo/redstart")
+        [
+            SessionWorldEffect::EmitUserSessionCreated { session_id, cwd },
+            SessionWorldEffect::BroadcastCatalogChanged { reason: crate::catalog_rev::CatalogChangeReason::SessionCreated, .. },
+        ] if session_id == "s-fresh-1" && cwd.as_deref() == Some("/repo/redstart")
     ));
 
     let snap = world.snapshot();
@@ -58,7 +60,7 @@ fn session_new_atomically_updates_live_empty_loaded_auto_close_and_rev() {
         Some("/repo/redstart")
     );
     assert!(world.auto_close.is_protected("s-fresh-1"));
-    assert!(world.is_user_live_empty("s-fresh-1"));
+    assert!(world.live_empty.is_user_live_empty("s-fresh-1"));
 
     let open_seq = world.auto_close.begin_session_open_at("s-old-1", t0);
     let started = world.auto_close.finish_session_open(
@@ -203,7 +205,7 @@ fn child_reset_clears_per_child_state_atomically_and_keeps_rev_monotonic() {
         false,
         t0,
     );
-    assert!(world.pending().has_for_session("s-1"));
+    assert!(world.pending.has_for_session("s-1"));
     let rev_before = world.snapshot().rev;
     assert_eq!(world.snapshot().child_gen, 0);
     assert_eq!(world.snapshot().active_turns.len(), 2);
@@ -237,7 +239,7 @@ fn child_reset_clears_per_child_state_atomically_and_keeps_rev_monotonic() {
     assert!(snap.live_empty_user.is_empty());
     assert!(snap.live_empty_hidden_ids.is_empty());
     assert!(snap.active_turns.is_empty());
-    assert!(!world.pending().has_for_session("s-1"));
+    assert!(!world.pending.has_for_session("s-1"));
 }
 
 #[test]
@@ -297,7 +299,7 @@ fn pending_interactive_blocks_idle_close_and_hibernation_until_cleared_atomicall
         false,
         t0,
     );
-    assert!(world.pending().has_for_session("s-1"));
+    assert!(world.pending.has_for_session("s-1"));
     assert!(!world.is_idle_closeable_at("s-1", t0));
     assert!(matches!(
         out.effects.as_slice(),
@@ -325,14 +327,14 @@ fn pending_interactive_blocks_idle_close_and_hibernation_until_cleared_atomicall
         world.try_authorize_and_record_idle_close(None, "s-1", &close_req, Some(false), t0);
     assert!(!allowed_hibernate);
     assert!(world.snapshot().loaded_sessions.contains("s-1"));
-    assert!(world.pending().has_for_session("s-1"));
+    assert!(world.pending.has_for_session("s-1"));
 
     let (_, cancel_effects) = world.observe_stdin_line(
         &json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": "s-1" } })
             .to_string(),
         t0,
     );
-    assert!(!world.pending().has_for_session("s-1"));
+    assert!(!world.pending.has_for_session("s-1"));
     assert!(matches!(
         cancel_effects.as_slice(),
         [SessionWorldEffect::NotifyAttentionChanged { session_id: Some(sid) }] if sid == "s-1"
@@ -418,8 +420,10 @@ fn integral_float_and_null_rpc_ids_preserve_world_invariants() {
     );
     assert!(matches!(
         out.effects.as_slice(),
-        [SessionWorldEffect::EmitUserSessionCreated { session_id, cwd }]
-            if session_id == "s-flt" && cwd.as_deref() == Some("/repo/float")
+        [
+            SessionWorldEffect::EmitUserSessionCreated { session_id, cwd },
+            SessionWorldEffect::BroadcastCatalogChanged { reason: crate::catalog_rev::CatalogChangeReason::SessionCreated, .. },
+        ] if session_id == "s-flt" && cwd.as_deref() == Some("/repo/float")
     ));
     assert!(world.snapshot().loaded_sessions.contains("s-flt"));
     assert!(world.auto_close.is_protected("s-flt"));

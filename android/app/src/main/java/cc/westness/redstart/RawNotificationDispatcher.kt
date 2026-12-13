@@ -26,6 +26,7 @@ internal class RawNotificationDispatcher(
             is CoreRawNotification.TurnTelemetry -> handleRawTurnTelemetry(epoch, classified.rawParamsJson)
             is CoreRawNotification.ActiveTurnsChanged -> handleActiveTurnsAndRefresh(epoch, classified.sessionId)
             CoreRawNotification.RefreshSessions -> handleRefreshSessionsAction(epoch)
+            is CoreRawNotification.SessionCatalogChanged -> handleSessionCatalogChanged(epoch, classified)
             CoreRawNotification.RefreshSchedules -> rt.workspaceInspector.refreshSchedules(expectedEpoch = epoch)
             is CoreRawNotification.RefreshQueue -> handleRefreshQueueAction(epoch, classified.sessionId)
             is CoreRawNotification.QueuedDispatched -> onQueuedPromptDispatched(epoch, classified)
@@ -70,6 +71,30 @@ internal class RawNotificationDispatcher(
         rt.refreshSessionsAndWorktrees(expectedEpoch = epoch)
         rt.sessionRefresher.syncActiveTurns(expectedEpoch = epoch)
         rt.attentionCoordinator.refresh(expectedEpoch = epoch)
+    }
+
+    private fun handleSessionCatalogChanged(epoch: Long, ev: CoreRawNotification.SessionCatalogChanged) {
+        if (epoch != rt.connectionEpoch.get()) return
+        val rev = ev.rev.toLong().coerceAtLeast(0L)
+        val decision = rt.catalogRevTracker.evaluatePush(rev, ev.reason, expectedEpoch = epoch)
+        if (decision.stale) return
+        val delta = CatalogRevTracker.parseSessionDelta(ev.sessionJson)
+        rt.updateStateForEpoch(epoch) { cur ->
+            val withDelta = if (delta != null) {
+                CatalogRevTracker.applyOptimisticDelta(cur, ev.reason, ev.agentId, ev.hostId, delta)
+            } else {
+                cur
+            }
+            if (decision.shouldRefreshFleet) {
+                val nextPushRev = if (rev > withDelta.catalogPushRev) rev else withDelta.catalogPushRev + 1L
+                withDelta.copy(catalogPushRev = nextPushRev)
+            } else {
+                withDelta
+            }
+        }
+        if (decision.shouldRefreshCatalog) rt.refreshSessionsAndWorktrees(expectedEpoch = epoch)
+        if (decision.shouldSyncActiveTurns) rt.sessionRefresher.syncActiveTurns(expectedEpoch = epoch)
+        if (decision.shouldRefreshAttention) rt.attentionCoordinator.refresh(expectedEpoch = epoch)
     }
 
     private fun handleRefreshQueueAction(epoch: Long, sessionId: String) {

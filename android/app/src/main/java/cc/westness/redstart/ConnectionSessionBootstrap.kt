@@ -43,6 +43,7 @@ internal class ConnectionSessionBootstrap(
         }
         val currentAgentId = ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl) ?: rt.state.value.activeAgentId
         val (remoteState, connectCatalog) = fetchConnectRemoteMetadata(trimmedUrl, reqToken, currentAgentId, isAutoReconnect)
+        checkConnectStillActive(epoch, mySelectGen)
         val effectiveArchivedIds = resolveConnectArchivedIds(connectCatalog, trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         val sessions = connectCatalog?.sessions ?: runCatching { nextClient.listSessionsParsed() }
             .onFailure { if (it is CancellationException) throw it }
@@ -126,6 +127,7 @@ internal class ConnectionSessionBootstrap(
         if (connectCatalog == null) {
             return fetchConnectArchivedIds(trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         }
+        rt.catalogRevTracker.acceptCatalogRev(connectCatalog.catalogRev, expectedEpoch = epoch)
         rt.hostManager.applyConnectSessionMeta(connHostId, connectCatalog.pinnedIds, connectCatalog.archivedIds, epoch) {
             rt.isSelectionCurrent(mySelectGen, epoch)
         }
@@ -148,6 +150,7 @@ internal class ConnectionSessionBootstrap(
         val mcpServers = rt.parsedMcpServers()
         val tid = targetSession?.id
             ?: return createFreshConnectSession(nextClient, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen, null)
+        rt.catalogRevTracker.beginSnapshotSession(tid, expectedEpoch = epoch)
         beginConnectReplayForSession(tid, epoch, mySelectGen)
         val openSnap = openUsableSessionSnapshot(trimmedUrl, reqToken, tid, currentAgentId, effectiveCwd, mcpServers)
         checkConnectStillActive(epoch, mySelectGen, tid)

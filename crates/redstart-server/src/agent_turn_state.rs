@@ -174,8 +174,12 @@ impl ActiveTurnState {
         }
     }
 
-    /// Inserts or updates `sid`; returns `(entry, snapshot_changed)`.
-    pub(crate) fn upsert_entry(&mut self, sid: &str, label: &str) -> (&mut ActiveTurnEntry, bool) {
+    /// Inserts or updates `sid`; returns `(entry, inserted, snapshot_changed)`.
+    pub(crate) fn upsert_entry(
+        &mut self,
+        sid: &str,
+        label: &str,
+    ) -> (&mut ActiveTurnEntry, bool, bool) {
         self.prune_if_full(sid);
         let inserted = !self.entries.contains_key(sid);
         let entry = self
@@ -183,7 +187,7 @@ impl ActiveTurnState {
             .entry(sid.to_owned())
             .or_insert_with(|| ActiveTurnEntry::new(label));
         let label_changed = entry.touch(label);
-        (entry, inserted || label_changed)
+        (entry, inserted, inserted || label_changed)
     }
 
     /// Removes `id` from `session_id`'s in-flight prompt list, evicting the entry when idle;

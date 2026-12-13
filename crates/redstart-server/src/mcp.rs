@@ -609,41 +609,7 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
                 .map_err(|e| format!("search failed: {e}"))?;
             serde_json::to_string_pretty(&hits).map_err(|e| e.to_string())
         }
-        "manage_session" => {
-            let db = ctx.db.ok_or_else(|| "database unavailable".to_owned())?;
-            let explicit_id = args
-                .get("session_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            let session_id = match explicit_id {
-                Some(id) => id,
-                None => db
-                    .get_client_state()
-                    .await
-                    .ok()
-                    .and_then(|s| s.active_session_id)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        "no active session found; please provide `session_id`".to_owned()
-                    })?,
-            };
-            let pinned = args.get("pinned").and_then(Value::as_bool);
-            let archived = args.get("archived").and_then(Value::as_bool);
-            let title = args
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_mcp_text(s, 120));
-            let updated = db
-                .upsert_meta(&session_id, pinned, archived, title.as_deref(), None)
-                .await
-                .map_err(|e| format!("failed updating session: {e}"))?;
-            broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
-            serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())
-        }
+        "manage_session" => handle_manage_session(args, ctx).await,
         "list_agents" => handle_list_agents(ctx),
         "read_session_history" => handle_read_session_history(args, ctx).await,
         "delegate_prompt" => handle_delegate_prompt(args, &cwd, ctx).await,
@@ -653,6 +619,43 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
         "expose_preview" => handle_expose_preview(args, ctx).await,
         _ => dispatch_extension_tool(name, args, &cwd, ctx).await,
     }
+}
+
+async fn handle_manage_session(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+    let db = ctx.db.ok_or_else(|| "database unavailable".to_owned())?;
+    let explicit_id = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let session_id = match explicit_id {
+        Some(id) => id,
+        None => db
+            .get_client_state()
+            .await
+            .ok()
+            .and_then(|s| s.active_session_id)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "no active session found; please provide `session_id`".to_owned())?,
+    };
+    let pinned = args.get("pinned").and_then(Value::as_bool);
+    let archived = args.get("archived").and_then(Value::as_bool);
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_mcp_text(s, 120));
+    let updated = db
+        .upsert_meta(&session_id, pinned, archived, title.as_deref(), None)
+        .await
+        .map_err(|e| format!("failed updating session: {e}"))?;
+    if let Some(reg) = ctx.registry {
+        let _ = reg.catalog_rev().bump();
+    }
+    broadcast_client_refresh(ctx.phone_action_tx, "refresh_sessions");
+    serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())
 }
 
 async fn dispatch_extension_tool(

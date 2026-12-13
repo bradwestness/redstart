@@ -39,6 +39,8 @@ pub struct HostAllSessionsResponse {
     pub host_id: String,
     pub host_name: String,
     pub default_agent_id: String,
+    #[serde(default)]
+    pub catalog_rev: u64,
     pub sessions: Vec<HostAgentSessionEntry>,
 }
 
@@ -93,6 +95,8 @@ pub struct FleetSessionAgentSummary {
 pub struct FleetSessionsResponse {
     pub self_host_id: String,
     pub self_host_name: String,
+    #[serde(default)]
+    pub catalog_rev: u64,
     pub host_count: usize,
     pub reachable_hosts: usize,
     pub has_multiple_hosts: bool,

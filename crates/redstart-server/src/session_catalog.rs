@@ -49,6 +49,7 @@ pub struct CatalogSessionEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionCatalogResponse {
     pub agent_id: String,
+    pub catalog_rev: u64,
     pub sessions: Vec<CatalogSessionEntry>,
     pub active_turns: Vec<AgentActiveTurn>,
 }
@@ -306,6 +307,9 @@ async fn session_catalog_handler(
         (default_id, state.app.registry.default_agent())
     };
 
+    // Sample `catalog_rev` BEFORE reading agent/DB state so the stamped revision never
+    // overestimates the freshness of the returned catalog.
+    let catalog_rev = state.app.registry.catalog_rev().current();
     let mut raw_sessions =
         fetch_agent_session_list(&state, &agent_id, &agent_handle, ListPagingLimits::CATALOG).await;
     let session_snap = agent_handle.session_snapshot();
@@ -366,6 +370,7 @@ async fn session_catalog_handler(
 
     Json(SessionCatalogResponse {
         agent_id,
+        catalog_rev,
         sessions,
         active_turns,
     })

@@ -156,7 +156,15 @@ async fn proxy_peer_meta(
         }
     };
     match serde_json::from_slice::<SessionMeta>(&bytes) {
-        Ok(meta) => Json(meta).into_response(),
+        Ok(meta) => {
+            crate::catalog_rev::bump_and_broadcast_meta_updated(
+                state.app.registry.catalog_rev(),
+                &state.phone_action_tx,
+                Some(peer.host_id.as_deref().unwrap_or(&peer.id)),
+                &meta,
+            );
+            Json(meta).into_response()
+        }
         Err(_) => json_err(
             StatusCode::BAD_GATEWAY,
             format!("Invalid session metadata response from {}", peer.name),
@@ -206,7 +214,15 @@ pub(crate) async fn fleet_session_meta_handler(
             )
             .await
         {
-            Ok(meta) => Json(meta).into_response(),
+            Ok(meta) => {
+                crate::catalog_rev::bump_and_broadcast_meta_updated(
+                    state.app.registry.catalog_rev(),
+                    &state.phone_action_tx,
+                    None,
+                    &meta,
+                );
+                Json(meta).into_response()
+            }
             Err(err) => {
                 warn!(error = %err, "Failed upserting local session metadata via fleet route");
                 json_err(StatusCode::INTERNAL_SERVER_ERROR, "internal database error")

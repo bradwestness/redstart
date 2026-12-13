@@ -34,6 +34,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "api",
     "attachments",
     "attention",
+    "catalog_rev",
     "changes_panel",
     "changes_pill",
     "changes_poll",

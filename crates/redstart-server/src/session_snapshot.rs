@@ -22,15 +22,13 @@ use crate::server::RouterState;
 use crate::session_catalog::{ensure_agent_initialized, next_catalog_seq};
 use crate::session_cwd::fallback_existing_dir;
 pub use crate::session_load_coord::SessionSnapshotResponse;
-use crate::session_load_coord::{OpenSessionRequest, empty_snapshot_response, validate_session_id};
+use crate::session_load_coord::{empty_snapshot_response, parse_open_request, validate_session_id};
 use crate::session_reconcile::{
     is_terminal_tool_status, persisted_event_to_snapshot_item, reconcile_timeline_items,
 };
 use crate::session_replay::{AgentLoadOutcome, ReplayAccumulator, collect_session_load_replay};
 const OPEN_LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const SNAPSHOT_EVENT_LIMIT: i64 = 2000;
-const MAX_CWD_BYTES: usize = 4096;
-const MAX_MCP_SERVERS: usize = 64;
 
 /// Builds the Axum sub-router for host-owned session open & snapshot endpoints.
 pub(crate) fn routes() -> Router<RouterState> {
@@ -240,6 +238,7 @@ async fn build_snapshot_response(
     session_id: String,
     outcome: &AgentLoadOutcome,
 ) -> Result<SessionSnapshotResponse, String> {
+    let catalog_rev = state.app.registry.catalog_rev().current();
     let Some(db) = state.db().await else {
         warn!(session_id = %session_id, agent_id = %agent_id, "Cannot build session snapshot: database unavailable");
         return Err("database unavailable".to_owned());
@@ -257,7 +256,12 @@ async fn build_snapshot_response(
         && agent.session_cwd(&session_id).is_none()
         && crate::session_cwd::meta_owned_by_other_agent(stored_meta.as_ref(), &agent_id)
     {
-        return Ok(empty_snapshot_response(session_id, agent_id, agent));
+        return Ok(empty_snapshot_response(
+            session_id,
+            agent_id,
+            agent,
+            catalog_rev,
+        ));
     }
 
     // Capture `replay_seq` BEFORE flushing the indexer barrier so every event with
@@ -333,6 +337,7 @@ async fn build_snapshot_response(
         loaded_from_agent: outcome.loaded_from_agent,
         short_circuited: outcome.short_circuited,
         replay_seq,
+        catalog_rev,
         items,
         plan,
         config_options: outcome.config_options.clone(),
@@ -342,33 +347,6 @@ async fn build_snapshot_response(
         pending_elicitations,
         pending_permissions,
     })
-}
-
-fn parse_open_request(
-    session_id: &str,
-    body: &Bytes,
-) -> Result<OpenSessionRequest, (StatusCode, &'static str)> {
-    let req: OpenSessionRequest = if body.iter().all(u8::is_ascii_whitespace) {
-        OpenSessionRequest::default()
-    } else {
-        serde_json::from_slice(body).map_err(|err| {
-            warn!(session_id, error = %err, "Rejecting malformed JSON body on /open");
-            (StatusCode::BAD_REQUEST, "invalid JSON request body")
-        })?
-    };
-    if req.cwd.as_deref().is_some_and(|c| c.len() > MAX_CWD_BYTES) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "cwd exceeds maximum allowed length",
-        ));
-    }
-    if req.mcp_servers.len() > MAX_MCP_SERVERS {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "mcp_servers exceeds maximum allowed count",
-        ));
-    }
-    Ok(req)
 }
 
 async fn resolve_open_cwd(

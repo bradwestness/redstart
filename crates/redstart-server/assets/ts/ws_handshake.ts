@@ -1,7 +1,7 @@
 /** Server handshake negotiation, capability checks, and compatibility banner handling. */
 import { $, getShellEl, isRecord } from '@rs/dom';
 import { appHooks, state } from '@rs/state';
-import type { ServerHandshake } from '@rs/types';
+import type { AgentDescriptor, SavedClientState, ServerHandshake } from '@rs/types';
 
 const MAX_HANDSHAKE_U32 = 0xFFFFFFFF;
 const MAX_HANDSHAKE_TOKEN_LEN = 64;
@@ -16,6 +16,48 @@ const ALLOWED_HOST_OS: ReadonlySet<string> = new Set(['linux', 'macos', 'windows
 
 interface BoundButtonElement extends HTMLButtonElement {
   _rsBound?: boolean;
+}
+
+const optStr = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
+export function parseSavedState(raw: unknown): SavedClientState | null {
+  if (!isRecord(raw)) return null;
+  const lastByAgent: Record<string, string> = {};
+  if (isRecord(raw.last_sessions_by_agent)) {
+    for (const [k, v] of Object.entries(raw.last_sessions_by_agent)) {
+      if (typeof v === 'string' && v) lastByAgent[k] = v;
+    }
+  }
+  return {
+    active_agent_id: optStr(raw.active_agent_id),
+    active_session_id: optStr(raw.active_session_id),
+    active_cwd: optStr(raw.active_cwd),
+    busy_send_mode: optStr(raw.busy_send_mode),
+    last_sessions_by_agent: lastByAgent,
+  };
+}
+
+export function parseAgentCatalog(
+  raw: unknown,
+): { agents: AgentDescriptor[]; defaultAgent: string | null } {
+  if (!isRecord(raw)) return { agents: [], defaultAgent: null };
+  const agents: AgentDescriptor[] = Array.isArray(raw.agents)
+    ? raw.agents
+      .filter((i): i is Record<string, unknown> & { id: string } =>
+        isRecord(i) && typeof i.id === 'string' && Boolean(i.id)
+      )
+      .map((i) => ({
+        id: i.id,
+        label: optStr(i.label) ?? undefined,
+        name: optStr(i.name) ?? undefined,
+        binary: optStr(i.binary) ?? undefined,
+        available: typeof i.available === 'boolean' ? i.available : undefined,
+        remote_host_id: optStr(i.remote_host_id) ?? undefined,
+        remote_host_name: optStr(i.remote_host_name) ?? undefined,
+        remote_agent_id: optStr(i.remote_agent_id) ?? undefined,
+      }))
+    : [];
+  return { agents, defaultAgent: optStr(raw.default) || null };
 }
 
 export function resetReplayState(): void {

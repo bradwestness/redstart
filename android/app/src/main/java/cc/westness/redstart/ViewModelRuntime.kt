@@ -97,6 +97,9 @@ internal class ViewModelRuntime(
     val client: RedstartClient?
         get() = clientHolder.current
 
+    val catalogRevTracker: CatalogRevTracker
+        get() = sessionRefresher.catalogRevTracker
+
     fun hasActiveLocalPromptFor(sessionId: String?): Boolean =
         sessionId != null &&
             activePromptJob?.let { !it.isCompleted && !it.isCancelled } == true &&

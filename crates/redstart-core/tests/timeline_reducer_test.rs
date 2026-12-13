@@ -165,6 +165,36 @@ fn classifies_interactive_resolved_and_phone_actions() {
         }
     );
 
+    let catalog_changed = core_classify_raw_notification(
+        r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"session_catalog_changed","rev":42,"reason":"session_created","agentId":" claude ","hostId":" gpu-box ","sessionId":" s-fresh-1 ","session":{"session_id":"s-fresh-1","live_state":"live_local"}}}"#,
+    );
+    assert_eq!(
+        catalog_changed,
+        CoreRawNotification::SessionCatalogChanged {
+            rev: 42,
+            reason: "session_created".into(),
+            agent_id: Some("claude".into()),
+            host_id: Some("gpu-box".into()),
+            session_id: Some("s-fresh-1".into()),
+            session_json: Some(r#"{"live_state":"live_local","session_id":"s-fresh-1"}"#.into()),
+        }
+    );
+
+    let catalog_changed_minimal = core_classify_raw_notification(
+        r#"{"method":"redstart/phone_action","params":{"action":"session_catalog_changed","rev":"bad"}}"#,
+    );
+    assert_eq!(
+        catalog_changed_minimal,
+        CoreRawNotification::SessionCatalogChanged {
+            rev: 0,
+            reason: "unknown".into(),
+            agent_id: None,
+            host_id: None,
+            session_id: None,
+            session_json: None,
+        }
+    );
+
     assert_eq!(
         core_classify_raw_notification(r#"{"method":"other/event"}"#),
         CoreRawNotification::Ignored

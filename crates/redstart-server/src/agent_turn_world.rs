@@ -226,16 +226,16 @@ impl TurnWorldState {
             .has_active_load_at(session_id, STALE_LOAD_IDLE_THRESHOLD, now)
     }
 
-    /// Starts a steer or dispatch reservation; returns `(reset_gen, snapshot_changed)`.
-    pub(crate) fn begin_transition(&mut self, sid: &str, is_steer: bool) -> (u64, bool) {
+    /// Starts a steer or dispatch reservation; returns `(reset_gen, became_active, snapshot_changed)`.
+    pub(crate) fn begin_transition(&mut self, sid: &str, is_steer: bool) -> (u64, bool, bool) {
         let label = if is_steer {
             "Steering…"
         } else {
             "Thinking…"
         };
-        let (entry, changed) = self.turns.upsert_entry(sid, label);
+        let (entry, inserted, changed) = self.turns.upsert_entry(sid, label);
         entry.steer_pending = entry.steer_pending.saturating_add(1);
-        (self.turns.reset_gen, changed)
+        (self.turns.reset_gen, inserted, changed)
     }
 
     /// Atomically reserves a native steer guard iff `sid` currently has an in-flight prompt.
@@ -257,7 +257,7 @@ impl TurnWorldState {
         if self.turns.entries.contains_key(sid) {
             return None;
         }
-        let (entry, _) = self.turns.upsert_entry(sid, "Thinking…");
+        let (entry, _, _) = self.turns.upsert_entry(sid, "Thinking…");
         entry.steer_pending = 1;
         Some(self.turns.reset_gen)
     }
@@ -335,7 +335,7 @@ impl TurnWorldState {
                         "session/compact" => "Compacting context…",
                         _ => "Thinking…",
                     };
-                    let (entry, changed) = self.turns.upsert_entry(sid, label);
+                    let (entry, _, changed) = self.turns.upsert_entry(sid, label);
                     entry.push_id(id);
                     entry.suppressed_finish = None;
                     return (changed, false);
