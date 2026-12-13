@@ -1,7 +1,11 @@
 //! End-to-end encrypted, agent-blind PTY WebSocket client exported across `UniFFI`.
 
+#[path = "pty_input.rs"]
+mod pty_input;
 #[path = "pty_transport.rs"]
 mod pty_transport;
+
+pub use self::pty_input::*;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -286,6 +290,57 @@ impl RedstartPtyClient {
         Ok(())
     }
 
+    /// Non-blocking enqueue of raw terminal input bytes (chunked to 32 KiB) that also resets any
+    /// active scrollback viewport to live bottom. Returns `false` when disconnected or backpressured.
+    #[must_use]
+    pub fn send_bytes_now(&self, data: Vec<u8>) -> bool {
+        let data = Zeroizing::new(data);
+        if data.is_empty() {
+            return false;
+        }
+        let Ok(tx) = self.active_outbound_tx() else {
+            return false;
+        };
+        let chunks: Vec<&[u8]> = data.chunks(MAX_PTY_INPUT_CHUNK_BYTES).collect();
+        if tx.capacity() < chunks.len() {
+            return false;
+        }
+        for chunk in chunks {
+            if tx.try_send(PtyOutbound::Data(chunk.to_vec())).is_err() {
+                return false;
+            }
+        }
+        self.reset_scrollback_if_needed();
+        true
+    }
+
+    /// Encodes typed/pasted text (normalizing line endings and applying `ctrl_armed`) and enqueues
+    /// it non-blockingly on the active encrypted PTY channel.
+    #[must_use]
+    pub fn send_text_now(&self, text: &str, ctrl_armed: bool) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        self.send_bytes_now(core_encode_pty_input(text, ctrl_armed))
+    }
+
+    /// Deduplicates and applies a viewport resize immediately (so pre-handshake resizes are caught
+    /// up automatically by `connect()`), and enqueues `PtyFrame::Resize` when already connected.
+    pub fn update_size_now(&self, cols: u16, rows: u16) {
+        let (cols, rows) = clamp_pty_dimensions(cols, rows);
+        let changed = self.parser.lock().is_ok_and(|mut guard| {
+            if guard.dimensions() == (cols, rows) {
+                false
+            } else {
+                guard.set_size(cols, rows);
+                true
+            }
+        });
+        if changed && let Ok(tx) = self.active_outbound_tx() {
+            let _ = tx.try_send(PtyOutbound::Resize { cols, rows });
+        }
+    }
+
     /// Updates local VT100 dimensions and sends an encrypted `PtyFrame::Resize`.
     pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), RedstartError> {
         let (cols, rows) = clamp_pty_dimensions(cols, rows);
@@ -385,6 +440,19 @@ impl RedstartPtyClient {
             guard.clear();
         }
     }
+
+    fn reset_scrollback_if_needed(&self) {
+        let updated = self.parser.lock().ok().and_then(|mut guard| {
+            if guard.scrollback_offset() > 0 {
+                Some(guard.set_scrollback(0))
+            } else {
+                None
+            }
+        });
+        if let Some(snap) = updated {
+            self.listener.on_screen_updated(snap);
+        }
+    }
 }
 
 async fn open_pty_websocket(
@@ -420,49 +488,3 @@ fn empty_snapshot() -> PtyScreenSnapshot {
     PtyParserState::new(80, 24).snapshot()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_pty_ws_urls_and_strips_query_and_fragment() {
-        assert_eq!(core_resolve_pty_ws_url("wss://h/acp"), "wss://h/acp/ws/pty");
-        assert_eq!(
-            core_resolve_pty_ws_url("wss://h/acp/agy"),
-            "wss://h/acp/ws/pty"
-        );
-        assert_eq!(
-            core_resolve_pty_ws_url("wss://h/sub/acp/claude?token=bad#frag"),
-            "wss://h/sub/acp/ws/pty"
-        );
-        assert_eq!(core_resolve_pty_ws_url("wss://h/ws"), "wss://h/ws/pty");
-        assert_eq!(core_resolve_pty_ws_url("wss://h"), "wss://h/ws/pty");
-        assert_eq!(core_resolve_pty_ws_url("wss://h/"), "wss://h/ws/pty");
-        assert_eq!(
-            core_resolve_pty_ws_url("wss://h/ws/pty?x=1#y"),
-            "wss://h/ws/pty"
-        );
-        assert_eq!(
-            core_resolve_pty_ws_url("wss://h/acp/ws/pty/"),
-            "wss://h/acp/ws/pty"
-        );
-        assert_eq!(
-            core_resolve_pty_ws_url("ws://[::1]:9123/acp"),
-            "ws://[::1]:9123/acp/ws/pty"
-        );
-        assert_eq!(core_resolve_pty_ws_url("wss://u:p@h/acp"), "");
-        assert_eq!(core_resolve_pty_ws_url("ftp://h/acp"), "");
-    }
-
-    #[test]
-    fn exports_secure_url_and_command_sanitization_helpers() {
-        assert!(core_is_secure_pty_url("wss://host.ts.net/acp/ws/pty"));
-        assert!(core_is_secure_pty_url("ws://127.0.0.1:9123/ws/pty"));
-        assert!(!core_is_secure_pty_url("ws://192.168.1.10:9123/ws/pty"));
-        assert_eq!(
-            core_sanitize_terminal_command("  cargo test\r\n\x1b[31m  "),
-            Some("cargo test[31m".to_owned())
-        );
-        assert_eq!(core_sanitize_terminal_command("\r\n\x1b\t"), None);
-    }
-}

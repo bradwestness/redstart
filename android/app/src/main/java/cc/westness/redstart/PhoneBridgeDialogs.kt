@@ -56,9 +56,6 @@ sealed class PhoneBridgeEvent {
 private const val MAX_PREVIEW_CHARS = 320
 
 
-private fun JSONObject.optNonNullString(key: String): String? =
-    if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
-
 fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.optString("action")) {
     "open_url" -> {
         val url = params.optString("url").trim()
@@ -116,14 +113,6 @@ fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.
     "mcp_reconnect_needed" -> parseMcpReconnectEvent(params)?.let {
         PhoneBridgeEvent.McpReconnectNeeded(it)
     }
-    "suggest_terminal_command" -> params.optNonNullString("command")
-        ?.let(::sanitizeSuggestedTerminalCommand)
-        ?.let { cmd ->
-            val reason = params.optNonNullString("reason")?.let(::sanitizeSuggestedTerminalCommand)
-            val cwd = params.optNonNullString("cwd")?.let(::sanitizeSuggestedTerminalCommand)
-            PhoneBridgeEvent.SuggestTerminalCommand(PendingSuggestedTerminalCommand(cmd, reason, cwd))
-        }
-
     else -> null
 }
 

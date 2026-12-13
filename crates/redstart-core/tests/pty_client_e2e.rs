@@ -318,3 +318,111 @@ async fn close_clears_screen_buffer_and_emits_closed_once() {
 
     let _ = std::fs::remove_dir_all(&cwd);
 }
+
+#[test]
+fn resolves_pty_ws_urls_and_sanitizes_suggested_commands() {
+    use redstart_core::{
+        CoreRawNotification, core_classify_raw_notification, core_is_secure_pty_url,
+        core_sanitize_terminal_command,
+    };
+
+    assert_eq!(core_resolve_pty_ws_url("wss://h/acp"), "wss://h/acp/ws/pty");
+    assert_eq!(
+        core_resolve_pty_ws_url("wss://h/acp/agy"),
+        "wss://h/acp/ws/pty"
+    );
+    assert_eq!(
+        core_resolve_pty_ws_url("wss://h/sub/acp/claude?token=bad#frag"),
+        "wss://h/sub/acp/ws/pty"
+    );
+    assert_eq!(core_resolve_pty_ws_url("wss://h/ws"), "wss://h/ws/pty");
+    assert_eq!(core_resolve_pty_ws_url("wss://h"), "wss://h/ws/pty");
+    assert_eq!(core_resolve_pty_ws_url("wss://h/"), "wss://h/ws/pty");
+    assert_eq!(
+        core_resolve_pty_ws_url("wss://h/ws/pty?x=1#y"),
+        "wss://h/ws/pty"
+    );
+    assert_eq!(
+        core_resolve_pty_ws_url("wss://h/acp/ws/pty/"),
+        "wss://h/acp/ws/pty"
+    );
+    assert_eq!(
+        core_resolve_pty_ws_url("ws://[::1]:9123/acp"),
+        "ws://[::1]:9123/acp/ws/pty"
+    );
+    assert_eq!(core_resolve_pty_ws_url("wss://u:p@h/acp"), "");
+    assert_eq!(core_resolve_pty_ws_url("ftp://h/acp"), "");
+
+    assert!(core_is_secure_pty_url("wss://host.ts.net/acp/ws/pty"));
+    assert!(core_is_secure_pty_url("ws://127.0.0.1:9123/ws/pty"));
+    assert!(!core_is_secure_pty_url("ws://192.168.1.10:9123/ws/pty"));
+    assert_eq!(
+        core_sanitize_terminal_command("  cargo test\r\n\x1b[31m  "),
+        Some("cargo test[31m".to_owned())
+    );
+    assert_eq!(core_sanitize_terminal_command("\r\n\x1b\t"), None);
+
+    let classified = core_classify_raw_notification(
+        r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"suggest_terminal_command","command":"gh auth login\r\n\u202e\u200b --web","reason":null,"cwd":"/tmp/demo"}}"#,
+    );
+    assert_eq!(
+        classified,
+        CoreRawNotification::SuggestTerminalCommand {
+            command: "gh auth login --web".to_owned(),
+            reason: None,
+            cwd: Some("/tmp/demo".to_owned()),
+        }
+    );
+    assert_eq!(
+        core_classify_raw_notification(
+            r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"suggest_terminal_command","command":"\r\n\t"}}"#
+        ),
+        CoreRawNotification::Ignored
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn synchronous_send_text_now_and_update_size_now_drive_live_pty() {
+    let (addr, cwd) = spawn_test_server(Some(TEST_TOKEN)).await;
+    let url = core_resolve_pty_ws_url(&format!("ws://{addr}"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client = RedstartPtyClient::new(
+        url,
+        Some(TEST_TOKEN.to_owned()),
+        80,
+        24,
+        Some(cwd.to_string_lossy().into_owned()),
+        Box::new(ChannelListener { tx }),
+    );
+
+    // Pre-handshake resize is stored and sent automatically on connect.
+    client.update_size_now(96, 30);
+    assert!(!client.send_text_now("ignored", false));
+
+    client.connect().await.expect("connect");
+    let _ = tokio::time::timeout(EVENT_TIMEOUT, rx.recv())
+        .await
+        .expect("connected");
+    assert_eq!(client.snapshot().cols, 96);
+    assert_eq!(client.snapshot().rows, 30);
+
+    assert!(client.send_text_now("printf 'SYNC_NOW_OK'\n", false));
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for SYNC_NOW_OK");
+        let ev = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("recv")
+            .expect("open");
+        if let RecordedPtyEvent::ScreenUpdated(snap) = ev
+            && snapshot_plain_text(&snap).contains("SYNC_NOW_OK")
+        {
+            break;
+        }
+    }
+
+    client.disconnect();
+    let _ = std::fs::remove_dir_all(&cwd);
+}

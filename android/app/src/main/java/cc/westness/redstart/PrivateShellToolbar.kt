@@ -39,27 +39,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.remember
 import androidx.compose.ui.viewinterop.AndroidView
-
-private data class ExtraKeySpec(
-    val label: String,
-    val bytes: ByteArray,
-)
-
-private val EXTRA_KEYS: List<ExtraKeySpec> = listOf(
-    ExtraKeySpec("Esc", byteArrayOf(0x1B)),
-    ExtraKeySpec("Tab", byteArrayOf(0x09)),
-    ExtraKeySpec("↑", byteArrayOf(0x1B, '['.code.toByte(), 'A'.code.toByte())),
-    ExtraKeySpec("↓", byteArrayOf(0x1B, '['.code.toByte(), 'B'.code.toByte())),
-    ExtraKeySpec("←", byteArrayOf(0x1B, '['.code.toByte(), 'D'.code.toByte())),
-    ExtraKeySpec("→", byteArrayOf(0x1B, '['.code.toByte(), 'C'.code.toByte())),
-    ExtraKeySpec("|", "|".toByteArray()),
-    ExtraKeySpec("/", "/".toByteArray()),
-    ExtraKeySpec("-", "-".toByteArray()),
-    ExtraKeySpec("~", "~".toByteArray()),
-    ExtraKeySpec("Ctrl+C", byteArrayOf(0x03)),
-    ExtraKeySpec("Ctrl+D", byteArrayOf(0x04)),
-)
+import uniffi.redstart_core.coreEncodePtyInput
+import uniffi.redstart_core.corePtyExtraKeys
 
 @Composable
 internal fun PrivateShellExtraKeyToolbar(
@@ -69,6 +52,7 @@ internal fun PrivateShellExtraKeyToolbar(
     onFocusKeyboard: () -> Unit,
 ) {
     val context = LocalContext.current
+    val extraKeys = remember { corePtyExtraKeys() }
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
@@ -87,7 +71,7 @@ internal fun PrivateShellExtraKeyToolbar(
                     onFocusKeyboard()
                 },
             )
-            for (key in EXTRA_KEYS) {
+            for (key in extraKeys) {
                 ExtraKeyChip(
                     label = key.label,
                     active = false,
@@ -100,7 +84,7 @@ internal fun PrivateShellExtraKeyToolbar(
                 onClick = {
                     val clip = readExplicitClipboardText(context)
                     if (!clip.isNullOrEmpty()) {
-                        onSendBytes(normalizeTerminalNewlines(clip).toByteArray(Charsets.UTF_8))
+                        onSendBytes(coreEncodePtyInput(clip, ctrlArmed = false))
                     }
                 },
             )
@@ -169,9 +153,6 @@ internal fun PrivateShellImeBridge(
 }
 
 private const val SENTINEL_SPACE = " "
-
-internal fun normalizeTerminalNewlines(text: String): String =
-    text.replace("\r\n", "\r").replace("\n", "\r")
 
 internal fun stripSentinelSpace(cur: String): String = when {
     cur.startsWith(SENTINEL_SPACE) -> cur.substring(SENTINEL_SPACE.length)
@@ -243,8 +224,8 @@ private fun buildNoLearningTerminalEditText(
                     // Backspace deleted the sentinel space on soft keyboards that do not send KEYCODE_DEL.
                     onRaw(byteArrayOf(0x7F))
                 } else {
-                    val normalized = normalizeTerminalNewlines(stripSentinelSpace(cur))
-                    if (normalized.isNotEmpty()) onTyped(normalized)
+                    val stripped = stripSentinelSpace(cur)
+                    if (stripped.isNotEmpty()) onTyped(stripped)
                 }
                 s.replace(0, s.length, SENTINEL_SPACE)
                 setSelection(SENTINEL_SPACE.length)

@@ -154,6 +154,10 @@ impl PtyParserState {
         self.parser.set_size(non_zero_dim(rows), non_zero_dim(cols));
     }
 
+    pub(crate) fn scrollback_offset(&self) -> usize {
+        self.parser.screen().scrollback()
+    }
+
     pub(crate) fn set_scrollback(&mut self, offset: u32) -> PtyScreenSnapshot {
         let requested = usize::try_from(offset).unwrap_or(usize::MAX);
         self.parser.screen_mut().set_scrollback(requested);

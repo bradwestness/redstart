@@ -57,6 +57,11 @@ pub enum CoreRawNotification {
         error: String,
     },
     RefreshState,
+    SuggestTerminalCommand {
+        command: String,
+        reason: Option<String>,
+        cwd: Option<String>,
+    },
     PhoneBridge {
         raw_params_json: String,
     },
@@ -441,6 +446,22 @@ fn classify_phone_action(
                 .unwrap_or_else(|| "Prompt could not be delivered.".to_owned()),
         },
         "refresh_state" => CoreRawNotification::RefreshState,
+        "suggest_terminal_command" => {
+            let Some(command) = opt_str_non_blank(params, "command")
+                .and_then(|raw| redstart_protocol::sanitize_terminal_command(&raw))
+            else {
+                return CoreRawNotification::Ignored;
+            };
+            let reason = opt_str_non_blank(params, "reason")
+                .and_then(|raw| redstart_protocol::sanitize_terminal_command(&raw));
+            let cwd = opt_str_non_blank(params, "cwd")
+                .and_then(|raw| redstart_protocol::sanitize_terminal_command(&raw));
+            CoreRawNotification::SuggestTerminalCommand {
+                command,
+                reason,
+                cwd,
+            }
+        }
         _ => CoreRawNotification::PhoneBridge {
             raw_params_json: params_val.to_string(),
         },
