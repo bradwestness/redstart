@@ -209,6 +209,7 @@ impl PendingInteractiveState {
         self.entries.iter().any(|e| e.session_id == session_id)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()

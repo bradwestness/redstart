@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn issues_resolves_updates_and_revokes_correlation_tokens() {

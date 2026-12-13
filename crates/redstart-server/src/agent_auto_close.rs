@@ -6,7 +6,6 @@
 
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
-#[cfg(test)]
 use std::time::Instant;
 
 use crate::agent::AgentHandle;
@@ -42,7 +41,10 @@ enum GuardBackend {
 impl GuardBackend {
     fn unpin_open_on_drop(&self, sid: &str, open_seq: u64) -> bool {
         match self {
-            Self::Actor(actor) => actor.unpin_open_on_drop(sid, open_seq),
+            Self::Actor(actor) => actor
+                .lock_world()
+                .auto_close
+                .unpin_open_on_drop(sid, open_seq),
             #[cfg(test)]
             Self::Standalone(coord) => coord.lock().unpin_open_on_drop(sid, open_seq),
         }
@@ -50,7 +52,10 @@ impl GuardBackend {
 
     fn unpin_bg_create_on_drop(&self, req_id: &str, waiter_id: u64, reserved: bool) -> bool {
         match self {
-            Self::Actor(actor) => actor.unpin_bg_create_on_drop(req_id, waiter_id, reserved),
+            Self::Actor(actor) => actor
+                .lock_world()
+                .auto_close
+                .unpin_bg_create_on_drop(req_id, waiter_id, reserved),
             #[cfg(test)]
             Self::Standalone(coord) => coord
                 .lock()
@@ -60,7 +65,10 @@ impl GuardBackend {
 
     fn try_finish_or_next(&self, handled_seq: u64) -> Option<(String, u64, Option<ServerDb>)> {
         match self {
-            Self::Actor(actor) => actor.try_finish_or_next_sweep_pass(handled_seq),
+            Self::Actor(actor) => actor
+                .lock_world()
+                .auto_close
+                .try_finish_or_next(handled_seq),
             #[cfg(test)]
             Self::Standalone(coord) => coord.lock().try_finish_or_next(handled_seq),
         }
@@ -68,10 +76,111 @@ impl GuardBackend {
 
     fn clear_running(&self) {
         match self {
-            Self::Actor(actor) => actor.clear_sweep_running(),
+            Self::Actor(actor) => actor.lock_world().auto_close.clear_running(),
             #[cfg(test)]
             Self::Standalone(coord) => coord.lock().clear_running(),
         }
+    }
+}
+
+/// Zero-lock view exposing auto-close pin and single-flight sweep operations over
+/// [`AgentSessionActor`].
+pub(crate) struct AutoCloseView<'a>(&'a AgentSessionActor);
+
+impl<'a> AutoCloseView<'a> {
+    pub(crate) fn new(actor: &'a AgentSessionActor) -> Self {
+        Self(actor)
+    }
+
+    pub(crate) fn begin_session_open(
+        &self,
+        agent: Option<AgentHandle>,
+        session_id: &str,
+    ) -> SessionOpenGuard {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return SessionOpenGuard::for_actor(self.0.clone(), None, None, 0);
+        }
+        let open_seq = self
+            .0
+            .lock_world()
+            .auto_close
+            .begin_session_open_at(sid, Instant::now());
+        SessionOpenGuard::for_actor(self.0.clone(), agent, Some(sid.to_owned()), open_seq)
+    }
+
+    pub(crate) fn finish_session_open(
+        &self,
+        mut guard: SessionOpenGuard,
+        should_sweep: bool,
+        can_sweep: bool,
+        db: Option<ServerDb>,
+    ) -> Option<AutoCloseRunningGuard> {
+        let (sid, open_seq) = guard.disarm_for_finish();
+        self.0
+            .lock_world()
+            .auto_close
+            .finish_session_open(sid, open_seq, should_sweep, can_sweep, db)
+            .then(|| AutoCloseRunningGuard::for_actor(self.0.clone()))
+    }
+
+    pub(crate) fn begin_bg_session_create(
+        &self,
+        agent: Option<AgentHandle>,
+        req_id: &str,
+    ) -> BgSessionCreateGuard {
+        let req_id = req_id.trim();
+        if req_id.is_empty() {
+            return BgSessionCreateGuard::for_actor(self.0.clone(), None, None, 0);
+        }
+        let waiter_id = self
+            .0
+            .lock_world()
+            .auto_close
+            .begin_bg_session_create(req_id);
+        BgSessionCreateGuard::for_actor(self.0.clone(), agent, Some(req_id.to_owned()), waiter_id)
+    }
+
+    pub(crate) fn request_sweep(
+        &self,
+        keep_session_id: &str,
+        db: Option<ServerDb>,
+    ) -> Option<AutoCloseRunningGuard> {
+        self.0
+            .lock_world()
+            .auto_close
+            .request_sweep_at(keep_session_id, db, Instant::now())
+            .then(|| AutoCloseRunningGuard::for_actor(self.0.clone()))
+    }
+
+    pub(crate) fn request_resweep_current(&self) -> Option<AutoCloseRunningGuard> {
+        self.0
+            .lock_world()
+            .auto_close
+            .request_resweep_current()
+            .then(|| AutoCloseRunningGuard::for_actor(self.0.clone()))
+    }
+
+    pub(crate) fn snapshot_for_sweep_pass(&self) -> Option<(String, u64, Option<ServerDb>)> {
+        self.0.lock_world().auto_close.snapshot_for_pass()
+    }
+
+    pub(crate) fn is_protected(&self, session_id: &str) -> bool {
+        self.0.lock_world().auto_close.is_protected(session_id)
+    }
+
+    pub(crate) fn try_authorize_hibernation(
+        &self,
+        session_id: &str,
+        has_connected_clients: bool,
+        clear_keep: bool,
+    ) -> bool {
+        self.0.lock_world().auto_close.try_authorize_hibernation_at(
+            session_id,
+            has_connected_clients,
+            clear_keep,
+            Instant::now(),
+        )
     }
 }
 

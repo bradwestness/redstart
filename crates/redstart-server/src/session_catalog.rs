@@ -325,11 +325,8 @@ async fn session_catalog_handler(
         Vec::new()
     };
     let active_turns = state.app.registry.active_turns();
-    let agent_active_turns: Vec<AgentActiveTurn> = active_turns
-        .iter()
-        .filter(|t| t.agent_id == agent_id)
-        .cloned()
-        .collect();
+    let agent_active_turns =
+        crate::agent_session_snapshot::snapshot_active_turns_for_agent(&agent_id, &session_snap);
     let loaded_sessions = &session_snap.loaded_sessions;
     let omp_disk = if is_omp_agent_id(&agent_id) {
         let session_ids: Vec<String> = raw_sessions
