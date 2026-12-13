@@ -211,55 +211,7 @@ pub struct FleetLaunchResponse {
     pub waking: bool,
 }
 
-/// Normalizes a Git remote URL (SSH or HTTPS) to a canonical `host/owner/repo` grouping key.
-#[must_use]
-pub fn normalize_repo_grouping_key(git_remote: Option<&str>, fallback_name: &str) -> String {
-    if let Some(raw) = git_remote.map(str::trim).filter(|s| !s.is_empty()) {
-        let stripped = raw
-            .strip_prefix("https://")
-            .or_else(|| raw.strip_prefix("http://"))
-            .or_else(|| raw.strip_prefix("ssh://"))
-            .unwrap_or(raw);
-        let without_user = stripped.split_once('@').map_or(stripped, |(_, rest)| rest);
-        let normalized = without_user
-            .replacen(':', "/", 1)
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
-        let without_git = normalized.strip_suffix(".git").unwrap_or(&normalized);
-        if !without_git.is_empty() {
-            return format!("git:{without_git}");
-        }
-    }
-    format!("name:{}", fallback_name.trim().to_ascii_lowercase())
-}
-
-/// Deterministic recommendation score for picking the default host for a repository.
-#[must_use]
-#[allow(clippy::fn_params_excessive_bools)]
-pub fn score_launch_location(
-    online: bool,
-    can_wake: bool,
-    role: &str,
-    has_agents: bool,
-    is_self: bool,
-) -> i32 {
-    let mut score = 0_i32;
-    if online {
-        score += 100;
-    } else if can_wake {
-        score += 10;
-    }
-    if role != "sandbox" {
-        score += 20;
-    }
-    if has_agents {
-        score += 30;
-    }
-    if is_self {
-        score += 5;
-    }
-    score
-}
+pub use redstart_protocol::unified_menu::{normalize_repo_grouping_key, score_launch_location};
 
 /// Result of collecting and enriching one running agent's session catalog on this host.
 pub(crate) struct RunningAgentCatalog {
@@ -293,38 +245,46 @@ pub(crate) fn entry_from_catalog(
 }
 
 pub(crate) fn sort_unified_sessions(items: &mut [UnifiedSessionItem]) {
+    use redstart_protocol::unified_menu::{UnifiedSessionSortKey, compare_unified_session_order};
     items.sort_by(|a, b| {
-        let live_a = crate::session_omp_enrich::live_state_rank(
-            a.active_turn.is_some(),
-            a.live_state.as_deref(),
-        );
-        let live_b = crate::session_omp_enrich::live_state_rank(
-            b.active_turn.is_some(),
-            b.live_state.as_deref(),
-        );
-        live_b
-            .cmp(&live_a)
-            .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| a.session_id.cmp(&b.session_id))
+        compare_unified_session_order(
+            UnifiedSessionSortKey {
+                has_active_turn: a.active_turn.is_some(),
+                live_state: a.live_state.as_deref(),
+                pinned: a.pinned,
+                updated_at: a.updated_at,
+                session_id: &a.session_id,
+            },
+            UnifiedSessionSortKey {
+                has_active_turn: b.active_turn.is_some(),
+                live_state: b.live_state.as_deref(),
+                pinned: b.pinned,
+                updated_at: b.updated_at,
+                session_id: &b.session_id,
+            },
+        )
     });
 }
 
 pub(crate) fn sort_host_entries(items: &mut [HostAgentSessionEntry]) {
+    use redstart_protocol::unified_menu::{UnifiedSessionSortKey, compare_unified_session_order};
     items.sort_by(|a, b| {
-        let live_a = crate::session_omp_enrich::live_state_rank(
-            a.active_turn.is_some(),
-            a.live_state.as_deref(),
-        );
-        let live_b = crate::session_omp_enrich::live_state_rank(
-            b.active_turn.is_some(),
-            b.live_state.as_deref(),
-        );
-        live_b
-            .cmp(&live_a)
-            .then_with(|| b.pinned.cmp(&a.pinned))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| a.session_id.cmp(&b.session_id))
+        compare_unified_session_order(
+            UnifiedSessionSortKey {
+                has_active_turn: a.active_turn.is_some(),
+                live_state: a.live_state.as_deref(),
+                pinned: a.pinned,
+                updated_at: a.updated_at,
+                session_id: &a.session_id,
+            },
+            UnifiedSessionSortKey {
+                has_active_turn: b.active_turn.is_some(),
+                live_state: b.live_state.as_deref(),
+                pinned: b.pinned,
+                updated_at: b.updated_at,
+                session_id: &b.session_id,
+            },
+        )
     });
 }
 

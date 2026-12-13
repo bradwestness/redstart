@@ -136,7 +136,7 @@ pub(crate) fn looks_like_unified_diff(
     let mut has_minus = false;
     let mut has_plus = false;
     for line in code.lines().take(20) {
-        if is_hunk_header_with_space(line) {
+        if redstart_protocol::diff_domain::is_diff_hunk_header_with_space(line) {
             return true;
         }
         if line.starts_with("--- ") {
@@ -150,44 +150,20 @@ pub(crate) fn looks_like_unified_diff(
 }
 
 pub(crate) fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old_spec, after_old) = rest.split_once(" +")?;
-    let new_spec = after_old.split_whitespace().next()?;
-    Some((parse_hunk_spec(old_spec)?, parse_hunk_spec(new_spec)?))
-}
-
-fn parse_hunk_spec(spec: &str) -> Option<usize> {
-    match spec.split_once(',') {
-        Some((start, count)) => {
-            let _ = start.parse::<usize>().ok()?;
-            count.parse::<usize>().ok()
-        }
-        None => spec.parse::<usize>().ok().map(|_| 1),
-    }
+    redstart_protocol::diff_domain::parse_diff_hunk_counts(line)
+        .map(|c| (c.old_count as usize, c.new_count as usize))
 }
 
 pub(crate) fn is_diff_file_boundary(line: &str) -> bool {
-    line.starts_with("diff --git ")
-        || line.starts_with("diff --cc ")
-        || line.starts_with("diff --combined ")
-}
-
-fn is_hunk_header_with_space(line: &str) -> bool {
-    let ats = line.bytes().take_while(|&b| b == b'@').count();
-    ats >= 2 && line.as_bytes().get(ats) == Some(&b' ')
+    redstart_protocol::diff_domain::is_diff_file_boundary(line)
 }
 
 pub(crate) fn is_hunk_header(line: &str) -> bool {
-    let ats = line.bytes().take_while(|&b| b == b'@').count();
-    ats >= 2 && line.as_bytes().get(ats).is_none_or(|&b| b == b' ')
+    redstart_protocol::diff_domain::is_diff_hunk_header(line)
 }
 
 pub(crate) fn is_file_header_transition(lines: &[&str], idx: usize) -> bool {
-    lines.get(idx).is_some_and(|l| l.starts_with("--- "))
-        && lines.get(idx + 1).is_some_and(|l| l.starts_with("+++ "))
-        && lines
-            .get(idx + 2)
-            .is_some_and(|l| is_hunk_header_with_space(l))
+    redstart_protocol::diff_domain::is_diff_file_header_transition(lines, idx)
 }
 
 fn is_diff_meta_line(line: &str) -> bool {

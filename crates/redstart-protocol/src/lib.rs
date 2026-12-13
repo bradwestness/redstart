@@ -1,3 +1,6 @@
+pub mod code_fold;
+pub mod diff_domain;
+pub mod diff_structured;
 mod elicitation;
 mod handshake;
 mod pairing;
@@ -8,6 +11,7 @@ pub mod pty_crypto;
 mod pty_crypto_tests;
 pub mod pty_frames;
 mod tool_detail;
+pub mod unified_menu;
 mod usage;
 mod user_chunk;
 

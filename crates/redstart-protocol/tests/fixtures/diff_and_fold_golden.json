@@ -1,0 +1,249 @@
+{
+  "boundary_cases": [
+    {
+      "line": "diff --git a/docs/part b/spec.md b/docs/part b/spec.md",
+      "is_boundary": true,
+      "path": "docs/part b/spec.md",
+      "old_path": "docs/part b/spec.md"
+    },
+    {
+      "line": "diff --git a/src/old.rs b/src/new.rs",
+      "is_boundary": true,
+      "path": "src/new.rs",
+      "old_path": "src/old.rs"
+    },
+    {
+      "line": "diff --git src/main.rs src/main.rs",
+      "is_boundary": true,
+      "path": "src/main.rs",
+      "old_path": "src/main.rs"
+    },
+    {
+      "line": "diff --cc crates/lib.rs",
+      "is_boundary": true,
+      "path": "crates/lib.rs",
+      "old_path": null
+    },
+    {
+      "line": "diff --combined   ",
+      "is_boundary": true,
+      "path": "diff",
+      "old_path": null
+    },
+    {
+      "line": "@@ -1,2 +1,3 @@",
+      "is_boundary": false,
+      "path": null,
+      "old_path": null
+    }
+  ],
+  "hunk_header_cases": [
+    {
+      "line": "@@ -10,2 +10,3 @@ fn main()",
+      "is_hunk": true,
+      "old_start": 10,
+      "old_count": 2,
+      "new_start": 10,
+      "new_count": 3,
+      "label": "Lines 10 to 10 · fn main()"
+    },
+    {
+      "line": "@@ -1 +1 @@",
+      "is_hunk": true,
+      "old_start": 1,
+      "old_count": 1,
+      "new_start": 1,
+      "new_count": 1,
+      "label": "Lines 1 to 1"
+    },
+    {
+      "line": "@@ -0,0 +1,4 @@",
+      "is_hunk": true,
+      "old_start": 0,
+      "old_count": 0,
+      "new_start": 1,
+      "new_count": 4,
+      "label": "Lines 0 to 1"
+    },
+    {
+      "line": "@@@ -1,2 -1,2 +1,3 @@@",
+      "is_hunk": true,
+      "old_start": null,
+      "old_count": null,
+      "new_start": null,
+      "new_count": null,
+      "label": null
+    },
+    {
+      "line": "@@not-a-hunk",
+      "is_hunk": false,
+      "old_start": null,
+      "old_count": null,
+      "new_start": null,
+      "new_count": null,
+      "label": null
+    }
+  ],
+  "classify_cases": [
+    {
+      "name": "in_hunk_triple_dash_and_plus_then_second_file",
+      "lines": [
+        "--- a/doc.md",
+        "+++ b/doc.md",
+        "@@ -1,2 +1,2 @@",
+        "--- ",
+        "+++ ",
+        " keep",
+        "--- a/next.rs",
+        "+++ b/next.rs",
+        "@@ -5,1 +5,2 @@",
+        " ctx",
+        "+added"
+      ],
+      "expected_roles": [
+        "file_header",
+        "file_header",
+        "hunk",
+        "del",
+        "add",
+        "context",
+        "file_header",
+        "file_header",
+        "hunk",
+        "context",
+        "add"
+      ],
+      "expected_added": 2,
+      "expected_removed": 1
+    }
+  ],
+  "structured_rows_cases": [
+    {
+      "name": "standard_hunk_with_no_newline_marker",
+      "lines": [
+        "@@ -10,2 +10,3 @@ fn run()",
+        " let a = 1;",
+        "-let b = 2;",
+        "+let b = 3;",
+        "+let c = 4;",
+        "\\ No newline at end of file"
+      ],
+      "orig_indices": [4, 5, 6, 7, 8, 9],
+      "expected_has_standard_hunks": true,
+      "expected_final_hunk_incomplete": false,
+      "expected_last_old_line": 11,
+      "expected_last_new_line": 12,
+      "expected_rows": [
+        {
+          "kind": "hunk",
+          "old_line": null,
+          "new_line": null,
+          "sign": "",
+          "code": "Lines 10 to 10 · fn run()",
+          "shift_utf16": 0,
+          "hunk_old_start": 10,
+          "hunk_old_count": 2,
+          "hunk_new_start": 10,
+          "hunk_new_count": 3
+        },
+        { "kind": "context", "old_line": 10, "new_line": 10, "sign": " ", "code": "let a = 1;", "shift_utf16": 1 },
+        { "kind": "del", "old_line": 11, "new_line": null, "sign": "-", "code": "let b = 2;", "shift_utf16": 1 },
+        { "kind": "add", "old_line": null, "new_line": 11, "sign": "+", "code": "let b = 3;", "shift_utf16": 1 },
+        { "kind": "add", "old_line": null, "new_line": 12, "sign": "+", "code": "let c = 4;", "shift_utf16": 1 },
+        { "kind": "meta", "old_line": null, "new_line": null, "sign": "", "code": "\\ No newline at end of file", "shift_utf16": 0 }
+      ]
+    },
+    {
+      "name": "truncated_hunk_marks_incomplete",
+      "lines": [
+        "@@ -1,3 +1,3 @@",
+        " line1",
+        "-line2"
+      ],
+      "orig_indices": [0, 1, 2],
+      "expected_has_standard_hunks": true,
+      "expected_final_hunk_incomplete": true,
+      "expected_last_old_line": 2,
+      "expected_last_new_line": 1,
+      "expected_rows": [
+        {
+          "kind": "hunk",
+          "old_line": null,
+          "new_line": null,
+          "sign": "",
+          "code": "Lines 1 to 1",
+          "shift_utf16": 0,
+          "hunk_old_start": 1,
+          "hunk_old_count": 3,
+          "hunk_new_start": 1,
+          "hunk_new_count": 3
+        },
+        { "kind": "context", "old_line": 1, "new_line": 1, "sign": " ", "code": "line1", "shift_utf16": 1 },
+        { "kind": "del", "old_line": 2, "new_line": null, "sign": "-", "code": "line2", "shift_utf16": 1 }
+      ]
+    }
+  ],
+  "fold_normalize_cases": [
+    {
+      "name": "priority_nesting_and_bounds",
+      "row_count": 12,
+      "raw_folds": [
+        [0, 10, 0],
+        [0, 8, 3],
+        [1, 5, 1],
+        [2, 7, 2],
+        [2, 4, 0],
+        [6, 6, 0],
+        [9, 12, 0],
+        [9, 11, 2]
+      ],
+      "expected": [
+        [0, 8, 3],
+        [1, 5, 1],
+        [2, 4, 0],
+        [9, 11, 2]
+      ]
+    }
+  ],
+  "fold_rebase_cases": [
+    {
+      "name": "rebase_raw_diff_folds_skipping_synthetic_null_rows",
+      "raw_folds": [
+        [4, 9, 3],
+        [5, 8, 0],
+        [10, 14, 1]
+      ],
+      "orig_indices": [null, 4, 5, 6, 7, 8, 9],
+      "expected": [
+        [1, 6, 3],
+        [2, 5, 0]
+      ]
+    }
+  ],
+  "fold_visibility_cases": [
+    {
+      "name": "outer_collapse_hides_nested_inner_and_keeps_disjoint_visible",
+      "row_count": 12,
+      "folds": [
+        [0, 8, 3],
+        [1, 5, 1],
+        [2, 4, 0],
+        [9, 11, 2]
+      ],
+      "collapsed_starts": [0, 9],
+      "expected_hidden": [false, true, true, true, true, true, true, true, true, false, true, true],
+      "expected_top_level_starts": [0, 9],
+      "expected_comment_and_import_starts": [1, 9]
+    }
+  ],
+  "fold_label_cases": [
+    { "hidden_count": 1, "kind": 0, "expected": "… 1 line" },
+    { "hidden_count": 4, "kind": 0, "expected": "… 4 lines" },
+    { "hidden_count": 1, "kind": 1, "expected": "… 1 comment line" },
+    { "hidden_count": 3, "kind": 1, "expected": "… 3 comment lines" },
+    { "hidden_count": 1, "kind": 2, "expected": "… 1 import line" },
+    { "hidden_count": 5, "kind": 2, "expected": "… 5 import lines" },
+    { "hidden_count": 1, "kind": 3, "expected": "… 1 line hidden" },
+    { "hidden_count": 6, "kind": 3, "expected": "… 6 lines hidden" }
+  ]
+}
