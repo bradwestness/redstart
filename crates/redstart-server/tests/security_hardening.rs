@@ -859,12 +859,25 @@ async fn bounded_command_enforces_timeout_truncation_and_reaps_children() {
     if let Ok(raw_pid) = tokio::fs::read_to_string(&pid_file).await {
         let pid = raw_pid.trim();
         if !pid.is_empty() {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", pid])
-                .status()
-                .expect("kill -0")
-                .success();
-            assert!(!alive, "timed out child tree PID {pid} must be terminated");
+            // Poll briefly: on Linux, a SIGKILLed grandchild reparented to PID 1 can stay visible
+            // to `kill -0` as a zombie for a few milliseconds until PID 1 reaps it.
+            let mut terminated = false;
+            for _ in 0..80 {
+                let still_alive = std::process::Command::new("kill")
+                    .args(["-0", pid])
+                    .status()
+                    .expect("kill -0")
+                    .success();
+                if !still_alive {
+                    terminated = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                terminated,
+                "timed out child tree PID {pid} must be terminated"
+            );
         }
     }
 

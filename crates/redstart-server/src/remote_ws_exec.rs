@@ -1,7 +1,7 @@
 //! Host A jailed workspace executor for reverse `ws_*` MCP calls (`ws_read`, `ws_edit`,
 //! `ws_write`, plus delegation to [`crate::remote_ws_search`] for search/exec/git).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -22,66 +22,78 @@ const MAX_WRITE_BYTES: usize = 512 * 1024;
 const MAX_DIR_ENTRIES: usize = 200;
 const MAX_SESSION_CWDS: usize = 256;
 
+struct ExecutorCwdState {
+    default_cwd: PathBuf,
+    session_cwds: HashMap<String, PathBuf>,
+    session_cwd_order: VecDeque<String>,
+}
+
 /// Host A workspace executor bound to one or more session `cwd` roots.
 #[derive(Clone)]
 pub struct RemoteWsExecutor {
-    default_cwd: Arc<Mutex<PathBuf>>,
-    session_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
+    cwd_state: Arc<Mutex<ExecutorCwdState>>,
 }
 
 impl RemoteWsExecutor {
     #[must_use]
     pub fn new(default_cwd: PathBuf) -> Self {
         Self {
-            default_cwd: Arc::new(Mutex::new(default_cwd)),
-            session_cwds: Arc::new(Mutex::new(HashMap::new())),
+            cwd_state: Arc::new(Mutex::new(ExecutorCwdState {
+                default_cwd,
+                session_cwds: HashMap::new(),
+                session_cwd_order: VecDeque::new(),
+            })),
         }
     }
 
     pub fn set_default_cwd(&self, cwd: PathBuf) {
-        *self
-            .default_cwd
+        self.cwd_state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = cwd;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .default_cwd = cwd;
     }
 
     pub fn bind_session_cwd(&self, session_id: String, cwd: PathBuf) {
-        let mut map = self
-            .session_cwds
+        let mut state = self
+            .cwd_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= MAX_SESSION_CWDS
-            && !map.contains_key(&session_id)
-            && let Some(evict) = map.keys().next().cloned()
-        {
-            map.remove(&evict);
+        if let Some(slot) = state.session_cwds.get_mut(&session_id) {
+            *slot = cwd;
+            return;
         }
-        map.insert(session_id, cwd);
+        while state.session_cwds.len() >= MAX_SESSION_CWDS {
+            if let Some(evict) = state.session_cwd_order.pop_front() {
+                state.session_cwds.remove(&evict);
+            } else {
+                break;
+            }
+        }
+        state.session_cwd_order.push_back(session_id.clone());
+        state.session_cwds.insert(session_id, cwd);
     }
 
     pub fn clear_session_cwds(&self) {
-        self.session_cwds
+        let mut state = self
+            .cwd_state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.session_cwds.clear();
+        state.session_cwd_order.clear();
     }
 
     #[must_use]
     pub fn resolve_cwd(&self, session_id: Option<&str>) -> PathBuf {
-        if let Some(sid) = session_id
-            && let Some(found) = self
-                .session_cwds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(sid)
-                .cloned()
-        {
-            return found;
-        }
-        self.default_cwd
+        let state = self
+            .cwd_state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sid) = session_id
+            && let Some(found) = state.session_cwds.get(sid)
+        {
+            return found.clone();
+        }
+        state.default_cwd.clone()
     }
 }
 
@@ -386,4 +398,27 @@ fn format_compact_diff(path: &str, old_text: &str, new_text: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_session_cwd_fifo_evicts_oldest_and_falls_back_to_default() {
+        let exec = RemoteWsExecutor::new(PathBuf::from("/default"));
+        for i in 0..=MAX_SESSION_CWDS {
+            exec.bind_session_cwd(format!("s-{i}"), PathBuf::from(format!("/repo/{i}")));
+        }
+        assert_eq!(exec.resolve_cwd(Some("s-0")), PathBuf::from("/default"));
+        assert_eq!(exec.resolve_cwd(Some("s-1")), PathBuf::from("/repo/1"));
+        assert_eq!(
+            exec.resolve_cwd(Some(&format!("s-{MAX_SESSION_CWDS}"))),
+            PathBuf::from(format!("/repo/{MAX_SESSION_CWDS}"))
+        );
+
+        exec.set_default_cwd(PathBuf::from("/new-default"));
+        exec.clear_session_cwds();
+        assert_eq!(exec.resolve_cwd(Some("s-1")), PathBuf::from("/new-default"));
+    }
 }

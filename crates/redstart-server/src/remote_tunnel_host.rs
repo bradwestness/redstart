@@ -53,7 +53,10 @@ pub(crate) fn routes() -> Router<RouterState> {
 }
 
 fn principal_owner_key(auth: &AuthPrincipal) -> String {
-    format!("{:?}:{:?}", auth.kind, auth.login)
+    format!(
+        "{:?}:{:?}:{:?}:{:?}",
+        auth.kind, auth.login, auth.stable_id, auth.node_name
+    )
 }
 
 async fn remote_tunnel_ws_handler(
@@ -316,11 +319,7 @@ async fn handle_host_inbound_frame(
                 && let Err(err) = session.agent.send_line(rewritten).await
             {
                 if let Some(wid) = wire_id {
-                    session
-                        .pending_reqs
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&wid);
+                    let _ = session.remove_pending_req(&wid);
                 }
                 warn!(error = %err, "Failed forwarding AcpIn to Host B agent");
             }
@@ -359,4 +358,70 @@ fn now_ms() -> u64 {
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::AuthKind;
+
+    fn tagged_peer(stable_id: &str, node_name: &str) -> AuthPrincipal {
+        AuthPrincipal {
+            kind: AuthKind::TailscalePeer,
+            peer_is_loopback: false,
+            capabilities: CapabilitySet::HOST_PEER_DEFAULT,
+            login: None,
+            node_name: Some(node_name.to_owned()),
+            stable_id: Some(stable_id.to_owned()),
+            tags: vec!["tag:redstart".to_owned()],
+            role: Some("host"),
+        }
+    }
+
+    #[test]
+    fn tagged_tailscale_peers_have_distinct_owner_keys() {
+        let peer_a = tagged_peer("node-A", "host-a.example.ts.net");
+        let peer_a_reconnect = tagged_peer("node-A", "host-a.example.ts.net");
+        let peer_c = tagged_peer("node-C", "host-c.example.ts.net");
+        let empty_stable_alpha = tagged_peer("", "host-c.example.ts.net");
+        let empty_stable_beta = tagged_peer("", "host-d.example.ts.net");
+
+        assert_eq!(
+            principal_owner_key(&peer_a),
+            principal_owner_key(&peer_a_reconnect)
+        );
+        assert_ne!(principal_owner_key(&peer_a), principal_owner_key(&peer_c));
+        assert_ne!(
+            principal_owner_key(&empty_stable_alpha),
+            principal_owner_key(&empty_stable_beta)
+        );
+    }
+
+    #[tokio::test]
+    async fn distinct_tagged_peers_cannot_hijack_existing_tunnel() {
+        let registry = RemoteTunnelHostRegistry::default();
+        let agent = AgentHandle::spawn("cat".to_owned(), Vec::new(), None);
+        let owner_a = principal_owner_key(&tagged_peer("node-A", "host-a.example.ts.net"));
+        let owner_c = principal_owner_key(&tagged_peer("node-C", "host-c.example.ts.net"));
+
+        let sess = registry
+            .get_or_create("tun-shared", "agent-1", &owner_a, agent.clone())
+            .expect("host A opens tunnel");
+        let reclaimed = registry
+            .get_or_create("tun-shared", "agent-1", &owner_a, agent.clone())
+            .expect("host A reconnects to own tunnel");
+        assert_eq!(sess.instance_id, reclaimed.instance_id);
+
+        let err = registry
+            .get_or_create("tun-shared", "agent-1", &owner_c, agent.clone())
+            .err()
+            .expect("peer C must be rejected");
+        assert!(
+            err.contains("different principal"),
+            "unexpected error: {err}"
+        );
+
+        sess.teardown();
+        agent.shutdown();
+    }
 }
