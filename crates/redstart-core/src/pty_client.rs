@@ -487,4 +487,3 @@ async fn open_pty_websocket(
 fn empty_snapshot() -> PtyScreenSnapshot {
     PtyParserState::new(80, 24).snapshot()
 }
-
