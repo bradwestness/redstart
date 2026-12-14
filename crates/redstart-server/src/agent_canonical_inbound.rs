@@ -1,14 +1,50 @@
 //! Inbound JSON-RPC tracking for [`crate::agent_canonical::CanonicalSessionTracker`].
 
+use std::collections::VecDeque;
+
 use serde_json::Value;
 
-use crate::agent_canonical::CanonicalState;
-use crate::agent_dialect_config::{PendingConfigChange, parse_set_config_request};
+use crate::agent_dialect_config::{
+    FastModelTracker, PendingConfigChange, SessionConfigCache, parse_set_config_request,
+};
+use crate::agent_elicitation::PendingNativeSteer;
+use crate::agent_mcp_inject::McpTransport;
+use crate::agent_phase2::Phase2State;
+use crate::agent_phase3::Phase3State;
 use crate::agent_stream_state::CancelledAsyncSteer;
 use crate::agent_turn_coord::SteerTransitionGuard;
+use crate::mcp_context_tokens::SessionCtxTokenBinding;
+use crate::session_cwd::SessionCwdCache;
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
 const MAX_PENDING_STEERS: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct CanonicalState {
+    pub(crate) default_cwd: Option<String>,
+    pub(crate) known_cwds: VecDeque<String>,
+    pub(crate) session_cwds: SessionCwdCache,
+    pub(crate) is_per_cwd_lister: bool,
+    pub(crate) supports_native_steering: bool,
+    pub(crate) supports_session_close: bool,
+    pub(crate) mcp_transport: McpTransport,
+    pub(crate) fast_model: FastModelTracker,
+    pub(crate) phase2: Phase2State,
+    pub(crate) phase3: Phase3State,
+    pub(crate) negotiated_version: u32,
+    pub(crate) reset_gen: u64,
+    pub(crate) pending_init_ids: Vec<(Value, u32)>,
+    pub(crate) pending_new_ids: Vec<(Value, Option<String>)>,
+    pub(crate) pending_load_ids: Vec<(Value, String, Option<String>)>,
+    pub(crate) pending_config_reqs: Vec<PendingConfigChange>,
+    pub(crate) pending_auth_ids: Vec<Value>,
+    pub(crate) pending_steer_ids: Vec<PendingNativeSteer>,
+    pub(crate) async_steers: crate::agent_stream_state::AsyncSteerTracker,
+    pub(crate) tool_outputs: crate::agent_stream_state::ToolOutputAccumulator,
+    pub(crate) pending_prompt_ids: Vec<(Value, String, bool)>,
+    pub(crate) configs: SessionConfigCache,
+    pub(crate) ctx_binding: SessionCtxTokenBinding,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct InboundTrackFlags {

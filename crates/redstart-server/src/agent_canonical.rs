@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -8,53 +7,21 @@ pub(crate) use crate::agent_canonical_dispatch::{
     CanonicalStdoutAction, NativeSteerRetryContext, RetryStdinRequest,
 };
 use crate::agent_canonical_dispatch::{handle_stdout_method, handle_stdout_response};
+pub(crate) use crate::agent_canonical_inbound::CanonicalState;
 use crate::agent_canonical_inbound::{InboundTrackFlags, track_inbound_rpc};
 use crate::agent_dialect::{CANONICAL_ACP_V1, resolve_abs_cwd};
-use crate::agent_dialect_config::{
-    FastModelTracker, InboundConfigAction, PendingConfigChange, SessionConfigCache,
-};
-use crate::agent_elicitation::PendingNativeSteer;
+use crate::agent_dialect_config::{FastModelTracker, InboundConfigAction};
 use crate::agent_frame_security::{is_reserved_host_method, rpc_ids_equal};
 use crate::agent_mcp_inject::{McpTransport, inject_redstart_mcp};
-use crate::agent_phase2::{Phase2State, SystemPromptMode};
-use crate::agent_phase3::Phase3State;
+use crate::agent_phase2::SystemPromptMode;
 use crate::agent_stream_state::CancelledAsyncSteer;
 use crate::agent_turn_coord::SteerTransitionGuard;
 use crate::mcp_context_tokens::{
     McpContextTokenStore, RpcPrefixCtxTokenGuard, SessionCtxTokenBinding, StagedCtxToken,
 };
-use crate::session_cwd::{
-    SessionCwdCache, collect_known_session_cwds, rewrite_session_rpc_cwd_with_lookup,
-};
+use crate::session_cwd::{collect_known_session_cwds, rewrite_session_rpc_cwd_with_lookup};
 
 const MAX_PENDING_CONFIG_REQS: usize = 32;
-
-#[derive(Default)]
-pub(crate) struct CanonicalState {
-    pub(crate) default_cwd: Option<String>,
-    pub(crate) known_cwds: VecDeque<String>,
-    pub(crate) session_cwds: SessionCwdCache,
-    pub(crate) is_per_cwd_lister: bool,
-    pub(crate) supports_native_steering: bool,
-    pub(crate) supports_session_close: bool,
-    pub(crate) mcp_transport: McpTransport,
-    pub(crate) fast_model: FastModelTracker,
-    pub(crate) phase2: Phase2State,
-    pub(crate) phase3: Phase3State,
-    pub(crate) negotiated_version: u32,
-    pub(crate) reset_gen: u64,
-    pub(crate) pending_init_ids: Vec<(Value, u32)>,
-    pub(crate) pending_new_ids: Vec<(Value, Option<String>)>,
-    pub(crate) pending_load_ids: Vec<(Value, String, Option<String>)>,
-    pub(crate) pending_config_reqs: Vec<PendingConfigChange>,
-    pub(crate) pending_auth_ids: Vec<Value>,
-    pub(crate) pending_steer_ids: Vec<PendingNativeSteer>,
-    pub(crate) async_steers: crate::agent_stream_state::AsyncSteerTracker,
-    pub(crate) tool_outputs: crate::agent_stream_state::ToolOutputAccumulator,
-    pub(crate) pending_prompt_ids: Vec<(Value, String, bool)>,
-    pub(crate) configs: SessionConfigCache,
-    pub(crate) ctx_binding: SessionCtxTokenBinding,
-}
 
 /// Stateful host-side ACP canonicalizer attached to each [`AgentHandle`].
 ///
@@ -162,23 +129,24 @@ impl CanonicalSessionTracker {
         (ok, evicted)
     }
 
-    /// Observes an inbound RPC before `AgentSessionWorld` commit, deferring `session/close`
-    /// correlation-token revocation so it can be ordered by the authoritative world `commit_seq`.
+    /// Observes an inbound RPC before `AgentSessionWorld` commit, optionally fencing against
+    /// `expected_gen` and deferring `session/close` correlation-token revocation so it can be
+    /// ordered by the authoritative world `commit_seq`.
     #[must_use]
     pub(crate) fn observe_stdin_for_commit(
         &self,
+        expected_gen: Option<u64>,
         line: &str,
-    ) -> (Option<CancelledAsyncSteer>, Option<(String, u64)>) {
-        let (_, evicted, close_ctx) = self.observe_stdin_inner(
+    ) -> (bool, Option<CancelledAsyncSteer>, Option<(String, u64)>) {
+        self.observe_stdin_inner(
             line,
             None,
-            None,
+            expected_gen,
             InboundTrackFlags {
                 notify_prompt_on_reset: false,
                 defer_close_token_revoke: true,
             },
-        );
-        (evicted, close_ctx)
+        )
     }
 
     /// Observes an outbound JSON-RPC line written to child stdin, optionally binding a
@@ -263,8 +231,27 @@ impl CanonicalSessionTracker {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn process_stdout_line(
         &self,
+        line: String,
+        is_loading: bool,
+    ) -> CanonicalStdoutAction {
+        self.process_stdout_line_opt_gen(None, line, is_loading)
+    }
+
+    pub(crate) fn process_stdout_line_if_gen(
+        &self,
+        expected_gen: u64,
+        line: String,
+        is_loading: bool,
+    ) -> CanonicalStdoutAction {
+        self.process_stdout_line_opt_gen(Some(expected_gen), line, is_loading)
+    }
+
+    fn process_stdout_line_opt_gen(
+        &self,
+        expected_gen: Option<u64>,
         line: String,
         is_loading: bool,
     ) -> CanonicalStdoutAction {
@@ -274,8 +261,10 @@ impl CanonicalSessionTracker {
         if !value.is_object() {
             return CanonicalStdoutAction::Drop;
         }
-        if let Some(method) = value.get("method").and_then(Value::as_str)
-            && !method.trim().is_empty()
+        if let Some(method) = value
+            .get("method")
+            .and_then(Value::as_str)
+            .filter(|m| !m.trim().is_empty())
         {
             if is_reserved_host_method(method) {
                 return CanonicalStdoutAction::Drop;
@@ -283,7 +272,11 @@ impl CanonicalSessionTracker {
             let method_owned = method.to_owned();
             let (action, completed_guard) = {
                 let mut guard = self.lock();
-                handle_stdout_method(&mut guard, &method_owned, line, &mut value, is_loading)
+                if expected_gen.is_some_and(|g| guard.reset_gen != g) {
+                    (CanonicalStdoutAction::Drop, None)
+                } else {
+                    handle_stdout_method(&mut guard, &method_owned, line, &mut value, is_loading)
+                }
             };
             if let Some(g) = completed_guard {
                 g.set_suppressed_finish("end_turn", false);
@@ -296,7 +289,14 @@ impl CanonicalSessionTracker {
         };
         let (action, cleanup) = {
             let mut guard = self.lock();
-            handle_stdout_response(&mut guard, &resp_id, line, &mut value)
+            if expected_gen.is_some_and(|g| guard.reset_gen != g) {
+                (
+                    CanonicalStdoutAction::Drop,
+                    crate::agent_stream_state::ResponseGuardCleanup::default(),
+                )
+            } else {
+                handle_stdout_response(&mut guard, &resp_id, line, &mut value)
+            }
         };
         cleanup.finish();
         action
@@ -437,10 +437,10 @@ impl CanonicalSessionTracker {
         resp
     }
 
-    pub(crate) fn reset(&self) -> Vec<Value> {
+    pub(crate) fn reset_to_gen(&self, next_gen: u64) -> Vec<Value> {
         let (dropped_steers, dropped_async, fallback_prompts) = {
             let mut guard = self.lock();
-            guard.reset_gen = guard.reset_gen.wrapping_add(1);
+            guard.reset_gen = next_gen;
             guard.supports_native_steering = false;
             guard.supports_session_close = false;
             guard.mcp_transport = McpTransport::default();

@@ -303,6 +303,26 @@ impl ActiveTurnTracker {
 
     #[cfg(test)]
     pub(crate) fn reset(&self) {
-        self.sessions.reset_turns_only();
+        let now = std::time::Instant::now();
+        let effects = self.sessions.mutate(|w| {
+            let mut interrupted = w.turns.reset();
+            for turn in w.interactive.open_background_turns_at(now) {
+                if !interrupted.contains(&turn.session_id) {
+                    interrupted.push(turn.session_id);
+                }
+            }
+            let mut effs = Vec::new();
+            if !interrupted.is_empty() {
+                effs.push(
+                    crate::agent_session_snapshot::SessionWorldEffect::EmitChildExited {
+                        session_ids: interrupted,
+                    },
+                );
+            }
+            effs.push(crate::agent_session_snapshot::SessionWorldEffect::NotifyIdle);
+            w.bump_rev();
+            (effs, true)
+        });
+        let _ = self.sessions.apply_effects(effects);
     }
 }

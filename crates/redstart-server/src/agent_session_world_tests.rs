@@ -210,7 +210,7 @@ fn child_reset_clears_per_child_state_atomically_and_keeps_rev_monotonic() {
     assert_eq!(world.snapshot().child_gen, 0);
     assert_eq!(world.snapshot().active_turns.len(), 2);
 
-    let (next_gen, effects) = world.reset_for_new_child(t0);
+    let (next_gen, effects, _proto) = world.reset_for_new_child(t0);
     assert_eq!(next_gen, 1);
     let exited = effects.iter().find_map(|e| match e {
         SessionWorldEffect::EmitChildExited { session_ids } => Some(session_ids.clone()),

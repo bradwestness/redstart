@@ -160,6 +160,20 @@ async fn write_ndjson_line(stdin: &mut tokio::process::ChildStdin, line: &str) -
     Ok(())
 }
 
+fn spawn_stderr_reader(child_stderr: tokio::process::ChildStderr) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(child_stderr);
+        let mut buf = Vec::new();
+        while let Ok(Some(line)) =
+            read_bounded_line_lossy(&mut reader, &mut buf, MAX_AGENT_STDERR_LINE_BYTES).await
+        {
+            if !line.trim().is_empty() {
+                warn!(target: "acp_stderr", "{line}");
+            }
+        }
+    })
+}
+
 async fn run_once(
     target: &SpawnTarget,
     stdin_rx: &Arc<AsyncMutex<mpsc::Receiver<String>>>,
@@ -205,26 +219,19 @@ async fn run_once(
         return RunOnceOutcome::Exited(Err(anyhow!("ACP child process stdio not piped")));
     };
     st.mark_running(true);
-
-    let mut stderr_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(child_stderr);
-        let mut buf = Vec::new();
-        while let Ok(Some(line)) =
-            read_bounded_line_lossy(&mut reader, &mut buf, MAX_AGENT_STDERR_LINE_BYTES).await
-        {
-            if !line.trim().is_empty() {
-                warn!(target: "acp_stderr", "{line}");
-            }
-        }
-    });
-    let (out_st, stdout_term_mgr) = (st.clone(), terminal_mgr.clone());
+    let mut stderr_task = spawn_stderr_reader(child_stderr);
+    let (out_st, stdout_term_mgr, child_gen) = (
+        st.clone(),
+        terminal_mgr.clone(),
+        st.sessions.current_child_gen(),
+    );
     let mut stdout_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout);
         let mut buf = Vec::new();
         while let Ok(Some(line)) =
             read_bounded_line_lossy(&mut reader, &mut buf, MAX_AGENT_STDOUT_LINE_BYTES).await
         {
-            out_st.handle_stdout_line(line, &stdout_term_mgr);
+            out_st.handle_stdout_line_for_gen(child_gen, line, &stdout_term_mgr);
         }
     });
     let writer_rx = Arc::clone(stdin_rx);

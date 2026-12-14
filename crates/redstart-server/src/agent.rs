@@ -13,10 +13,10 @@ use tokio::sync::{
 use crate::agent_auto_close::AutoCloseRunningGuard;
 pub use crate::agent_auto_close::{BgSessionCreateGuard, SessionOpenGuard};
 use crate::agent_canonical::CanonicalSessionTracker;
-use crate::agent_rpc_waiter::{PendingRpcMap, PreemptKind, PreemptRx, SessionPreemptTracker};
+use crate::agent_rpc_waiter::{PreemptKind, PreemptRx, SessionPreemptTracker};
 use crate::agent_session_actor::AgentSessionActor;
 pub use crate::agent_session_world::AgentSessionSnapshot;
-use crate::agent_state::{EventRingBuffer, InitAttempt, InitCache, PendingInitGuard};
+use crate::agent_state::PendingInitGuard;
 #[cfg(test)]
 pub(crate) use crate::agent_supervisor::SupervisorState;
 use crate::agent_supervisor::{SpawnTarget, SupervisorState as SupState, supervise_agent};
@@ -57,10 +57,7 @@ pub struct AgentHandle {
     shutdown_tx: watch::Sender<bool>,
     restart_tx: watch::Sender<u64>,
     sessions: AgentSessionActor,
-    init_cache: InitCache,
     canonical: CanonicalSessionTracker,
-    replay_ring: EventRingBuffer,
-    pending_rpcs: PendingRpcMap,
     preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
     client_prompt_permits: Arc<Semaphore>,
@@ -94,22 +91,15 @@ impl AgentHandle {
         let (restart_tx, restart_rx) = watch::channel(0u64);
         let indexer_tx: IndexerSlot = Arc::new(Mutex::new(None));
         let sessions = AgentSessionActor::with_indexer(Arc::clone(&indexer_tx));
-        let init_cache = InitCache::default();
         let canonical = CanonicalSessionTracker::new(command_key, cwd);
-        let replay_ring = EventRingBuffer::default();
-        let pending_rpcs = PendingRpcMap::default();
         let preempt = SessionPreemptTracker::default();
         let client_prompt_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENT_PROMPTS));
         let sup_state = SupState {
             agent_id,
-            auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             stdin_tx: stdin_tx.clone(),
             stdout_tx: stdout_tx.clone(),
             sessions: sessions.clone(),
-            init_cache: init_cache.clone(),
             canonical: canonical.clone(),
-            replay_ring: replay_ring.clone(),
-            pending_rpcs: pending_rpcs.clone(),
             preempt: preempt.clone(),
             indexer_tx: Arc::clone(&indexer_tx),
         };
@@ -119,10 +109,7 @@ impl AgentHandle {
             shutdown_tx,
             restart_tx,
             sessions,
-            init_cache,
             canonical,
-            replay_ring,
-            pending_rpcs,
             preempt,
             indexer_tx,
             client_prompt_permits,
@@ -177,13 +164,13 @@ impl AgentHandle {
     /// Returns a cached `initialize` JSON-RPC reply matching `line`'s request ID if available.
     #[must_use]
     pub(crate) fn cached_initialize_reply(&self, line: &str) -> Option<String> {
-        self.init_cache.try_handle_initialize(line)
+        self.sessions.protocol().try_handle_initialize(line)
     }
 
     /// Returns the raw cached `initialize` result payload if available.
     #[must_use]
     pub(crate) fn cached_initialize_value(&self) -> Option<Value> {
-        self.init_cache.cached_result_value()
+        self.sessions.protocol().cached_init_value()
     }
 
     /// Attaches the server's sequential SQLite indexer to this agent handle.
@@ -238,30 +225,24 @@ impl AgentHandle {
     /// Checks whether an inbound `initialize` request can be answered directly from cache,
     /// waiting briefly if another `initialize` is already in flight (single-flight coalescing).
     pub async fn try_handle_initialize_coalesced(&self, line: &str) -> Option<String> {
-        match self.init_cache.begin_initialize(line) {
-            InitAttempt::Cached(resp) => Some(resp),
-            InitAttempt::WaitInFlight => {
-                let settled = self
-                    .init_cache
-                    .wait_in_flight(Duration::from_secs(15))
-                    .await;
-                self.init_cache.finish_wait_in_flight(line, !settled)
-            }
-            InitAttempt::SendToAgent => None,
-        }
+        self.sessions
+            .protocol()
+            .try_handle_initialize_coalesced(line, Duration::from_secs(15))
+            .await
     }
 
-    /// Removes a failed or timed-out host `initialize` request ID from `InitCache::pending_ids`
+    /// Removes a failed or timed-out host `initialize` request ID from pending `initialize` IDs
     /// and notifies any coalesced waiters.
     pub(crate) fn cancel_pending_init(&self, req_id: &str) {
-        self.init_cache
-            .cancel_pending(&Value::String(req_id.to_owned()));
+        self.sessions
+            .protocol()
+            .cancel_pending_init(&Value::String(req_id.to_owned()));
     }
 
     /// Checks whether an inbound `initialize` request can be answered directly from cache.
     #[must_use]
     pub fn try_handle_initialize(&self, line: &str) -> Option<String> {
-        self.init_cache.try_handle_initialize(line)
+        self.sessions.protocol().try_handle_initialize(line)
     }
 
     /// Updates cached `configOptions` for a live empty session after host-intercepted changes.
@@ -283,33 +264,12 @@ impl AgentHandle {
         line: String,
         timeout: Duration,
     ) -> Result<Value> {
-        struct PendingRpcCleanup<'a> {
-            pending: &'a PendingRpcMap,
-            req_id: String,
-            armed: bool,
-        }
-        impl Drop for PendingRpcCleanup<'_> {
-            fn drop(&mut self) {
-                if self.armed {
-                    self.pending.remove(&self.req_id);
-                }
-            }
-        }
-        let rx = self.pending_rpcs.register(req_id);
-        let mut cleanup = PendingRpcCleanup {
-            pending: &self.pending_rpcs,
-            req_id: req_id.to_owned(),
-            armed: true,
-        };
-        self.send_line(line).await?;
+        let (start_gen, rx, mut cleanup) = self.sessions.protocol().register_rpc_with_gen(req_id);
+        self.send_line_inner(Some(start_gen), line).await?;
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(val)) => {
-                cleanup.armed = false;
-                Ok(val)
-            }
-            Ok(Err(_)) => {
-                cleanup.armed = false;
-                Err(anyhow!("agent child process restarted"))
+            Ok(res) => {
+                cleanup.disarm();
+                res.map_err(|_| anyhow!("agent child process restarted"))
             }
             Err(_) => Err(anyhow!("timed out waiting for internal RPC reply")),
         }
@@ -317,12 +277,12 @@ impl AgentHandle {
 
     /// Registers a lossless oneshot waiter for an internal JSON-RPC request ID.
     pub(crate) fn register_internal_rpc(&self, req_id: &str) -> oneshot::Receiver<Value> {
-        self.pending_rpcs.register(req_id)
+        self.sessions.protocol().register_rpc(req_id)
     }
 
     /// Removes an unfulfilled internal RPC waiter on timeout or preemption.
     pub(crate) fn remove_internal_rpc(&self, req_id: &str) {
-        self.pending_rpcs.remove(req_id);
+        self.sessions.protocol().remove_rpc(req_id);
     }
 
     /// Increments the session's preemption generation, immediately interrupting sleeping
@@ -415,9 +375,12 @@ impl AgentHandle {
             "params": { "sessionId": session_id }
         })
         .to_string();
-        self.preempt.run_if_gen(session_id, expected_gen, || {
-            self.commit_stdin_permit(permit, cancel_req);
-        })
+        let mut cancelled_steer = None;
+        let sent = self.preempt.run_if_gen(session_id, expected_gen, || {
+            cancelled_steer = self.commit_stdin_permit(None, permit, cancel_req).1;
+        });
+        self.settle_cancelled_steer(cancelled_steer);
+        sent
     }
 
     /// Waits until all in-flight prompt IDs for `session_id` finish, or until `timeout` / restart /
@@ -447,13 +410,13 @@ impl AgentHandle {
     /// Returns buffered `session/update` notifications emitted after `after_seq`.
     #[must_use]
     pub fn replay_since(&self, after_seq: u64) -> Vec<(u64, String)> {
-        self.replay_ring.replay_since(after_seq)
+        self.sessions.protocol().replay_since(after_seq)
     }
 
     /// Returns the latest sequence ID recorded in the replay ring buffer.
     #[must_use]
     pub fn latest_seq(&self) -> u64 {
-        self.replay_ring.latest_seq()
+        self.sessions.protocol().latest_seq()
     }
 
     #[must_use]
@@ -533,7 +496,7 @@ impl AgentHandle {
     }
 
     pub(crate) fn broadcast_synthetic_frame(&self, line: String) {
-        let seq = self.replay_ring.record_if_session_update(&line);
+        let seq = self.sessions.protocol().record_session_update(&line);
         let _ = self.stdout_tx.send(OutboundFrame {
             seq,
             line,
@@ -624,14 +587,24 @@ impl AgentHandle {
 
     /// Sends a single NDJSON-safe JSON-RPC line to the ACP child process's stdin.
     pub async fn send_line(&self, line: String) -> Result<()> {
+        self.send_line_inner(None, line).await
+    }
+
+    async fn send_line_inner(&self, expected_gen: Option<u64>, line: String) -> Result<()> {
         check_single_line(&line)?;
+        if expected_gen.is_some_and(|g| self.sessions.current_child_gen() != g) {
+            return Err(anyhow!("agent child process restarted"));
+        }
         let permit = self
             .stdin_tx
             .reserve()
             .await
             .map_err(|_| anyhow!("ACP agent supervisor channel closed"))?;
-        self.commit_stdin_permit(permit, line);
-        Ok(())
+        let (committed, cancelled) = self.commit_stdin_permit(expected_gen, permit, line);
+        self.settle_cancelled_steer(cancelled);
+        committed
+            .then_some(())
+            .ok_or_else(|| anyhow!("agent child process restarted"))
     }
 
     /// Reserves a FIFO `stdin_tx` permit and commits `session/load` if and only if no prompt turn
@@ -687,9 +660,12 @@ impl AgentHandle {
         let permit = self.stdin_tx.reserve().await.map_err(|_| {
             PromptSendError::Transport(anyhow!("ACP agent supervisor channel closed"))
         })?;
-        if self.preempt.run_if_gen(session_id, expected_gen, || {
-            self.commit_stdin_permit(permit, line);
-        }) {
+        let mut cancelled_steer = None;
+        let sent = self.preempt.run_if_gen(session_id, expected_gen, || {
+            cancelled_steer = self.commit_stdin_permit(None, permit, line).1;
+        });
+        self.settle_cancelled_steer(cancelled_steer);
+        if sent {
             Ok(())
         } else {
             Err(PromptSendError::Preempted)
@@ -757,25 +733,48 @@ impl AgentHandle {
         cancelled: Option<crate::agent_stream_state::CancelledAsyncSteer>,
     ) {
         if let Some(parked) = cancelled {
-            parked.settle(&self.pending_rpcs, |line| {
-                self.broadcast_synthetic_frame(line);
-            });
+            parked.settle(
+                |l| self.sessions.protocol().try_resolve_rpc(l),
+                |line| self.broadcast_synthetic_frame(line),
+            );
         }
     }
 
-    fn commit_stdin_permit(&self, permit: mpsc::Permit<'_, String>, line: String) {
-        // Index original user prompts BEFORE Phase 2 rewriting so synthetic `/compact` turns and
-        // `[System instruction: ...]` prefixes never pollute SQLite/FTS5 chat history.
-        if let Some(ev) = crate::indexer::IndexEvent::from_inbound_line(&line) {
+    #[must_use]
+    fn commit_stdin_permit(
+        &self,
+        expected_gen: Option<u64>,
+        permit: mpsc::Permit<'_, String>,
+        line: String,
+    ) -> (bool, Option<crate::agent_stream_state::CancelledAsyncSteer>) {
+        if expected_gen.is_some_and(|g| self.sessions.current_child_gen() != g) {
+            return (false, None);
+        }
+        // Extract original user prompt BEFORE Phase 2 rewriting so synthetic prefixes never index.
+        let raw_index_ev = crate::indexer::IndexEvent::from_inbound_line(&line);
+        let line = self.canonical.rewrite_session_cwd(line);
+        let (line, staged_tok) = self.canonical.rewrite_inbound_phase2(line);
+        let (ok, cancelled_steer, close_ctx) =
+            self.canonical.observe_stdin_for_commit(expected_gen, &line);
+        if !ok {
+            return (false, None);
+        }
+        let commit_seq_opt = match expected_gen {
+            Some(g) => self
+                .sessions
+                .observe_stdin_if_gen_and_commit(g, line, |l| permit.send(l)),
+            None => Some(
+                self.sessions
+                    .observe_stdin_and_commit(line, |l| permit.send(l)),
+            ),
+        };
+        let Some(commit_seq) = commit_seq_opt else {
+            return (false, cancelled_steer);
+        };
+        if let Some(ev) = raw_index_ev {
             self.emit_inbound_session_agent(&ev);
             emit_index(&self.indexer_tx, ev);
         }
-        let line = self.canonical.rewrite_session_cwd(line);
-        let (line, staged_tok) = self.canonical.rewrite_inbound_phase2(line);
-        let (cancelled_steer, close_ctx) = self.canonical.observe_stdin_for_commit(&line);
-        let commit_seq = self
-            .sessions
-            .observe_stdin_and_commit(line, |l| permit.send(l));
         if let Some(ref staged) = staged_tok {
             self.canonical
                 .ctx_binding()
@@ -786,7 +785,7 @@ impl AgentHandle {
                 .ctx_binding()
                 .revoke_for_session_at(&sid, commit_seq, max_ctx_seq);
         }
-        self.settle_cancelled_steer(cancelled_steer);
+        (true, cancelled_steer)
     }
 
     /// Subscribes to JSON-RPC frames emitted by the ACP child process's stdout.

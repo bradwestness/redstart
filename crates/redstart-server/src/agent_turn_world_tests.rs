@@ -134,11 +134,15 @@ fn malformed_id_only_response_and_empty_method_do_not_corrupt_state() {
     );
     assert!(actor.is_idle_closeable("s-mal"));
     let mut committed = false;
-    assert!(!actor.observe_stdin_if_gen_and_commit(
-        next_gen - 1,
-        r#"{"jsonrpc":"2.0","id":"p-stale","method":"session/prompt","params":{"sessionId":"s-mal","prompt":[]}}"#.to_owned(),
-        |_| committed = true,
-    ));
+    assert!(
+        actor
+            .observe_stdin_if_gen_and_commit(
+                next_gen - 1,
+                r#"{"jsonrpc":"2.0","id":"p-stale","method":"session/prompt","params":{"sessionId":"s-mal","prompt":[]}}"#.to_owned(),
+                |_| committed = true,
+            )
+            .is_none()
+    );
     assert!(!committed);
     assert!(actor.is_idle_closeable("s-mal"));
 }

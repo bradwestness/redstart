@@ -208,7 +208,9 @@ pub(crate) fn fail_unsent_acp_in(
         "id": id,
         "error": { "code": -32000, "message": message }
     })) {
-        let _ = st.sessions.observe_stdout_line(&err_line, false);
+        st.sessions
+            .protocol()
+            .observe_synthetic_error_response(&err_line);
     }
     st.broadcast_retry_error(id, message);
 }

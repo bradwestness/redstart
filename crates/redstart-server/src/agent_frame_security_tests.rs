@@ -7,8 +7,8 @@ use crate::agent_dialect::{
     OutboundAction, normalize_outbound_frame, try_handle_unsupported_agent_request,
 };
 use crate::agent_load_tracker::{ClientLoadTracker, is_internal_host_rpc_frame};
-use crate::agent_rpc_waiter::PendingRpcMap;
-use crate::agent_state::{EventRingBuffer, InitCache};
+use crate::agent_protocol_world::{InitWorldState, ReplayRingWorldState};
+use crate::agent_session_actor::AgentSessionActor;
 use crate::indexer_state::should_index_outbound;
 use crate::terminal::TerminalManager;
 
@@ -28,7 +28,7 @@ fn canonicalizes_integral_float_ids_and_compares_equally() {
 #[test]
 fn blocks_float_id_and_unicode_escape_redstart_handshake_and_auth_spoofing() {
     let tracker = CanonicalSessionTracker::new("agy", None);
-    let init_cache = InitCache::default();
+    let mut init_cache = InitWorldState::default();
     let req = r#"{"jsonrpc":"2.0","id":42,"method":"initialize","params":{"protocolVersion":1}}"#;
     let _ = init_cache.begin_initialize(req);
     tracker.observe_stdin_line(req);
@@ -171,7 +171,7 @@ fn sec1_drops_spoofed_redstart_session_updates_even_without_session_id() {
 fn sec2_sanitizes_falsy_method_and_drops_hybrid_frames_preserving_init_handshake() {
     for bad_method in [json!(null), json!(""), json!("   "), json!(false), json!(0)] {
         let tracker = CanonicalSessionTracker::new("agy", None);
-        let init_cache = InitCache::default();
+        let mut init_cache = InitWorldState::default();
         let req =
             r#"{"jsonrpc":"2.0","id":42,"method":"initialize","params":{"protocolVersion":1}}"#;
         let _ = init_cache.begin_initialize(req);
@@ -310,12 +310,12 @@ fn r2_sec1_canonicalizes_outbound_escapes_and_blocks_filter_bypasses() {
 
     for sample in [escaped_rpc, norm_rpc.as_str()] {
         assert!(is_internal_host_rpc_frame(sample));
-        let waiters = PendingRpcMap::default();
-        let mut rx = waiters.register("rs-cat-1");
-        waiters.try_resolve(sample);
+        let actor = AgentSessionActor::default();
+        let mut rx = actor.protocol().register_rpc("rs-cat-1");
+        actor.protocol().try_resolve_rpc(sample);
         let resolved = rx
             .try_recv()
-            .expect("PendingRpcMap must resolve escaped id");
+            .expect("AgentProtocolView must resolve escaped id");
         assert_eq!(resolved["result"]["ok"], true);
 
         let mut client_tracker = ClientLoadTracker::default();
@@ -347,9 +347,9 @@ fn r2_sec1_canonicalizes_outbound_escapes_and_blocks_filter_bypasses() {
         assert!(should_index_outbound(raw_update, false, false));
         assert!(should_index_outbound(&norm_upd, false, false));
 
-        let ring = EventRingBuffer::default();
-        assert_eq!(ring.record_if_session_update(raw_update), Some(1));
-        assert_eq!(ring.record_if_session_update(&norm_upd), Some(2));
+        let mut ring = ReplayRingWorldState::default();
+        assert_eq!(ring.record_if_session_update_line(raw_update), Some(1));
+        assert_eq!(ring.record_if_session_update_line(&norm_upd), Some(2));
     }
 
     // Spoofed `_redstart_*` update smuggled via `session\/update` must still be dropped.

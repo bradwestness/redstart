@@ -311,7 +311,6 @@ fn codex_started_new_turn_clears_turn1_suppressed_finish_on_idle() {
 fn codex_parked_async_steer_replies_cancelled_on_cancel_and_supersede() {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_rpc_waiter::PendingRpcMap;
     use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::{ActiveSteerAttempt, ActiveTurnTracker};
     use crate::indexer::{IndexEvent, IndexerHandle};
@@ -350,9 +349,8 @@ fn codex_parked_async_steer_replies_cancelled_on_cancel_and_supersede() {
         )
         .expect("session/cancel must return parked steer");
     assert_eq!(cancelled.req_id, json!(202));
-    let pending_rpcs = PendingRpcMap::default();
     let mut broadcast_line = None;
-    cancelled.settle(&pending_rpcs, |line| broadcast_line = Some(line));
+    cancelled.settle(|_| {}, |line| broadcast_line = Some(line));
     let reply: Value =
         serde_json::from_str(&broadcast_line.expect("synthetic cancel reply")).expect("json");
     assert_eq!(reply["id"], 202);
@@ -414,7 +412,6 @@ fn codex_parked_async_steer_replies_cancelled_on_cancel_and_supersede() {
 fn session_close_inside_try_commit_close_if_idle_settles_parked_steer_without_deadlock() {
     use std::sync::{Arc, Mutex};
 
-    use crate::agent_rpc_waiter::PendingRpcMap;
     use crate::agent_session_actor::AgentSessionActor;
     use crate::agent_turn_coord::ActiveTurnTracker;
 
@@ -454,9 +451,8 @@ fn session_close_inside_try_commit_close_if_idle_settles_parked_steer_without_de
     assert!(committed);
     let parked = cancelled.expect("session/close must return parked steer to settle outside lock");
     assert_eq!(parked.req_id, json!(404));
-    let pending_rpcs = PendingRpcMap::default();
     let mut reply_line = None;
-    parked.settle(&pending_rpcs, |l| reply_line = Some(l));
+    parked.settle(|_| {}, |l| reply_line = Some(l));
     let rv: Value = serde_json::from_str(&reply_line.expect("cancelled reply")).expect("json");
     assert_eq!(rv["id"], 404);
     assert_eq!(rv["result"]["stopReason"], "cancelled");
