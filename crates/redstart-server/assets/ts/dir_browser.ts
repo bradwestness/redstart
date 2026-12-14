@@ -296,6 +296,93 @@ export function dedupeRecentDirectories(
   return out;
 }
 
+const boundChipDialogs = new WeakSet<HTMLElement>();
+
+function updateChipRailOverflow(rail: HTMLElement | null | undefined): void {
+  if (!rail) return;
+  const list = rail.querySelector<HTMLElement>('.rs-chips');
+  if (!list) return;
+  const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+  const canLeft = maxScroll > 2 && list.scrollLeft > 2;
+  const canRight = maxScroll > 2 && list.scrollLeft < maxScroll - 2;
+  rail.classList.toggle('can-scroll-left', canLeft);
+  rail.classList.toggle('can-scroll-right', canRight);
+  const prevBtn = rail.querySelector<HTMLButtonElement>('.is-prev');
+  const nextBtn = rail.querySelector<HTMLButtonElement>('.is-next');
+  if (prevBtn) prevBtn.hidden = !canLeft;
+  if (nextBtn) nextBtn.hidden = !canRight;
+}
+
+export function syncChipRail(
+  listEl: HTMLElement | null | undefined,
+  opts?: { scrollActiveIntoView?: boolean },
+): void {
+  if (!listEl) return;
+  if (opts?.scrollActiveIntoView) {
+    const active = listEl.querySelector<HTMLElement>('.active');
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+  const rail = typeof listEl.closest === 'function'
+    ? listEl.closest<HTMLElement>('.rs-chips-rail')
+    : null;
+  if (!rail) return;
+  updateChipRailOverflow(rail);
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    globalThis.requestAnimationFrame(() => updateChipRailOverflow(rail));
+  }
+}
+
+export function bindNewSessionChipRails(): void {
+  const dlg = $<HTMLDialogElement>('rs-new-session-dialog');
+  if (!dlg || boundChipDialogs.has(dlg)) return;
+  boundChipDialogs.add(dlg);
+  const rails = Array.from(dlg.querySelectorAll<HTMLElement>('.rs-chips-rail'));
+  for (const rail of rails) {
+    const list = rail.querySelector<HTMLElement>('.rs-chips');
+    if (!list) continue;
+    list.addEventListener('scroll', () => updateChipRailOverflow(rail), { passive: true });
+    list.addEventListener(
+      'wheel',
+      (ev: Event) => {
+        const wev = ev as WheelEvent;
+        const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+        if (maxScroll <= 1 || Math.abs(wev.deltaY) <= Math.abs(wev.deltaX)) return;
+        const goingRight = wev.deltaY > 0;
+        const canMove = goingRight ? list.scrollLeft < maxScroll - 1 : list.scrollLeft > 1;
+        if (!canMove) return;
+        wev.preventDefault();
+        list.scrollLeft = Math.max(0, Math.min(maxScroll, list.scrollLeft + wev.deltaY));
+        updateChipRailOverflow(rail);
+      },
+      { passive: false },
+    );
+    const stepScroll = (dir: -1 | 1): void => {
+      const step = Math.max(140, Math.round((list.clientWidth || 320) * 0.72));
+      if (typeof list.scrollBy === 'function') {
+        list.scrollBy({ left: dir * step, behavior: 'smooth' });
+      } else {
+        const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+        list.scrollLeft = Math.max(0, Math.min(maxScroll, list.scrollLeft + dir * step));
+        updateChipRailOverflow(rail);
+      }
+    };
+    rail.querySelector<HTMLButtonElement>('.is-prev')?.addEventListener(
+      'click',
+      () => stepScroll(-1),
+    );
+    rail.querySelector<HTMLButtonElement>('.is-next')?.addEventListener(
+      'click',
+      () => stepScroll(1),
+    );
+  }
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      for (const rail of rails) updateChipRailOverflow(rail);
+    });
+    ro.observe(dlg);
+  }
+}
+
 export function renderRecentDirectories(
   rawPaths: readonly (string | null | undefined)[],
   activePath: string,
@@ -306,8 +393,9 @@ export function renderRecentDirectories(
   const chips = $('rs-recent-cwds');
   const inp = $<HTMLInputElement>('rs-new-cwd-input');
   if (chips) {
+    const prevScrollLeft = chips.scrollLeft || 0;
     chips.innerHTML = '';
-    for (const dir of candidates.slice(0, 10)) {
+    for (const dir of candidates.slice(0, 12)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'rs-chip rs-mono' + (dir === activePath ? ' active' : '');
@@ -322,6 +410,8 @@ export function renderRecentDirectories(
       };
       chips.appendChild(b);
     }
+    chips.scrollLeft = prevScrollLeft;
+    syncChipRail(chips, { scrollActiveIntoView: true });
   }
   const wrap = $('rs-recent-cwds-wrap');
   if (wrap) wrap.hidden = candidates.length === 0;
@@ -331,6 +421,7 @@ export function openNewSessionDialog(): void {
   const dlg = $<HTMLDialogElement>('rs-new-session-dialog');
   const inp = $<HTMLInputElement>('rs-new-cwd-input');
   if (!dlg || !inp) return;
+  bindNewSessionChipRails();
   inp.value = state.cwd || '';
   const defaultCwd = getShellEl()?.dataset.defaultCwd;
   renderRecentDirectories(

@@ -1224,6 +1224,87 @@
   flex-shrink: 0;
   accent-color: var(--rs-accent);
 }
+#rs-new-session-dialog article {
+  max-height: 88vh;
+  overflow-y: auto;
+}
+#rs-new-session-form > div {
+  min-width: 0;
+}
+#rs-new-session-dialog .rs-chips-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+#rs-new-session-dialog .rs-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.08rem 0;
+}
+#rs-new-session-dialog .rs-chips::-webkit-scrollbar {
+  display: none;
+}
+#rs-new-session-dialog .rs-chips-rail.can-scroll-right .rs-chips {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+}
+#rs-new-session-dialog .rs-chips-rail.can-scroll-left .rs-chips {
+  mask-image: linear-gradient(to right, transparent 0, #000 28px);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px);
+}
+#rs-new-session-dialog .rs-chips-rail.can-scroll-left.can-scroll-right .rs-chips {
+  mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
+#rs-new-session-dialog .rs-chips-scroll-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 1.55rem;
+  height: 1.55rem;
+  padding: 0;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  color: var(--rs-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  opacity: 0.92;
+}
+#rs-new-session-dialog .rs-chips-scroll-btn[hidden] {
+  display: none;
+}
+#rs-new-session-dialog .rs-chips-scroll-btn:hover {
+  background: var(--rs-surface-2);
+  border-color: rgba(var(--rs-accent-rgb), 0.45);
+  color: var(--rs-accent-soft);
+  opacity: 1;
+}
+#rs-new-session-dialog .rs-chips-scroll-btn.is-prev { left: 0.1rem; }
+#rs-new-session-dialog .rs-chips-scroll-btn.is-next { right: 0.1rem; }
+#rs-new-session-dialog .rs-chips .rs-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #rs-new-session-dialog .rs-chips .rs-chip,
 #rs-teleport-dialog .rs-chips .rs-chip,
 #rs-matrix-dialog .rs-chips .rs-chip {

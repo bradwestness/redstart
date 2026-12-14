@@ -38,6 +38,8 @@ pub(crate) const ICON_INFO: &str =
 pub(crate) const ICON_FOLDER: &str = r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
 pub(crate) const ICON_ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#;
 pub(crate) const ICON_ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
+const ICON_CHEVRON_LEFT: &str = r#"<path d="m15 18-6-6 6-6"/>"#;
+const ICON_CHEVRON_RIGHT: &str = r#"<path d="m9 18 6-6-6-6"/>"#;
 const ICON_VOLUME_X: &str = r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#;
 pub(crate) const ICON_SLIDERS: &str = r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#;
 const ICON_SERVER: &str = r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#;
@@ -337,6 +339,16 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
     }
 }
 
+fn render_chip_rail(list_id: &str) -> Markup {
+    html! {
+        div class="rs-chips-rail" {
+            button type="button" class="rs-chips-scroll-btn is-prev" data-chip-scroll="prev" aria-label="Scroll left" tabindex="-1" hidden { (lucide(ICON_CHEVRON_LEFT, 14)) }
+            div class="rs-chips" id=(list_id) {}
+            button type="button" class="rs-chips-scroll-btn is-next" data-chip-scroll="next" aria-label="Scroll right" tabindex="-1" hidden { (lucide(ICON_CHEVRON_RIGHT, 14)) }
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Markup {
     html! {
@@ -349,15 +361,15 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                 form id="rs-new-session-form" style="margin:0;display:flex;flex-direction:column;gap:0.7rem;" {
                     div id="rs-smart-repos-wrap" hidden {
                         div class="rs-section-label" { "Projects" }
-                        div class="rs-chips" id="rs-smart-repos" {}
+                        (render_chip_rail("rs-smart-repos"))
                     }
                     div id="rs-smart-agents-wrap" hidden {
                         div class="rs-section-label" { "Agent" }
-                        div class="rs-chips" id="rs-smart-agents" {}
+                        (render_chip_rail("rs-smart-agents"))
                     }
                     div id="rs-smart-hosts-wrap" hidden {
                         div class="rs-section-label" { "Host" }
-                        div class="rs-chips" id="rs-smart-hosts" {}
+                        (render_chip_rail("rs-smart-hosts"))
                     }
                     label style="margin:0;" {
                         "Working directory"
@@ -378,7 +390,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     }
                     div id="rs-recent-cwds-wrap" {
                         div class="rs-section-label" { "Recent Directories" }
-                        div class="rs-chips" id="rs-recent-cwds" {}
+                        (render_chip_rail("rs-recent-cwds"))
                     }
                     footer style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.25rem;" {
                         button type="button" class="outline secondary rs-sm-btn" id="rs-new-session-cancel" { "Cancel" }
