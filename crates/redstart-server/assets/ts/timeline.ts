@@ -1,6 +1,7 @@
 /** Keyed in-place timeline reconciler, item signature builder, and live activity indicator. */
 import { $, escapeHtml } from '@rs/dom';
 import { renderChangesPill } from '@rs/changes_pill';
+import { getSessionStoreState } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import { getSmoothedStreamBody, resetStreamSmoother } from '@rs/stream_smooth';
 import {
@@ -328,7 +329,7 @@ export function renderTimeline(forceReset = false): void {
     ) {
       clearPendingScrollRaf();
       const snapSid = state.sessionId;
-      const snapLoadSeq = state.loadSeq;
+      const snapLoadGen = getSessionStoreState().loadGen;
       pendingScrollRaf = globalThis.requestAnimationFrame(() => {
         pendingScrollRaf = null;
         if (
@@ -336,7 +337,7 @@ export function renderTimeline(forceReset = false): void {
           state.isGenerating ||
           scrollUserUp ||
           state.sessionId !== snapSid ||
-          state.loadSeq !== snapLoadSeq
+          getSessionStoreState().loadGen !== snapLoadGen
         ) {
           return;
         }

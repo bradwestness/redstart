@@ -12,6 +12,7 @@ import {
   markInteractiveResolved,
   resumeWaitingActivityIfIdle,
 } from '@rs/interactive_state';
+import { dispatchSessionAction } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import { clearSessionNeedsInput, notifyBrowserAttention, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline } from '@rs/timeline';
@@ -447,7 +448,7 @@ export function handleInteractiveResolvedUpdate(sid: string | null | undefined, 
       clearSessionNeedsInput(sid);
     }
   }
-  if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+  if (!sid || sid === state.sessionId) dispatchSessionAction({ type: 'ws_live_event' });
   const changed = markInteractiveItemsResolvedForSession(sid, matches, 'Answered');
   resumeWaitingActivityIfIdle(sid);
   appHooks.syncComposerActionButton();

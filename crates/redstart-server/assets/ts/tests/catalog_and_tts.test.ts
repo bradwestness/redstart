@@ -1,6 +1,7 @@
 /// <reference lib="deno.ns" />
 import { selectSession } from '@rs/history';
 import { finishTurnForSession, scheduleActiveTurnsPoll, setSessionActiveTurn } from '@rs/plan';
+import { getSessionStoreState } from '@rs/session_store';
 import { applySessionCatalog } from '@rs/sessions';
 import { state } from '@rs/state';
 import { setLiveActivity } from '@rs/timeline';
@@ -165,7 +166,7 @@ Deno.test(
                   applySessionCatalog(
                     { sessions: [{ session_id: 'S4' }], active_turns: [] },
                     'agy',
-                    state.activeTurnsSeq,
+                    getSessionStoreState().activeTurnsRev,
                   );
                   assert.strictEqual(state.activeTurns.has('S4'), false);
                   assert.strictEqual(state.isGenerating, false);

@@ -476,16 +476,9 @@ export interface WebState {
   serverUpdateBusy: boolean;
   serverUpdateAvailable: boolean;
   queueFetchSeq: Map<string, number>;
-  refreshSessionsSeq: number;
   activeTurnsTimer: ReturnType<typeof setTimeout> | null;
-  activeTurnsSeq: number;
-  activeTurnsSynced?: boolean;
-  activeTurnsSyncedSeq: number;
   clearedActiveTurnsAt: Map<string, number>;
   lastActiveTurnsSig: string;
-  wsLiveEventSeq: number;
-  silentSnapshotInFlight?: boolean;
-  silentSnapshotPending?: boolean;
   openSessionPromise: Promise<unknown> | null;
   reconnectSendPromise: Promise<boolean> | null;
   reconnectSendTarget?: { agent: string | null; sessionId: string | null } | null;
@@ -494,6 +487,5 @@ export interface WebState {
   pendingRpc: Map<number, RpcPendingEntry>;
   isReplaying: boolean;
   renderRaf: number | null;
-  loadSeq: number;
   savedState: SavedClientState;
 }

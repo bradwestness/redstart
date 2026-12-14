@@ -3,6 +3,7 @@ import { dispatchPrompt } from '@rs/composer';
 import { isRecord } from '@rs/dom';
 import { refreshCurrentSessionSnapshotSilently } from '@rs/history';
 import { clearSessionActiveTurn, setSessionActiveTurn, syncActiveTurns } from '@rs/plan';
+import { getSessionStoreState } from '@rs/session_store';
 import { applySessionCatalog } from '@rs/sessions';
 import { mergeStreamingTextOverlap } from '@rs/snapshot_merge';
 import { state } from '@rs/state';
@@ -234,7 +235,7 @@ Deno.test('round-2 dispatch, overlapping reconnects, activeTurns races, and O(N)
                 state.activeTurns.clear();
                 state.localPromptSessions.clear();
                 setSessionActiveTurn('S1', 'Responding…', 'agy');
-                const seqAfterFirst = state.activeTurnsSeq;
+                const seqAfterFirst = getSessionStoreState().activeTurnsRev;
                 const timerAfterFirst = state.activeTurnsTimer;
                 assert.ok(timerAfterFirst != null);
                 let resolveTurns!: (v: unknown[]) => void;
@@ -249,7 +250,7 @@ Deno.test('round-2 dispatch, overlapping reconnects, activeTurns races, and O(N)
                     });
                 const syncP = syncActiveTurns();
                 setSessionActiveTurn('S1', 'Responding…', 'agy');
-                assert.strictEqual(state.activeTurnsSeq, seqAfterFirst + 1);
+                assert.strictEqual(getSessionStoreState().activeTurnsRev, seqAfterFirst + 1);
                 assert.strictEqual(state.activeTurnsTimer, timerAfterFirst);
                 applySessionCatalog(
                   {
@@ -257,9 +258,9 @@ Deno.test('round-2 dispatch, overlapping reconnects, activeTurns races, and O(N)
                     active_turns: [{ session_id: 'S2', label: 'BG…', agent_id: 'agy' }],
                   },
                   'agy',
-                  state.activeTurnsSeq,
+                  getSessionStoreState().activeTurnsRev,
                 );
-                assert.strictEqual(state.activeTurnsSeq, seqAfterFirst + 1);
+                assert.strictEqual(getSessionStoreState().activeTurnsRev, seqAfterFirst + 1);
                 resolveTurns([
                   { session_id: 'S1', label: 'Responding…', agent_id: 'agy' },
                   { session_id: 'S3', label: 'Fresh', agent_id: 'agy' },

@@ -2,6 +2,7 @@
 import { apiGet } from '@rs/api';
 import { $, escapeHtml, isRecord, lucideSvg } from '@rs/dom';
 import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
+import * as ss from '@rs/session_store';
 import { appHooks, state } from '@rs/state';
 import { notifyTurnReady } from '@rs/tab_status';
 import type { ActiveTurnInfo, PlanStep, SessionDraft } from '@rs/types';
@@ -18,10 +19,7 @@ const ACTIVE_STATUS_RE = /^(in[_-]progress|active)$/i;
 const delegatedPlanBars = new WeakSet<HTMLElement>();
 let planEventsBound = false;
 
-function planStepLabel(step: PlanStep): string {
-  const rec: { title?: unknown; content?: unknown } = step;
-  return String(rec.title || rec.content || '');
-}
+const planStepLabel = (step: PlanStep): string => String(step.title || step.content || '');
 
 const isActivePlanStatus = (status: unknown): boolean =>
   ACTIVE_STATUS_RE.test(String(status || ''));
@@ -32,10 +30,9 @@ function hasClosest(target: EventTarget | null, selector: string): boolean {
 }
 
 function clearActiveTurnsTimer(): void {
-  if (state.activeTurnsTimer !== null) {
-    clearTimeout(state.activeTurnsTimer);
-    state.activeTurnsTimer = null;
-  }
+  if (state.activeTurnsTimer === null) return;
+  clearTimeout(state.activeTurnsTimer);
+  state.activeTurnsTimer = null;
 }
 
 function renderPlanStepRow(step: PlanStep): string {
@@ -306,7 +303,7 @@ export function setSessionActiveTurn(
   const next = makeTurn(sid, label || prev?.label, agentId || prev?.agent_id, prev?.started_at);
   state.clearedActiveTurnsAt.delete(sid);
   if (!prev || prev.label !== next.label || prev.agent_id !== next.agent_id) {
-    state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
+    ss.dispatchSessionAction({ type: 'active_turns_changed' });
     state.activeTurns.set(sid, next);
     notifyTurnsChanged();
   }
@@ -320,68 +317,70 @@ export function clearSessionActiveTurn(
   if (!sid) return;
   const localTok = state.localPromptSessions.get(sid);
   if (token != null && localTok !== undefined && localTok !== token) return;
-  const nextSeq = (state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1);
+  const nextRev = ss.dispatchSessionAction({ type: 'active_turns_changed' }).activeTurnsRev;
   state.activeTurns.delete(sid);
   if (token == null || localTok === token) state.localPromptSessions.delete(sid);
-  state.clearedActiveTurnsAt.set(sid, nextSeq);
+  state.clearedActiveTurnsAt.set(sid, nextRev);
   notifyTurnsChanged();
   scheduleActiveTurnsPoll();
 }
 
-export async function syncActiveTurns(): Promise<void> {
+export function syncActiveTurns(): Promise<void> {
   const ws = state.ws;
-  if (!ws || ws.readyState !== WebSocket.OPEN) return clearActiveTurnsTimer();
-  const reqSeq = (state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1);
-  try {
-    const turns = await apiGet<ActiveTurnInfo[]>('/api/active-turns');
-    if (reqSeq !== state.activeTurnsSeq || state.ws !== ws || ws.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    if (!Array.isArray(turns)) return;
-    const nextMap = new Map<string, ActiveTurnInfo>();
-    for (const t of turns) if (t && t.session_id) nextMap.set(t.session_id, t);
-    for (const sid of state.localPromptSessions.keys()) {
-      if (!nextMap.has(sid)) nextMap.set(sid, state.activeTurns.get(sid) || makeTurn(sid));
-    }
-    const firstSync = !state.activeTurnsSynced;
-    state.activeTurns = nextMap;
-    state.activeTurnsSynced = true;
-    state.activeTurnsSyncedSeq = (state.activeTurnsSyncedSeq || 0) + 1;
-    for (const sid of nextMap.keys()) state.clearedActiveTurnsAt.delete(sid);
-    const sig = Array.from(nextMap.values())
-      .map((t) => `${t.agent_id || ''}:${t.session_id}:${t.label || ''}`).sort().join('|');
-    updateAgentChipActivity();
-    if (sig !== state.lastActiveTurnsSig || firstSync) {
-      state.lastActiveTurnsSig = sig;
-      if (!state.isReplaying) appHooks.renderSessions();
-    }
-    const curSid = state.sessionId;
-    if (curSid && !state.isReplaying) {
-      const wasGen = state.isGenerating;
-      const match = nextMap.get(curSid);
-      const hasPendingInput = Boolean(
-        state.pendingPermissions.get(curSid)?.length ||
-          state.pendingElicitations.get(curSid)?.length,
-      );
-      if (match) {
-        appHooks.setLiveActivity(match.label || 'Working…');
-        if (!wasGen && !state.localPromptSessions.has(curSid)) {
-          void appHooks.refreshCurrentSessionSnapshotSilently();
-        }
-      } else if (!state.localPromptSessions.has(curSid) && !hasPendingInput) {
-        appHooks.setLiveActivity(null);
-        if (wasGen) {
-          void appHooks.refreshCurrentSessionSnapshotSilently();
-          notifyTurnReady(curSid, 'end_turn');
-          void appHooks.drainPromptQueue(curSid);
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(clearActiveTurnsTimer());
+  const reqRev = ss.dispatchSessionAction({ type: 'active_turns_changed' }).activeTurnsRev;
+  return ss.sessionEffects.runLatest(ss.EFFECT_SLOTS.ACTIVE_TURNS, async (ctx) => {
+    try {
+      const turns = await apiGet<ActiveTurnInfo[]>('/api/active-turns', { signal: ctx.signal });
+      if (
+        !ctx.isCurrent() || reqRev !== ss.getSessionStoreState().activeTurnsRev ||
+        state.ws !== ws || ws.readyState !== WebSocket.OPEN || !Array.isArray(turns)
+      ) return;
+      const nextMap = new Map<string, ActiveTurnInfo>();
+      for (const t of turns) if (t && t.session_id) nextMap.set(t.session_id, t);
+      for (const sid of state.localPromptSessions.keys()) {
+        if (!nextMap.has(sid)) nextMap.set(sid, state.activeTurns.get(sid) || makeTurn(sid));
+      }
+      const firstSync = !ss.getSessionStoreState().activeTurnsSynced;
+      state.activeTurns = nextMap;
+      ss.dispatchSessionAction({ type: 'active_turns_synced' });
+      for (const sid of nextMap.keys()) state.clearedActiveTurnsAt.delete(sid);
+      const sig = Array.from(nextMap.values())
+        .map((t) => `${t.agent_id || ''}:${t.session_id}:${t.label || ''}`).sort().join('|');
+      updateAgentChipActivity();
+      if (sig !== state.lastActiveTurnsSig || firstSync) {
+        state.lastActiveTurnsSig = sig;
+        if (!state.isReplaying) appHooks.renderSessions();
+      }
+      const curSid = state.sessionId;
+      if (curSid && !state.isReplaying) {
+        const wasGen = state.isGenerating;
+        const match = nextMap.get(curSid);
+        const hasPendingInput = Boolean(
+          state.pendingPermissions.get(curSid)?.length ||
+            state.pendingElicitations.get(curSid)?.length,
+        );
+        if (match) {
+          appHooks.setLiveActivity(match.label || 'Working…');
+          if (!wasGen && !state.localPromptSessions.has(curSid)) {
+            void appHooks.refreshCurrentSessionSnapshotSilently();
+          }
+        } else if (!state.localPromptSessions.has(curSid) && !hasPendingInput) {
+          appHooks.setLiveActivity(null);
+          if (wasGen) {
+            void appHooks.refreshCurrentSessionSnapshotSilently();
+            notifyTurnReady(curSid, 'end_turn');
+            void appHooks.drainPromptQueue(curSid);
+          }
         }
       }
+      appHooks.syncTabStatus();
+      scheduleActiveTurnsPoll();
+    } catch {
+      const wsOpen = state.ws === ws && ws.readyState === WebSocket.OPEN;
+      if (ctx.isCurrent() && wsOpen) scheduleActiveTurnsPoll();
     }
-    appHooks.syncTabStatus();
-    scheduleActiveTurnsPoll();
-  } catch {
-    if (state.ws === ws && ws.readyState === WebSocket.OPEN) scheduleActiveTurnsPoll();
-  }
+  });
 }
 
 const MAX_DRAFTS = 20;

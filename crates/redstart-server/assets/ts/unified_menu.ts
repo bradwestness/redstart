@@ -10,6 +10,13 @@ import { $, getShellEl } from '@rs/dom';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { openTeleportDialog } from '@rs/worktree_teleport';
 import { openHandoffDialog } from '@rs/session_handoff';
+import {
+  dispatchSessionAction,
+  EFFECT_SLOTS,
+  getSessionStoreState,
+  getWsScopeId,
+  sessionEffects,
+} from '@rs/session_store';
 import { appHooks, hasDraftForAgent, showTransientNotice, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
 import {
@@ -36,53 +43,29 @@ import {
 
 export * from '@rs/unified_menu_logic';
 
-type UnifiedFetchStatus = 'idle' | 'loading' | 'ready' | 'unsupported';
-
-interface UnifiedInFlight {
-  promise: Promise<void>;
-  includeArchived: boolean;
-  resetGen: number;
-  ws: WebSocket | null;
-}
-
-let unifiedPayload: FleetSessionsPayload | null = null;
-let unifiedPayloadActiveTurnsSeq = 0;
-let unifiedPayloadSyncedSeq = 0;
-let unifiedFetchGen = 0;
-let unifiedFetchStatus: UnifiedFetchStatus = 'idle';
-let unifiedInFlight: UnifiedInFlight | null = null;
 let menuInitialized = false;
 const remoteMetaQueue = new RemoteSessionMetaQueue();
-const filters: UnifiedMenuFilters = {
-  tab: 'live',
-  hostId: null,
-  agentId: null,
-  includeArchived: false,
-};
 
 /** Invalidates any in-flight `/api/fleet/sessions` fetch across reconnects or agent switches. */
 export function invalidateUnifiedRefresh(): void {
-  unifiedFetchGen += 1;
-  unifiedInFlight = null;
+  sessionEffects.cancel(EFFECT_SLOTS.UNIFIED_SESSIONS);
 }
 
 export function resetUnifiedMenuForTest(): void {
-  unifiedPayload = null;
-  unifiedPayloadActiveTurnsSeq = 0;
-  unifiedPayloadSyncedSeq = 0;
   invalidateUnifiedRefresh();
-  unifiedFetchStatus = 'idle';
+  dispatchSessionAction({ type: 'unified_menu_reset' });
   menuInitialized = false;
   remoteMetaQueue.reset();
   resetCatalogRevs();
-  Object.assign(filters, { tab: 'live', hostId: null, agentId: null, includeArchived: false });
 }
 
-export const getUnifiedPayload = (): FleetSessionsPayload | null => unifiedPayload;
-export const getUnifiedFilters = (): Readonly<UnifiedMenuFilters> => filters;
+export const getUnifiedPayload = (): FleetSessionsPayload | null =>
+  getSessionStoreState().unifiedPayload;
+export const getUnifiedFilters = (): Readonly<UnifiedMenuFilters> =>
+  getSessionStoreState().unifiedFilters;
 
 export function setUnifiedFilterTab(tab: UnifiedFilterTab): void {
-  filters.tab = tab;
+  dispatchSessionAction({ type: 'unified_filters_updated', patch: { tab } });
   writeStoredUnifiedTab(tab);
 }
 
@@ -90,7 +73,8 @@ export function setUnifiedFilterTab(tab: UnifiedFilterTab): void {
 export function syncTopbarHostAgent(): void {
   const el = $('rs-topbar-host-agent');
   if (!el) return;
-  const hostName = (el.dataset.hostName || unifiedPayload?.self_host_name || '').trim();
+  const payload = getUnifiedPayload();
+  const hostName = (el.dataset.hostName || payload?.self_host_name || '').trim();
   const active = state.agents.find((a) => a.id === state.activeAgentId);
   const base = (active?.label || active?.name || state.activeAgentId || '').trim();
   const agent = active?.remote_host_name ? `${base} (via ${active.remote_host_name})` : base;
@@ -120,7 +104,7 @@ function appendFilterChip(
 }
 
 function renderFilterPopoverControls(): void {
-  const payload = unifiedPayload;
+  const { unifiedPayload: payload, unifiedFilters: filters } = getSessionStoreState();
   const hostsWrap = $('rs-filter-hosts-wrap');
   const hostChips = $('rs-filter-host-chips');
   if (hostsWrap && hostChips) {
@@ -129,7 +113,7 @@ function renderFilterPopoverControls(): void {
     if (showHosts && payload) {
       hostChips.innerHTML = '';
       appendFilterChip(hostChips, 'All hosts', filters.hostId === null, () => {
-        filters.hostId = null;
+        dispatchSessionAction({ type: 'unified_filters_updated', patch: { hostId: null } });
       });
       for (const h of payload.hosts) {
         const attrs: Record<string, string> = { 'data-host-id': h.host_id };
@@ -139,7 +123,11 @@ function renderFilterPopoverControls(): void {
           h.is_self ? `${h.host_name} (this)` : h.host_name,
           filters.hostId === h.host_id,
           () => {
-            filters.hostId = filters.hostId === h.host_id ? null : h.host_id;
+            const cur = getUnifiedFilters().hostId;
+            dispatchSessionAction({
+              type: 'unified_filters_updated',
+              patch: { hostId: cur === h.host_id ? null : h.host_id },
+            });
           },
           attrs,
         );
@@ -158,7 +146,7 @@ function renderFilterPopoverControls(): void {
     if (showAgents) {
       agentChips.innerHTML = '';
       appendFilterChip(agentChips, 'All agents', filters.agentId === null, () => {
-        filters.agentId = null;
+        dispatchSessionAction({ type: 'unified_filters_updated', patch: { agentId: null } });
       });
       for (const a of agents) {
         appendFilterChip(
@@ -166,7 +154,11 @@ function renderFilterPopoverControls(): void {
           a.label,
           filters.agentId === a.id,
           () => {
-            filters.agentId = filters.agentId === a.id ? null : a.id;
+            const cur = getUnifiedFilters().agentId;
+            dispatchSessionAction({
+              type: 'unified_filters_updated',
+              patch: { agentId: cur === a.id ? null : a.id },
+            });
           },
           { 'data-agent-id': a.id },
         );
@@ -176,6 +168,7 @@ function renderFilterPopoverControls(): void {
 }
 
 export function syncFilterUi(): void {
+  const filters = getUnifiedFilters();
   const badge = $('rs-menu-filter-badge');
   const resetBtn = $('rs-filter-reset-btn');
   const filterBtn = $('rs-menu-filter-btn');
@@ -192,59 +185,57 @@ export function syncFilterUi(): void {
 }
 
 export function refreshUnifiedSessions(opts?: { force?: boolean }): Promise<void> {
-  const includeArchived = Boolean(filters.includeArchived);
+  const includeArchived = Boolean(getUnifiedFilters().includeArchived);
   const resetGen = getCatalogRevResetGen();
   const ws = state.ws;
-  if (
-    unifiedInFlight && !opts?.force &&
-    unifiedInFlight.includeArchived === includeArchived &&
-    unifiedInFlight.resetGen === resetGen &&
-    unifiedInFlight.ws === ws
-  ) {
-    return unifiedInFlight.promise;
-  }
-  const gen = ++unifiedFetchGen;
-  const activeTurnsSeqAtFetch = state.activeTurnsSeq || 0;
-  const activeTurnsSyncedSeqAtFetch = state.activeTurnsSyncedSeq || 0;
-  const isStaleFetch = (): boolean =>
-    gen !== unifiedFetchGen || state.ws !== ws || getCatalogRevResetGen() !== resetGen;
-  const markUnsupportedIfEmpty = (): void => {
-    if (!unifiedPayload) {
-      unifiedFetchStatus = 'unsupported';
-      appHooks.renderSessions();
-    }
-  };
-  if (!unifiedPayload && unifiedFetchStatus === 'idle') unifiedFetchStatus = 'loading';
-  const promise = (async (): Promise<void> => {
-    try {
-      const raw = await apiGet<unknown>(
-        `/api/fleet/sessions?limit=60&include_archived=${includeArchived ? 'true' : 'false'}`,
-      );
-      if (isStaleFetch()) return;
-      const parsed = parseFleetSessionsPayload(raw);
-      if (!parsed) return markUnsupportedIfEmpty();
-      if (!acceptFleetResponseRev(parseCatalogRev(parsed.catalog_rev), resetGen)) return;
-      unifiedPayload = remoteMetaQueue.applyPendingOverrides(parsed);
-      unifiedPayloadActiveTurnsSeq = activeTurnsSeqAtFetch;
-      unifiedPayloadSyncedSeq = activeTurnsSyncedSeqAtFetch;
-      unifiedFetchStatus = 'ready';
-      syncFilterUi();
-      syncTopbarHostAgent();
-      appHooks.renderSessions();
-    } catch {
-      if (isStaleFetch()) return;
-      markUnsupportedIfEmpty();
-    } finally {
-      if (gen === unifiedFetchGen) unifiedInFlight = null;
-    }
-  })();
-  unifiedInFlight = { promise, includeArchived, resetGen, ws };
-  return promise;
+  const scopeKey = `${getWsScopeId(ws)}:${resetGen}:${includeArchived ? '1' : '0'}`;
+  return sessionEffects.runLatestOrReuse(
+    EFFECT_SLOTS.UNIFIED_SESSIONS,
+    scopeKey,
+    opts,
+    async (ctx): Promise<void> => {
+      const storeBefore = getSessionStoreState();
+      const turnsRevAtFetch = storeBefore.activeTurnsRev;
+      const syncedRevAtFetch = storeBefore.activeTurnsSyncedRev;
+      const isStaleFetch = (): boolean =>
+        !ctx.isCurrent() || state.ws !== ws || getCatalogRevResetGen() !== resetGen;
+      const markUnsupportedIfEmpty = (): void => {
+        if (!getUnifiedPayload()) {
+          dispatchSessionAction({ type: 'unified_fetch_unsupported' });
+          appHooks.renderSessions();
+        }
+      };
+      dispatchSessionAction({ type: 'unified_fetch_started' });
+      try {
+        const raw = await apiGet<unknown>(
+          `/api/fleet/sessions?limit=60&include_archived=${includeArchived ? 'true' : 'false'}`,
+          { signal: ctx.signal },
+        );
+        if (isStaleFetch()) return;
+        const parsed = parseFleetSessionsPayload(raw);
+        if (!parsed) return markUnsupportedIfEmpty();
+        if (!acceptFleetResponseRev(parseCatalogRev(parsed.catalog_rev), resetGen)) return;
+        dispatchSessionAction({
+          type: 'unified_payload_loaded',
+          payload: remoteMetaQueue.applyPendingOverrides(parsed),
+          turnsRev: turnsRevAtFetch,
+          syncedRev: syncedRevAtFetch,
+        });
+        syncFilterUi();
+        syncTopbarHostAgent();
+        appHooks.renderSessions();
+      } catch {
+        if (isStaleFetch()) return;
+        markUnsupportedIfEmpty();
+      }
+    },
+  );
 }
 
 /** Renders the unified cross-host + cross-agent session list into `list`. Returns true if rendered. */
 export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
-  const payload = unifiedPayload;
+  const { unifiedPayload: payload, unifiedFetchStatus, unifiedFilters: filters } =
+    getSessionStoreState();
   if (!payload) {
     // While the initial cross-host fetch is in flight, hold the loading placeholder instead of
     // flashing the legacy single-host/single-agent list before swapping it out a second later.
@@ -305,13 +296,15 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
 }
 
 function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedSessionRecord[] {
+  const snap = getSessionStoreState();
+  const unifiedPayload = snap.unifiedPayload;
   const activeAgent = state.activeAgentId || '';
   const isActiveTurnsAuth = Boolean(
-    state.ws?.readyState === WebSocket.OPEN && state.activeTurnsSynced &&
-      (state.activeTurnsSyncedSeq || 0) > unifiedPayloadSyncedSeq,
+    state.ws?.readyState === WebSocket.OPEN && snap.activeTurnsSynced &&
+      snap.activeTurnsSyncedRev > snap.unifiedPayloadSyncedRev,
   );
   const wasClearedAfterFleetFetch = (sid: string): boolean =>
-    (state.clearedActiveTurnsAt.get(sid) ?? 0) > unifiedPayloadActiveTurnsSeq;
+    (state.clearedActiveTurnsAt.get(sid) ?? 0) > snap.unifiedPayloadTurnsRev;
   const seenSelf = new Set<string>();
   const updated = items.map((item) => {
     if (!item.is_self) return item;
@@ -375,12 +368,12 @@ function overlayLocalLiveState(items: readonly UnifiedSessionRecord[]): UnifiedS
 }
 
 const remoteMetaQueueHost: RemoteMetaQueueHost = {
-  getPayload: () => unifiedPayload,
+  getPayload: () => getUnifiedPayload(),
   setPayload: (next) => {
-    unifiedPayload = next;
+    dispatchSessionAction({ type: 'unified_payload_patched', payload: next });
   },
   invalidatePendingRefresh: () => {
-    if (unifiedInFlight) invalidateUnifiedRefresh();
+    if (sessionEffects.isInFlight(EFFECT_SLOTS.UNIFIED_SESSIONS)) invalidateUnifiedRefresh();
   },
   renderSessions: () => appHooks.renderSessions(),
   refreshForce: () => {
@@ -460,10 +453,11 @@ export function handleUnifiedRowSelection(row: HTMLElement, ev: MouseEvent | Eve
 export function initUnifiedMenu(): void {
   if (menuInitialized || typeof document === 'undefined') return;
   menuInitialized = true;
-  filters.tab = readStoredUnifiedTab();
-  state.filter = filters.tab;
+  const storedTab = readStoredUnifiedTab();
+  dispatchSessionAction({ type: 'unified_filters_updated', patch: { tab: storedTab } });
+  state.filter = storedTab;
   $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip[data-filter]').forEach((c) => {
-    c.classList.toggle('active', c.dataset.filter === filters.tab);
+    c.classList.toggle('active', c.dataset.filter === storedTab);
   });
   const filterBtn = $('rs-menu-filter-btn');
   const popover = $('rs-menu-filter-popover');
@@ -479,15 +473,16 @@ export function initUnifiedMenu(): void {
   });
 
   archivedCb?.addEventListener('change', () => {
-    filters.includeArchived = Boolean(archivedCb.checked);
+    dispatchSessionAction({
+      type: 'unified_filters_updated',
+      patch: { includeArchived: Boolean(archivedCb.checked) },
+    });
     syncFilterUi();
     void refreshUnifiedSessions();
   });
 
   resetBtn?.addEventListener('click', () => {
-    filters.hostId = null;
-    filters.agentId = null;
-    filters.includeArchived = false;
+    dispatchSessionAction({ type: 'unified_filters_reset_advanced' });
     syncFilterUi();
     void refreshUnifiedSessions();
   });

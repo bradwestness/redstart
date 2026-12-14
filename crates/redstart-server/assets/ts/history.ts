@@ -3,10 +3,12 @@ import { apiGet, apiPost, rpcCall } from '@rs/api';
 import { acceptSnapshotResponseRev, beginSnapshotSession, parseCatalogRev } from '@rs/catalog_rev';
 import { extractConfigOptions } from '@rs/config_popover';
 import { $, CONCISE_MODE_SYSTEM_PROMPT, getBasePrefix, getErrorMessage, isRecord } from '@rs/dom';
+import { isAbortError } from '@rs/effect_slots';
 import { applyInlineAvailableCommands, attachPendingElicitations } from '@rs/elicitation';
 import * as interactive from '@rs/interactive_state';
 import { hydratePendingInteractiveFromSnapshot } from '@rs/phase3';
 import * as plan from '@rs/plan';
+import * as ss from '@rs/session_store';
 import * as sessions from '@rs/sessions';
 import * as snap from '@rs/snapshot_merge';
 import * as st from '@rs/state';
@@ -77,7 +79,7 @@ function prepareTransition(): void {
   plan.saveCurrentDraft();
   plan.saveSessionCache();
   appHooks.ttsStop();
-  state.silentSnapshotPending = false;
+  ss.sessionEffects.cancel(ss.EFFECT_SLOTS.SILENT_SNAPSHOT);
 }
 
 function applySessionCwd(nextCwd: string | null | undefined): void {
@@ -153,7 +155,7 @@ export async function selectSession(
     : sessions.normalizeSession(rawSession);
   if (!s?.sessionId) return;
   prepareTransition();
-  const seq = ++state.loadSeq;
+  const loadGen = ss.dispatchSessionAction({ type: 'session_transition_started' }).loadGen;
   const ws = state.ws;
   const { sessionId: sid, cwd, title } = s;
   state.sessionId = sid;
@@ -222,15 +224,21 @@ export async function selectSession(
     if (bar) bar.hidden = false;
   }
   const preFetchPending = interactive.snapshotPendingInteractiveIds(sid);
-  const activeSeqBefore = state.activeTurnsSeq || 0;
-  const wsSeqBefore = state.wsLiveEventSeq || 0;
-  const openPromise = (async (): Promise<void> => {
+  const { activeTurnsRev: activeRevBefore, wsLiveEventRev: wsRevBefore } = ss
+    .getSessionStoreState();
+  const openPromise = ss.sessionEffects.runLatest(ss.EFFECT_SLOTS.SESSION_OPEN, async (ctx) => {
     let openErr: unknown = null;
     const snapshot = await apiPost<SessionSnapshotResponse>(
       `/api/sessions/${encodeURIComponent(sid)}/open`,
       { agent_id: state.activeAgentId || null, cwd: state.cwd, mcp_servers: getDefaultMcp() },
-    ).catch((err) => ((openErr = err), null));
-    if (seq !== state.loadSeq || state.ws !== ws) return;
+      { signal: ctx.signal },
+    ).catch((err) => {
+      if (!isAbortError(err)) openErr = err;
+      return null;
+    });
+    if (!ctx.isCurrent() || loadGen !== ss.getSessionStoreState().loadGen || state.ws !== ws) {
+      return;
+    }
     if (snapshot && !acceptSnapshotResponseRev(sid, parseCatalogRev(snapshot.catalog_rev))) return;
     if (snapshot?.cwd && snapshot.cwd.trim() && snapshot.cwd !== state.cwd) {
       applySessionCwd(snapshot.cwd);
@@ -279,8 +287,9 @@ export async function selectSession(
     }
     renderUsagePill();
     tl?.classList.remove('is-loading');
-    const activeTurnsChanged = (state.activeTurnsSeq || 0) !== activeSeqBefore;
-    const hadLiveWs = (state.wsLiveEventSeq || 0) !== wsSeqBefore;
+    const storeAfter = ss.getSessionStoreState();
+    const activeTurnsChanged = storeAfter.activeTurnsRev !== activeRevBefore;
+    const hadLiveWs = storeAfter.wsLiveEventRev !== wsRevBefore;
     const liveTurn = state.activeTurns.get(sid) || null;
     const activeTurn = activeTurnsChanged
       ? liveTurn
@@ -327,7 +336,7 @@ export async function selectSession(
     plan.saveSessionCache();
     void appHooks.refreshInspector();
     appHooks.refreshAttentionInbox();
-  })();
+  });
   state.openSessionPromise = openPromise;
   try {
     await openPromise;
@@ -339,7 +348,7 @@ export async function selectSession(
 export async function startNewSession(targetCwd?: string | null): Promise<string | null> {
   prepareTransition();
   const nextCwd = typeof targetCwd === 'string' && targetCwd.trim() ? targetCwd.trim() : state.cwd;
-  const startLoadSeq = state.loadSeq;
+  const startLoadGen = ss.getSessionStoreState().loadGen;
   const ws = state.ws;
   const newParams: Record<string, unknown> = { cwd: nextCwd, mcpServers: getDefaultMcp() };
   if (appHooks.isConciseModeEnabled()) {
@@ -352,7 +361,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
     newId = isRecord(res) ? (asStr(res.sessionId) || asStr(res.id)) : '';
     if (!newId) throw new Error('Server did not return a session ID');
   } catch (err) {
-    if (startLoadSeq === state.loadSeq && state.ws === ws) {
+    if (startLoadGen === ss.getSessionStoreState().loadGen && state.ws === ws) {
       showNoticeIfNotDisconnect('New session failed', err, 'Could not start session');
       if (!state.openSessionPromise) {
         const titleEl = $('rs-session-title');
@@ -368,8 +377,11 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
     }
     return null;
   }
-  if (startLoadSeq !== state.loadSeq || state.ws !== ws) return null;
-  const seq = ++state.loadSeq;
+  if (startLoadGen !== ss.getSessionStoreState().loadGen || state.ws !== ws) return null;
+  state.openSessionPromise = null;
+  ss.sessionEffects.cancel(ss.EFFECT_SLOTS.SESSION_OPEN);
+  ss.sessionEffects.cancel(ss.EFFECT_SLOTS.SILENT_SNAPSHOT);
+  const loadGen = ss.dispatchSessionAction({ type: 'session_transition_started' }).loadGen;
   clearReplayState();
   applySessionCwd(nextCwd);
   tlView.setLiveActivity(null);
@@ -394,103 +406,94 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
   }, true);
   persistActive(newId);
   await sessions.refreshSessions(true);
-  if (seq !== state.loadSeq || state.ws !== ws) return newId;
+  if (loadGen !== ss.getSessionStoreState().loadGen || state.ws !== ws) return newId;
   tlView.renderTimeline(true);
   void appHooks.refreshInspector();
   return newId;
 }
 
-export async function refreshCurrentSessionSnapshotSilently(): Promise<void> {
-  if (!state.sessionId || state.isReplaying || !isWsOpen(state.ws)) return;
-  const ws = state.ws;
-  if (state.silentSnapshotInFlight) {
-    state.silentSnapshotPending = true;
-    return;
-  }
-  const { sessionId: sid, loadSeq: seq } = state;
-  const wsSeq = state.wsLiveEventSeq || 0;
-  const activeSeq = state.activeTurnsSeq || 0;
-  const q = state.activeAgentId ? `?agent=${encodeURIComponent(state.activeAgentId)}` : '';
-  state.silentSnapshotInFlight = true;
-  state.silentSnapshotPending = false;
-  try {
-    const preFetchPending = interactive.snapshotPendingInteractiveIds(sid);
-    const snapshot = await apiGet<SessionSnapshotResponse | null>(
-      `/api/sessions/${encodeURIComponent(sid)}/snapshot${q}`,
-    );
-    if (
-      !snapshot || state.sessionId !== sid || state.loadSeq !== seq || state.isReplaying ||
-      state.ws !== ws || !isWsOpen(ws) ||
-      !acceptSnapshotResponseRev(sid, parseCatalogRev(snapshot.catalog_rev))
-    ) return;
-    const hadLiveWs = (state.wsLiveEventSeq || 0) !== wsSeq;
-    const activeTurnsChanged = (state.activeTurnsSeq || 0) !== activeSeq;
-    const hasLocalPrompt = state.localPromptSessions.has(sid);
-    const prevCompleted = telemetry.countCompletedAssistantTurns(state.items, state.isGenerating);
-    telemetry.ensureTurnTelemetryAnchor(sid, prevCompleted);
-    let changed = false;
-    if (!hadLiveWs && !hasLocalPrompt) {
-      const pruned = hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending);
-      const snapItems = parseSnapshotItems(snapshot.items);
-      const eph = snap.extractAnchoredEphemerals(state.items);
-      const merged = attachPending(
-        snap.reinsertAnchoredDividers(
-          snap.appendLiveDeltaItems(snapItems, eph.others),
-          eph.dividers,
-        ),
-        sid,
+export function refreshCurrentSessionSnapshotSilently(): Promise<void> {
+  if (!state.sessionId || state.isReplaying || !isWsOpen(state.ws)) return Promise.resolve();
+  return ss.sessionEffects.runCoalesced(ss.EFFECT_SLOTS.SILENT_SNAPSHOT, async (ctx) => {
+    if (!state.sessionId || state.isReplaying || !isWsOpen(state.ws) || !ctx.isCurrent()) return;
+    const ws = state.ws;
+    const sid = state.sessionId;
+    const { loadGen, wsLiveEventRev: wsRev, activeTurnsRev: activeRev } = ss.getSessionStoreState();
+    const q = state.activeAgentId ? `?agent=${encodeURIComponent(state.activeAgentId)}` : '';
+    try {
+      const preFetchPending = interactive.snapshotPendingInteractiveIds(sid);
+      const snapshot = await apiGet<SessionSnapshotResponse | null>(
+        `/api/sessions/${encodeURIComponent(sid)}/snapshot${q}`,
+        { signal: ctx.signal },
       );
-      if (snap.shouldApplySilentSnapshotItems(state.items, merged)) {
-        state.items = merged;
-        changed = true;
-      } else if (state.items.length) {
-        const next = attachPending(
-          interactive.filterPrunedInteractiveItems(state.items, pruned, sid),
+      if (
+        !ctx.isCurrent() || !snapshot || state.sessionId !== sid ||
+        ss.getSessionStoreState().loadGen !== loadGen || state.isReplaying ||
+        state.ws !== ws || !isWsOpen(ws) ||
+        !acceptSnapshotResponseRev(sid, parseCatalogRev(snapshot.catalog_rev))
+      ) return;
+      const snapAfter = ss.getSessionStoreState();
+      const hadLiveWs = snapAfter.wsLiveEventRev !== wsRev;
+      const activeTurnsChanged = snapAfter.activeTurnsRev !== activeRev;
+      const hasLocalPrompt = state.localPromptSessions.has(sid);
+      const prevCompleted = telemetry.countCompletedAssistantTurns(state.items, state.isGenerating);
+      telemetry.ensureTurnTelemetryAnchor(sid, prevCompleted);
+      let changed = false;
+      if (!hadLiveWs && !hasLocalPrompt) {
+        const pruned = hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending);
+        const snapItems = parseSnapshotItems(snapshot.items);
+        const eph = snap.extractAnchoredEphemerals(state.items);
+        const merged = attachPending(
+          snap.reinsertAnchoredDividers(
+            snap.appendLiveDeltaItems(snapItems, eph.others),
+            eph.dividers,
+          ),
           sid,
         );
-        if (snap.silentSnapshotSignature(next) !== snap.silentSnapshotSignature(state.items)) {
-          state.items = next;
+        if (snap.shouldApplySilentSnapshotItems(state.items, merged)) {
+          state.items = merged;
           changed = true;
+        } else if (state.items.length) {
+          const next = attachPending(
+            interactive.filterPrunedInteractiveItems(state.items, pruned, sid),
+            sid,
+          );
+          if (snap.silentSnapshotSignature(next) !== snap.silentSnapshotSignature(state.items)) {
+            state.items = next;
+            changed = true;
+          }
+        }
+        const nextPlan = parseSnapshotPlan(snapshot.plan);
+        if (nextPlan.length) plan.applyPlanSteps(nextPlan);
+        if (snapshot.usage) {
+          applyUsageUpdate(snapshot.usage);
+          renderUsagePill();
         }
       }
-      const nextPlan = parseSnapshotPlan(snapshot.plan);
-      if (nextPlan.length) plan.applyPlanSteps(nextPlan);
-      if (snapshot.usage) {
-        applyUsageUpdate(snapshot.usage);
-        renderUsagePill();
+      if (snapshot.active_turn) {
+        if (!activeTurnsChanged && !hadLiveWs && !hasLocalPrompt) {
+          activateTurn(sid, snapshot.active_turn);
+        }
+      } else if (!hasLocalPrompt && !hadLiveWs && !activeTurnsChanged && !hasPendingInput(sid)) {
+        if (state.activeTurns.has(sid)) plan.clearSessionActiveTurn(sid);
+        tlView.setLiveActivity(null);
       }
-    }
-    if (snapshot.active_turn) {
-      if (!activeTurnsChanged && !hadLiveWs && !hasLocalPrompt) {
-        activateTurn(sid, snapshot.active_turn);
+      if (
+        telemetry.needsSessionTelemetryRefresh(
+          sid,
+          prevCompleted,
+          telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
+        )
+      ) void telemetry.fetchSessionTelemetry(sid);
+      if (changed) {
+        st.scheduleRenderTimeline();
+        plan.saveSessionCache();
       }
-    } else if (!hasLocalPrompt && !hadLiveWs && !activeTurnsChanged && !hasPendingInput(sid)) {
-      if (state.activeTurns.has(sid)) plan.clearSessionActiveTurn(sid);
-      tlView.setLiveActivity(null);
+      appHooks.syncComposerActionButton();
+    } catch {
+      /* ignore transient silent refresh errors */
     }
-    if (
-      telemetry.needsSessionTelemetryRefresh(
-        sid,
-        prevCompleted,
-        telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
-      )
-    ) void telemetry.fetchSessionTelemetry(sid);
-    if (changed) {
-      st.scheduleRenderTimeline();
-      plan.saveSessionCache();
-    }
-    appHooks.syncComposerActionButton();
-  } catch {
-    /* ignore transient silent refresh errors */
-  } finally {
-    state.silentSnapshotInFlight = false;
-    if (state.silentSnapshotPending) {
-      state.silentSnapshotPending = false;
-      if (state.sessionId && !state.isReplaying && isWsOpen(state.ws)) {
-        void refreshCurrentSessionSnapshotSilently();
-      }
-    }
-  }
+  });
 }
 
 Object.assign(appHooks, { selectSession, startNewSession, refreshCurrentSessionSnapshotSilently });

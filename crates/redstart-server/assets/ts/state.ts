@@ -1,6 +1,7 @@
 /** Strongly-typed global Web UI state store and cross-module callback registry. */
 import { $, getDefaultCwd, getShellEl, isRecord } from '@rs/dom';
 import { applyOpenWorkspaceInspectorClasses } from '@rs/panel_resizers';
+import { resetSessionStore } from '@rs/session_store';
 import type {
   AuthRequiredTimelineItem,
   ConfigOption,
@@ -261,14 +262,9 @@ export function createInitialState(): WebState {
     serverUpdateBusy: false,
     serverUpdateAvailable: false,
     queueFetchSeq: new Map(),
-    refreshSessionsSeq: 0,
     activeTurnsTimer: null,
-    activeTurnsSeq: 0,
-    activeTurnsSynced: false,
-    activeTurnsSyncedSeq: 0,
     clearedActiveTurnsAt: new Map(),
     lastActiveTurnsSig: '',
-    wsLiveEventSeq: 0,
     openSessionPromise: null,
     reconnectSendPromise: null,
     ws: null,
@@ -276,7 +272,6 @@ export function createInitialState(): WebState {
     pendingRpc: new Map(),
     isReplaying: false,
     renderRaf: null,
-    loadSeq: 0,
     savedState: {
       active_agent_id: null,
       active_session_id: null,
@@ -291,6 +286,7 @@ export const state: WebState = createInitialState();
 export function resetState(): void {
   if (state.activeTurnsTimer !== null) clearTimeout(state.activeTurnsTimer);
   Object.assign(state, createInitialState());
+  resetSessionStore();
 }
 
 export function hasDraftForAgent(

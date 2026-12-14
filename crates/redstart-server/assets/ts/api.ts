@@ -1,5 +1,6 @@
 /** HTTP / WebSocket transport, token auth helpers, and authenticated image loading. */
 import { getBasePrefix, getToken, isRecord } from '@rs/dom';
+import { isAbortError } from '@rs/effect_slots';
 import { appHooks, state } from '@rs/state';
 import type { RpcErrorLike } from '@rs/types';
 
@@ -42,10 +43,16 @@ export class ApiHttpError extends Error {
   }
 }
 
-async function readApiError(res: Response): Promise<ApiHttpError> {
+async function readApiError(res: Response, signal?: AbortSignal): Promise<ApiHttpError> {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
   let detail = '';
   try {
     const raw = (await res.text()).trim();
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
     if (raw) {
       try {
         const parsed: unknown = JSON.parse(raw);
@@ -56,23 +63,39 @@ async function readApiError(res: Response): Promise<ApiHttpError> {
         if (raw.length <= 300 && !raw.startsWith('<')) detail = raw;
       }
     }
-  } catch { /* ignore response body read errors */ }
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) throw err;
+    /* ignore non-abort response body read errors */
+  }
   return new ApiHttpError(res.status, detail || `${res.status}`);
 }
 
-async function defaultApiGet<T = unknown>(path: string): Promise<T> {
-  const res = await fetch(getBasePrefix() + path, { headers: authHeaders() });
-  if (!res.ok) throw await readApiError(res);
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+}
+
+async function defaultApiGet<T = unknown>(path: string, options?: ApiRequestOptions): Promise<T> {
+  const init: RequestInit = options?.signal
+    ? { headers: authHeaders(), signal: options.signal }
+    : { headers: authHeaders() };
+  const res = await fetch(getBasePrefix() + path, init);
+  if (!res.ok) throw await readApiError(res, options?.signal);
   return (await res.json()) as T;
 }
 
-async function defaultApiPost<T = unknown>(path: string, body: unknown): Promise<T | null> {
-  const res = await fetch(getBasePrefix() + path, {
+async function defaultApiPost<T = unknown>(
+  path: string,
+  body: unknown,
+  options?: ApiRequestOptions,
+): Promise<T | null> {
+  const init: RequestInit = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
-  });
-  if (!res.ok) throw await readApiError(res);
+    ...(options?.signal ? { signal: options.signal } : {}),
+  };
+  const res = await fetch(getBasePrefix() + path, init);
+  if (!res.ok) throw await readApiError(res, options?.signal);
   const txt = await res.text();
   return txt ? (JSON.parse(txt) as T) : null;
 }
@@ -87,6 +110,13 @@ function defaultRpcCall<T = unknown>(
       return;
     }
     const id = state.rpcId++;
+    let wirePayload: string;
+    try {
+      wirePayload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
     const sessionId = isRecord(params) && typeof params.sessionId === 'string'
       ? params.sessionId
       : null;
@@ -95,13 +125,22 @@ function defaultRpcCall<T = unknown>(
       reject,
       sessionId,
     });
-    state.ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    try {
+      state.ws.send(wirePayload);
+    } catch (err) {
+      state.pendingRpc.delete(id);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
 export interface ApiClient {
-  get: <T = unknown>(path: string) => Promise<T>;
-  post: <T = unknown>(path: string, body: unknown) => Promise<T | null>;
+  get: <T = unknown>(path: string, options?: ApiRequestOptions) => Promise<T>;
+  post: <T = unknown>(
+    path: string,
+    body: unknown,
+    options?: ApiRequestOptions,
+  ) => Promise<T | null>;
   rpcCall: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 }
 
@@ -117,12 +156,16 @@ export function resetApiClient(): void {
   apiClient.rpcCall = defaultRpcCall;
 }
 
-export function apiGet<T = unknown>(path: string): Promise<T> {
-  return apiClient.get<T>(path);
+export function apiGet<T = unknown>(path: string, options?: ApiRequestOptions): Promise<T> {
+  return apiClient.get<T>(path, options);
 }
 
-export function apiPost<T = unknown>(path: string, body: unknown): Promise<T | null> {
-  return apiClient.post<T>(path, body);
+export function apiPost<T = unknown>(
+  path: string,
+  body: unknown,
+  options?: ApiRequestOptions,
+): Promise<T | null> {
+  return apiClient.post<T>(path, body, options);
 }
 
 export function rpcCall<T = unknown>(

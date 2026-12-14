@@ -1,6 +1,7 @@
 /** Per-session serialized remote metadata mutations with optimistic patching and rollback. */
 import { apiPost } from '@rs/api';
 import { getErrorMessage } from '@rs/dom';
+import { KeyedFifoQueue } from '@rs/effect_slots';
 import type { SessionMetaRecord } from '@rs/types';
 import type { FleetSessionsPayload } from '@rs/unified_menu_logic';
 
@@ -16,7 +17,6 @@ export interface RemoteMetaSeqState {
 }
 
 interface RemoteMetaKeyState extends RemoteMetaSeqState {
-  tail: Promise<void>;
   confirmedPinned?: boolean;
   confirmedArchived?: boolean;
   pendingPinned?: boolean;
@@ -95,11 +95,11 @@ export function resolveRemoteMetaRollbackPatch(
 }
 
 export class RemoteSessionMetaQueue {
-  private epoch = 0;
+  private readonly queue = new KeyedFifoQueue();
   private readonly states = new Map<string, RemoteMetaKeyState>();
 
   reset(): void {
-    this.epoch += 1;
+    this.queue.reset();
     this.states.clear();
   }
 
@@ -144,7 +144,6 @@ export class RemoteSessionMetaQueue {
     if (!cleanHost || !cleanSid || (patch.pinned === undefined && patch.archived === undefined)) {
       return false;
     }
-    const epoch = this.epoch;
     const key = `${cleanHost}\0${cleanSid}`;
     let entry = this.states.get(key);
     if (!entry) {
@@ -152,7 +151,6 @@ export class RemoteSessionMetaQueue {
         (item) => !item.is_self && item.host_id === cleanHost && item.session_id === cleanSid,
       );
       entry = {
-        tail: Promise.resolve(),
         latestSeq: 0,
         pinnedSeq: 0,
         archivedSeq: 0,
@@ -177,71 +175,73 @@ export class RemoteSessionMetaQueue {
       this.applyPatch(host, cleanHost, cleanSid, patch);
     }
 
-    const prevTail = entry.tail;
-    let resolveTail!: () => void;
-    const nextTail = new Promise<void>((resolve) => {
-      resolveTail = resolve;
-    });
-    entry.tail = nextTail;
-
-    let shouldRefresh = false;
-    try {
-      await prevTail;
-      if (epoch !== this.epoch) return false;
-      const res = await apiPost<SessionMetaRecord>('/api/fleet/sessions/meta', {
-        host_id: cleanHost,
-        session_id: cleanSid,
-        ...patch,
-      });
-      if (epoch !== this.epoch) return false;
-      if (res) {
-        if (typeof res.pinned === 'boolean') entry.confirmedPinned = res.pinned;
-        else if (patch.pinned !== undefined) entry.confirmedPinned = patch.pinned;
-        if (typeof res.archived === 'boolean') entry.confirmedArchived = res.archived;
-        else if (patch.archived !== undefined) entry.confirmedArchived = patch.archived;
-        const successPatch = resolveRemoteMetaSuccessPatch(res, patch, seq, entry);
-        if (successPatch.pinned !== undefined) entry.pendingPinned = successPatch.pinned;
-        if (successPatch.archived !== undefined) entry.pendingArchived = successPatch.archived;
-        if (entry.latestSeq === seq) host.invalidatePendingRefresh();
-        this.applyPatch(host, cleanHost, cleanSid, successPatch);
-      } else {
-        if (patch.pinned !== undefined) entry.confirmedPinned = patch.pinned;
-        if (patch.archived !== undefined) entry.confirmedArchived = patch.archived;
-        if (entry.latestSeq === seq) host.invalidatePendingRefresh();
-      }
-      shouldRefresh = entry.latestSeq === seq;
-      return true;
-    } catch (err) {
-      if (epoch === this.epoch) {
-        const rollbackPatch = resolveRemoteMetaRollbackPatch(
-          patch,
-          { pinned: entry.confirmedPinned, archived: entry.confirmedArchived },
-          seq,
-          entry,
-        );
-        if (patch.pinned !== undefined && entry.pinnedSeq === seq) {
-          entry.pendingPinned = undefined;
+    const activeEntry = entry;
+    return await this.queue.enqueue(
+      key,
+      async (ctx): Promise<boolean> => {
+        let shouldRefresh = false;
+        try {
+          const res = await apiPost<SessionMetaRecord>('/api/fleet/sessions/meta', {
+            host_id: cleanHost,
+            session_id: cleanSid,
+            ...patch,
+          });
+          if (!ctx.isCurrent()) return false;
+          if (res) {
+            if (typeof res.pinned === 'boolean') activeEntry.confirmedPinned = res.pinned;
+            else if (patch.pinned !== undefined) activeEntry.confirmedPinned = patch.pinned;
+            if (typeof res.archived === 'boolean') activeEntry.confirmedArchived = res.archived;
+            else if (patch.archived !== undefined) activeEntry.confirmedArchived = patch.archived;
+            const successPatch = resolveRemoteMetaSuccessPatch(res, patch, seq, activeEntry);
+            if (successPatch.pinned !== undefined) activeEntry.pendingPinned = successPatch.pinned;
+            if (successPatch.archived !== undefined) {
+              activeEntry.pendingArchived = successPatch.archived;
+            }
+            if (activeEntry.latestSeq === seq) host.invalidatePendingRefresh();
+            this.applyPatch(host, cleanHost, cleanSid, successPatch);
+          } else {
+            if (patch.pinned !== undefined) activeEntry.confirmedPinned = patch.pinned;
+            if (patch.archived !== undefined) activeEntry.confirmedArchived = patch.archived;
+            if (activeEntry.latestSeq === seq) host.invalidatePendingRefresh();
+          }
+          shouldRefresh = activeEntry.latestSeq === seq;
+          return true;
+        } catch (err) {
+          if (ctx.isCurrent()) {
+            const rollbackPatch = resolveRemoteMetaRollbackPatch(
+              patch,
+              { pinned: activeEntry.confirmedPinned, archived: activeEntry.confirmedArchived },
+              seq,
+              activeEntry,
+            );
+            if (patch.pinned !== undefined && activeEntry.pinnedSeq === seq) {
+              activeEntry.pendingPinned = undefined;
+            }
+            if (patch.archived !== undefined && activeEntry.archivedSeq === seq) {
+              activeEntry.pendingArchived = undefined;
+            }
+            if (activeEntry.latestSeq === seq) host.invalidatePendingRefresh();
+            this.applyPatch(host, cleanHost, cleanSid, rollbackPatch);
+            host.showNotice(
+              `Could not update remote session: ${getErrorMessage(err, 'peer unavailable')}`,
+              4500,
+            );
+            shouldRefresh = activeEntry.latestSeq === seq;
+          }
+          return false;
+        } finally {
+          if (
+            ctx.isCurrent() && this.states.get(key) === activeEntry &&
+            activeEntry.latestSeq === seq
+          ) {
+            this.states.delete(key);
+          }
+          if (shouldRefresh && ctx.isCurrent() && this.states.size === 0) {
+            host.refreshForce();
+          }
         }
-        if (patch.archived !== undefined && entry.archivedSeq === seq) {
-          entry.pendingArchived = undefined;
-        }
-        if (entry.latestSeq === seq) host.invalidatePendingRefresh();
-        this.applyPatch(host, cleanHost, cleanSid, rollbackPatch);
-        host.showNotice(
-          `Could not update remote session: ${getErrorMessage(err, 'peer unavailable')}`,
-          4500,
-        );
-        shouldRefresh = entry.latestSeq === seq;
-      }
-      return false;
-    } finally {
-      resolveTail();
-      if (epoch === this.epoch && this.states.get(key) === entry && entry.tail === nextTail) {
-        this.states.delete(key);
-      }
-      if (shouldRefresh && epoch === this.epoch && this.states.size === 0) {
-        host.refreshForce();
-      }
-    }
+      },
+      () => false,
+    );
   }
 }

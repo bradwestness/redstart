@@ -11,6 +11,7 @@ import {
   handleInteractiveResolvedUpdate,
   hydratePendingInteractiveFromSnapshot,
 } from '@rs/phase3';
+import { dispatchSessionAction } from '@rs/session_store';
 import { respondPermission } from '@rs/sessions';
 import { state } from '@rs/state';
 import type { PermissionTimelineItem } from '@rs/types';
@@ -164,7 +165,7 @@ Deno.test('round-2 new session failures and interactive card resurrection preven
                 refreshInspectorCalls = 0;
                 const newP = startNewSession('/repo');
                 await flushAsync();
-                state.loadSeq += 1;
+                dispatchSessionAction({ type: 'session_transition_started' });
                 resolveRefresh({ sessions: [] });
                 assert.strictEqual(await newP, 'S-new');
                 assert.strictEqual(renderTimelineCalls, 0);

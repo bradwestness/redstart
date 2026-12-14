@@ -1,5 +1,6 @@
 /** Raw workspace media resolution, Markdown embed deduplication, and shared-media timeline wiring. */
 import { parseLinkDestination } from '@rs/markdown_links';
+import { dispatchSessionAction } from '@rs/session_store';
 import { scheduleRenderTimeline, state } from '@rs/state';
 import { mediaMimeFromExt, normalizePosixPath } from '@rs/tool_media';
 import type { TimelineItem } from '@rs/types';
@@ -204,7 +205,7 @@ export function appendSharedMediaToTimeline(
     filename,
     label: label || filename,
   });
-  state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+  dispatchSessionAction({ type: 'ws_live_event' });
   if (!replaying) scheduleRenderTimeline();
   return true;
 }
