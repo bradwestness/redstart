@@ -36,6 +36,7 @@ enum class PrivateShellStatus {
     INSECURE_TRANSPORT,
     CONNECTING,
     CONNECTED,
+    RECONNECTING,
     EXITED,
     ERROR,
     DISCONNECTED,
@@ -44,6 +45,7 @@ enum class PrivateShellStatus {
 data class PrivateShellUiState(
     val status: PrivateShellStatus = PrivateShellStatus.DISCONNECTED,
     val statusMessage: String = "Disconnected",
+    val reconnectAttempt: Int = 0,
     val shell: String = "",
     val cwd: String = "",
     val fingerprint: String = "",
@@ -122,11 +124,20 @@ internal class PrivateShellController(
                 it.copy(
                     status = PrivateShellStatus.CONNECTED,
                     statusMessage = "Connected",
+                    reconnectAttempt = 0,
                     shell = shell,
                     cwd = cwd,
                     fingerprint = fingerprint,
                     exitCode = null,
                 )
+            }
+        }
+
+        override fun onReconnecting(attempt: UInt, reason: String) {
+            if (connectEpoch.get() != myEpoch) return
+            val attemptNum = attempt.toInt().coerceAtLeast(1)
+            _uiState.update { prev ->
+                applyPrivateShellReconnecting(prev, attemptNum, reason)
             }
         }
 
@@ -157,6 +168,7 @@ internal class PrivateShellController(
                 it.copy(
                     status = PrivateShellStatus.ERROR,
                     statusMessage = message,
+                    foregroundProcess = null,
                 )
             }
         }
@@ -164,8 +176,17 @@ internal class PrivateShellController(
         override fun onClosed() {
             if (connectEpoch.get() != myEpoch) return
             _uiState.update { prev ->
-                if (prev.status == PrivateShellStatus.CONNECTED || prev.status == PrivateShellStatus.CONNECTING) {
-                    prev.copy(status = PrivateShellStatus.DISCONNECTED, statusMessage = "Disconnected")
+                if (
+                    prev.status == PrivateShellStatus.CONNECTED ||
+                    prev.status == PrivateShellStatus.CONNECTING ||
+                    prev.status == PrivateShellStatus.RECONNECTING
+                ) {
+                    prev.copy(
+                        status = PrivateShellStatus.DISCONNECTED,
+                        statusMessage = "Disconnected",
+                        reconnectAttempt = 0,
+                        foregroundProcess = null,
+                    )
                 } else {
                     prev
                 }
@@ -203,6 +224,13 @@ internal class PrivateShellController(
         _uiState.update { it.copy(snapshot = snap) }
     }
 
+    fun reconnectNow() {
+        val active = client
+        if (_uiState.value.status == PrivateShellStatus.RECONNECTING && active != null) {
+            runCatching { active.reconnectNow() }
+        }
+    }
+
     fun disconnect() {
         connectEpoch.incrementAndGet()
         connectJob?.cancel()
@@ -219,6 +247,37 @@ internal class PrivateShellController(
         val DEFAULT_PTY_COLS: UShort = 80u
         val DEFAULT_PTY_ROWS: UShort = 24u
     }
+}
+
+internal fun PrivateShellUiState.hasRunningForegroundJob(): Boolean =
+    (status == PrivateShellStatus.CONNECTED || status == PrivateShellStatus.RECONNECTING) &&
+        !foregroundProcess.isNullOrBlank()
+
+internal fun PrivateShellStatus.showsStatusBanner(): Boolean = when (this) {
+    PrivateShellStatus.RECONNECTING,
+    PrivateShellStatus.EXITED,
+    PrivateShellStatus.ERROR,
+    PrivateShellStatus.DISCONNECTED,
+    -> true
+    else -> false
+}
+
+internal fun applyPrivateShellReconnecting(
+    prev: PrivateShellUiState,
+    attempt: Int,
+    reason: String,
+): PrivateShellUiState {
+    val cleanReason = reason.trim().take(80)
+    val suffix = if (cleanReason.isNotEmpty() && !cleanReason.equals("Connection interrupted", ignoreCase = true)) {
+        " ($cleanReason)"
+    } else {
+        ""
+    }
+    return prev.copy(
+        status = PrivateShellStatus.RECONNECTING,
+        reconnectAttempt = attempt,
+        statusMessage = "Reconnecting shell · attempt $attempt$suffix",
+    )
 }
 
 internal fun ptyColorToComposeColor(

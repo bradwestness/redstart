@@ -176,7 +176,7 @@ fn workspace_routes(prefix: &str) -> Router<RouterState> {
         )
 }
 
-fn build_router_inner(router_state: RouterState) -> Router {
+pub(crate) fn build_router_inner(router_state: RouterState) -> Router {
     Router::new()
         .route("/", get(root_or_ws_handler))
         .route("/ws", get(ws_default_handler))

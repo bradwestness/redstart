@@ -26,7 +26,11 @@ const TAG_RESIZE: u8 = 0x02;
 const TAG_EXIT: u8 = 0x03;
 const TAG_KEEPALIVE: u8 = 0x04;
 const TAG_ACTIVITY: u8 = 0x05;
+const TAG_SESSION_TOKEN: u8 = 0x06;
+const TAG_CLOSE: u8 = 0x07;
 const MAX_PTY_ACTIVITY_NAME_CHARS: usize = 64;
+const MAX_PTY_SESSION_ID_BYTES: usize = 128;
+const MAX_PTY_RESUME_TOKEN_BYTES: usize = 256;
 
 /// Errors produced by `/ws/pty` cryptographic handshake or AEAD framing.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -60,7 +64,7 @@ pub enum PtyCryptoError {
 }
 
 /// Client-to-server handshake message sent as the first JSON text frame on `/ws/pty`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtyClientHello {
     #[serde(rename = "type")]
     pub msg_type: String,
@@ -71,6 +75,35 @@ pub struct PtyClientHello {
     pub rows: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Optional server-issued PTY session ID when resuming a detached shell after a network drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    /// Single-use server-issued resume token matching `resume_session_id` (rotated on resume).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
+}
+
+impl std::fmt::Debug for PtyClientHello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtyClientHello")
+            .field("msg_type", &self.msg_type)
+            .field("v", &self.v)
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .field("has_resume", &self.resume_token.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PtyClientHello {
+    fn drop(&mut self) {
+        if let Some(ref mut sid) = self.resume_session_id {
+            sid.zeroize();
+        }
+        if let Some(ref mut tok) = self.resume_token {
+            tok.zeroize();
+        }
+    }
 }
 
 /// Server-to-client handshake reply sent as the only server JSON text frame before binary AEAD.
@@ -84,10 +117,16 @@ pub struct PtyServerHello {
     pub shell: String,
     pub cwd: String,
     pub fingerprint: String,
+    /// `true` when this connection re-attached to an existing detached PTY session.
+    #[serde(default)]
+    pub resumed: bool,
+    /// Server-enforced detach grace window in seconds for unexpected disconnects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_secs: Option<u64>,
 }
 
 /// Decrypted application-layer PTY frame carried inside each AES-256-GCM message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PtyFrame {
     /// Raw terminal stdin (client -> server) or stdout (server -> client) bytes.
     Data(Vec<u8>),
@@ -100,12 +139,47 @@ pub enum PtyFrame {
     /// Foreground process activity update (server -> client): `None` when idle at shell prompt,
     /// `Some(name)` with the short binary basename (never arguments) when a foreground job runs.
     Activity { process: Option<String> },
+    /// Encrypted session resume credentials (server -> client), issued on initial connect and
+    /// rotated on every successful reconnect. Never persisted to disk.
+    SessionToken {
+        session_id: String,
+        resume_token: String,
+    },
+    /// Explicit user-initiated close (client -> server). Tells the server to terminate the shell
+    /// immediately rather than holding it in the detached grace window.
+    Close,
+}
+
+impl std::fmt::Debug for PtyFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Data(b) => write!(f, "PtyFrame::Data([{} bytes redacted])", b.len()),
+            Self::Resize { cols, rows } => write!(f, "PtyFrame::Resize({cols}x{rows})"),
+            Self::Exit { code } => write!(f, "PtyFrame::Exit({code})"),
+            Self::Keepalive => f.write_str("PtyFrame::Keepalive"),
+            Self::Activity { process } => write!(f, "PtyFrame::Activity({process:?})"),
+            Self::SessionToken { .. } => f.write_str("PtyFrame::SessionToken([redacted])"),
+            Self::Close => f.write_str("PtyFrame::Close"),
+        }
+    }
 }
 
 impl Drop for PtyFrame {
     fn drop(&mut self) {
-        if let Self::Data(bytes) = self {
-            bytes.zeroize();
+        match self {
+            Self::Data(bytes) => bytes.zeroize(),
+            Self::SessionToken {
+                session_id,
+                resume_token,
+            } => {
+                session_id.zeroize();
+                resume_token.zeroize();
+            }
+            Self::Resize { .. }
+            | Self::Exit { .. }
+            | Self::Keepalive
+            | Self::Activity { .. }
+            | Self::Close => {}
         }
     }
 }
@@ -156,6 +230,31 @@ impl PtyFrame {
                 }
                 buf
             }
+            Self::SessionToken {
+                session_id,
+                resume_token,
+            } => {
+                let sid_bytes = session_id.as_bytes();
+                let tok_bytes = resume_token.as_bytes();
+                if sid_bytes.is_empty()
+                    || sid_bytes.len() > MAX_PTY_SESSION_ID_BYTES
+                    || tok_bytes.is_empty()
+                    || tok_bytes.len() > MAX_PTY_RESUME_TOKEN_BYTES
+                    || session_id.chars().any(char::is_control)
+                    || resume_token.chars().any(char::is_control)
+                {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                let sid_len = u16::try_from(sid_bytes.len())
+                    .map_err(|_| PtyCryptoError::InvalidPlaintextFrame)?;
+                let mut buf = Vec::with_capacity(3 + sid_bytes.len() + tok_bytes.len());
+                buf.push(TAG_SESSION_TOKEN);
+                buf.extend_from_slice(&sid_len.to_be_bytes());
+                buf.extend_from_slice(sid_bytes);
+                buf.extend_from_slice(tok_bytes);
+                buf
+            }
+            Self::Close => vec![TAG_CLOSE],
         };
         if out.len() > MAX_PTY_PLAINTEXT_BYTES {
             out.zeroize();
@@ -208,6 +307,37 @@ impl PtyFrame {
                 Ok(Self::Activity {
                     process: (!clean.is_empty()).then_some(clean),
                 })
+            }
+            TAG_SESSION_TOKEN => {
+                if rest.len() < 3 {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                let sid_len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+                let payload = &rest[2..];
+                if sid_len == 0
+                    || sid_len > MAX_PTY_SESSION_ID_BYTES
+                    || payload.len() <= sid_len
+                    || payload.len() - sid_len > MAX_PTY_RESUME_TOKEN_BYTES
+                {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                let sid_raw = std::str::from_utf8(&payload[..sid_len])
+                    .map_err(|_| PtyCryptoError::InvalidPlaintextFrame)?;
+                let tok_raw = std::str::from_utf8(&payload[sid_len..])
+                    .map_err(|_| PtyCryptoError::InvalidPlaintextFrame)?;
+                if sid_raw.chars().any(char::is_control) || tok_raw.chars().any(char::is_control) {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                Ok(Self::SessionToken {
+                    session_id: sid_raw.to_owned(),
+                    resume_token: tok_raw.to_owned(),
+                })
+            }
+            TAG_CLOSE => {
+                if !rest.is_empty() {
+                    return Err(PtyCryptoError::InvalidPlaintextFrame);
+                }
+                Ok(Self::Close)
             }
             _ => Err(PtyCryptoError::InvalidPlaintextFrame),
         }

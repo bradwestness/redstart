@@ -1,7 +1,78 @@
 //! Shared native-client PTY input encoding, extra-key definitions, and ANSI-256 palette mapping
 //! exported across `UniFFI` so Android and iOS clients stay thin without duplicating terminal logic.
 
+use redstart_protocol::{is_secure_pty_url, sanitize_terminal_command};
+use reqwest::Url;
+
 use crate::pty_screen::PtyColor;
+
+/// Returns `true` when `url` satisfies the Private Shell secure-transport requirement
+/// (`wss://`/`https://` or local loopback).
+#[uniffi::export]
+#[must_use]
+pub fn core_is_secure_pty_url(url: &str) -> bool {
+    is_secure_pty_url(url)
+}
+
+/// Sanitizes an agent-suggested terminal command for one-way human review.
+#[uniffi::export]
+#[must_use]
+pub fn core_sanitize_terminal_command(raw: &str) -> Option<String> {
+    sanitize_terminal_command(raw)
+}
+
+/// Derives the `/ws/pty` or `/acp/ws/pty` WebSocket endpoint from an ACP or host URL,
+/// stripping any query string or fragment.
+#[uniffi::export]
+#[must_use]
+pub fn core_resolve_pty_ws_url(acp_ws_url: &str) -> String {
+    let trimmed = acp_ws_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '\\') {
+        return String::new();
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return String::new();
+    };
+    let ws_scheme = match parsed.scheme() {
+        "wss" | "https" => "wss",
+        "ws" | "http" => "ws",
+        _ => return String::new(),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return String::new();
+    }
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return String::new();
+    };
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+
+    let cur_path = parsed.path().trim_end_matches('/');
+    let pty_path = if cur_path.ends_with("/ws/pty") {
+        cur_path.to_owned()
+    } else if cur_path.ends_with("/acp") {
+        format!("{cur_path}/ws/pty")
+    } else if let Some(acp_prefix) = split_acp_agent_prefix(cur_path) {
+        format!("{acp_prefix}/ws/pty")
+    } else if let Some(stripped) = cur_path.strip_suffix("/ws") {
+        format!("{stripped}/ws/pty")
+    } else {
+        format!("{cur_path}/ws/pty")
+    };
+
+    format!("{ws_scheme}://{authority}{pty_path}")
+}
+
+fn split_acp_agent_prefix(cur_path: &str) -> Option<&str> {
+    let idx = cur_path.rfind("/acp/")?;
+    let after = &cur_path[idx + 5..];
+    if after.is_empty() || after.contains('/') {
+        return None;
+    }
+    Some(&cur_path[..idx + 4])
+}
 
 /// Studio Dark ANSI-16 terminal palette (`0xFF_RR_GG_BB`).
 const ANSI_16_DARK: [u32; 16] = [

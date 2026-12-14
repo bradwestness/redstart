@@ -1,5 +1,34 @@
 /** Lazy vendored `xterm.js` + `addon-fit` asset loader and Redstart Dark/Light terminal themes. */
 
+import { $ } from '@rs/dom';
+
+export const MAX_SUGGESTED_COMMAND_CHARS = 2048;
+
+function isUnsafeTerminalCodePoint(cp: number): boolean {
+  return (
+    cp <= 0x1f || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f) ||
+    cp === 0x00ad || cp === 0x034f || cp === 0x061c ||
+    (cp >= 0x200b && cp <= 0x200f) || cp === 0x2028 || cp === 0x2029 ||
+    (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0x2066 && cp <= 0x2069) || cp === 0xfeff || (cp >= 0xe0000 && cp <= 0xe007f)
+  );
+}
+
+/** Strips C0/DEL/C1/line-separator/bidi controls so suggested commands can never auto-execute. */
+export function sanitizeSuggestedCommand(raw: string): string | null {
+  let out = '';
+  let count = 0;
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || isUnsafeTerminalCodePoint(cp)) continue;
+    out += ch;
+    count += 1;
+    if (count >= MAX_SUGGESTED_COMMAND_CHARS) break;
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export interface XtermDisposable {
   dispose(): void;
 }
@@ -369,5 +398,90 @@ export function bindPtyPaneResizer(
     globalThis.addEventListener('pointermove', onMove);
     globalThis.addEventListener('pointerup', finish);
     globalThis.addEventListener('pointercancel', finish);
+  });
+}
+
+export function ensureMountedXterm(
+  existing: MountedXterm | null,
+  stage: HTMLElement,
+  onData: (data: string) => void,
+  onResize: (cols: number, rows: number) => void,
+): MountedXterm {
+  if (existing) {
+    existing.term.options.theme = document.documentElement.dataset.theme === 'light'
+      ? PTY_LIGHT_THEME
+      : PTY_DARK_THEME;
+    existing.fitAddon.fit();
+    return existing;
+  }
+  const created = mountXtermInstance(stage, onData, onResize);
+  setPtyDimsLabel(created.term.cols, created.term.rows);
+  return created;
+}
+
+export interface PrivateShellControlHooks {
+  onOpen: () => void;
+  onHide: () => void;
+  onRequestClose: () => void;
+  onForceClose: () => void;
+  onClear: () => void;
+  onReconnect: () => void;
+  onSendSuggested: (suffix: string) => void;
+  onDismissSuggested: () => void;
+  onLayoutChanged: () => void;
+  onFocusTerminal: () => void;
+  onWakeReconnect: () => void;
+  hasRunningForegroundJob: () => boolean;
+}
+
+export function bindPrivateShellControls(pane: HTMLElement, hooks: PrivateShellControlHooks): void {
+  syncPtySuggestionButtons(false);
+  const resizer = $('rs-pty-resizer');
+  if (resizer) bindPtyPaneResizer(pane, resizer, hooks.onLayoutChanged);
+  pane.addEventListener('keydown', (ev) => {
+    if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'q') {
+      ev.preventDefault();
+      hooks.onRequestClose();
+    } else if (ev.key === 'Escape') {
+      const confirmBar = $('rs-pty-close-confirm');
+      if (confirmBar && !confirmBar.hidden) {
+        ev.preventDefault();
+        hidePtyCloseConfirm();
+        hooks.onFocusTerminal();
+      }
+    }
+  });
+  globalThis.addEventListener('beforeunload', (ev: BeforeUnloadEvent) => {
+    if (hooks.hasRunningForegroundJob()) ev.preventDefault();
+  });
+  globalThis.addEventListener('online', () => hooks.onWakeReconnect());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') hooks.onWakeReconnect();
+  });
+  $('rs-pty-btn')?.addEventListener('click', () => hooks.onOpen());
+  $('rs-pty-hide-btn')?.addEventListener('click', () => hooks.onHide());
+  $('rs-pty-close-btn')?.addEventListener('click', () => hooks.onRequestClose());
+  $('rs-pty-close-keep-btn')?.addEventListener('click', () => {
+    hidePtyCloseConfirm();
+    hooks.onFocusTerminal();
+  });
+  $('rs-pty-close-force-btn')?.addEventListener('click', () => hooks.onForceClose());
+  $('rs-pty-max-btn')?.addEventListener('click', () => {
+    const next = !pane.classList.contains('is-maximized');
+    setPtyPaneMaximized(pane, next, () => {
+      hooks.onLayoutChanged();
+      hooks.onFocusTerminal();
+    });
+  });
+  $('rs-pty-clear-btn')?.addEventListener('click', () => {
+    hooks.onClear();
+    hooks.onFocusTerminal();
+  });
+  $('rs-pty-reconnect-btn')?.addEventListener('click', () => hooks.onReconnect());
+  $('rs-pty-suggest-insert-btn')?.addEventListener('click', () => hooks.onSendSuggested(''));
+  $('rs-pty-suggest-run-btn')?.addEventListener('click', () => hooks.onSendSuggested('\r'));
+  $('rs-pty-suggest-dismiss-btn')?.addEventListener('click', () => {
+    hooks.onDismissSuggested();
+    hooks.onFocusTerminal();
   });
 }

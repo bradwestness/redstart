@@ -50,6 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +88,7 @@ internal fun PrivateShellDialog(
         controller.connect()
         onDispose { controller.disconnect() }
     }
+    ObservePrivateShellResume(controller)
 
     LaunchedEffect(ui.status) {
         if (ui.status == PrivateShellStatus.EXITED) {
@@ -129,7 +133,7 @@ internal fun PrivateShellDialog(
                         }
                     },
                     onClose = {
-                        if (ui.status == PrivateShellStatus.CONNECTED && !ui.foregroundProcess.isNullOrBlank()) {
+                        if (ui.hasRunningForegroundJob()) {
                             confirmClose = true
                         } else {
                             controller.disconnect()
@@ -138,14 +142,16 @@ internal fun PrivateShellDialog(
                     },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (
-                    ui.status == PrivateShellStatus.EXITED ||
-                    ui.status == PrivateShellStatus.ERROR ||
-                    ui.status == PrivateShellStatus.DISCONNECTED
-                ) {
+                if (ui.status.showsStatusBanner()) {
                     PrivateShellStatusBanner(
                         ui = ui,
-                        onReconnect = { controller.connect() },
+                        onReconnect = {
+                            if (ui.status == PrivateShellStatus.RECONNECTING) {
+                                controller.reconnectNow()
+                            } else {
+                                controller.connect()
+                            }
+                        },
                     )
                 }
                 if (ui.status != PrivateShellStatus.INSECURE_TRANSPORT) {
@@ -213,6 +219,23 @@ internal fun PrivateShellDialog(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun ObservePrivateShellResume(controller: PrivateShellController) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (
+                event == Lifecycle.Event.ON_RESUME &&
+                controller.uiState.value.status == PrivateShellStatus.RECONNECTING
+            ) {
+                controller.reconnectNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 }
 
@@ -396,16 +419,17 @@ private fun HeaderFontChip(label: String, onClick: () -> Unit) {
 private fun PrivateShellStatusPill(status: PrivateShellStatus) {
     val label = when (status) {
         PrivateShellStatus.CONNECTING -> "Connecting"
+        PrivateShellStatus.RECONNECTING -> "Reconnecting"
         PrivateShellStatus.EXITED -> "Exited"
         PrivateShellStatus.ERROR -> "Error"
         PrivateShellStatus.DISCONNECTED -> "Disconnected"
         PrivateShellStatus.INSECURE_TRANSPORT -> "Insecure"
         PrivateShellStatus.CONNECTED -> "Connected"
     }
-    val tint = if (status == PrivateShellStatus.ERROR || status == PrivateShellStatus.INSECURE_TRANSPORT) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.secondary
+    val tint = when (status) {
+        PrivateShellStatus.ERROR, PrivateShellStatus.INSECURE_TRANSPORT -> MaterialTheme.colorScheme.error
+        PrivateShellStatus.RECONNECTING -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.secondary
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -456,7 +480,9 @@ private fun PrivateShellStatusBanner(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onReconnect) { Text("Reconnect") }
+            TextButton(onClick = onReconnect) {
+                Text(if (ui.status == PrivateShellStatus.RECONNECTING) "Retry now" else "Reconnect")
+            }
         }
     }
 }

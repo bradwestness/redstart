@@ -2,6 +2,8 @@
 
 #[path = "pty_input.rs"]
 mod pty_input;
+#[path = "pty_reconnect.rs"]
+mod pty_reconnect;
 #[path = "pty_transport.rs"]
 mod pty_transport;
 
@@ -9,32 +11,33 @@ pub use self::pty_input::*;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use redstart_protocol::{
-    MAX_PTY_WIRE_FRAME_BYTES, clamp_pty_dimensions, is_secure_pty_url, sanitize_terminal_command,
-};
-use reqwest::Url;
-use tokio::sync::{mpsc, oneshot};
+use redstart_protocol::{MAX_PTY_WIRE_FRAME_BYTES, clamp_pty_dimensions};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use zeroize::{Zeroize, Zeroizing};
 
-use self::pty_transport::{
-    PTY_CONNECT_TIMEOUT, PtyIoContext, build_pty_ws_request, perform_client_handshake,
-    run_pty_io_task,
+use self::pty_reconnect::{
+    ReconnectSupervisorConfig, ResumeCreds, build_pty_ws_request, compute_grace_window,
+    run_supervised_pty_session,
 };
+use self::pty_transport::{PTY_CONNECT_TIMEOUT, perform_client_handshake};
 use crate::pty_screen::{PtyParserState, PtyScreenSnapshot};
 use crate::{MAX_FFI_ERROR_CHARS, RedstartError, ensure_rustls_provider, truncate_chars};
 
 const MAX_PTY_INPUT_CHUNK_BYTES: usize = 32 * 1024;
 const MAX_PTY_WS_MESSAGE_BYTES: usize = MAX_PTY_WIRE_FRAME_BYTES + 1024;
-const PTY_OUTBOUND_CHANNEL_CAPACITY: usize = 128;
+pub(super) const PTY_OUTBOUND_CHANNEL_CAPACITY: usize = 128;
+const PTY_CLOSE_REAPER_DELAY: Duration = Duration::from_millis(350);
 
 /// Callback implemented by Kotlin/iOS clients to observe live encrypted PTY session events.
 #[uniffi::export(callback_interface)]
 pub trait PtyEventListener: Send + Sync {
     fn on_connected(&self, shell: String, cwd: String, fingerprint: String);
+    fn on_reconnecting(&self, attempt: u32, reason: String);
     fn on_screen_updated(&self, snapshot: PtyScreenSnapshot);
     fn on_foreground_process_changed(&self, process: Option<String>);
     fn on_exited(&self, exit_code: i32);
@@ -42,77 +45,10 @@ pub trait PtyEventListener: Send + Sync {
     fn on_closed(&self);
 }
 
-/// Returns `true` when `url` satisfies the Private Shell secure-transport requirement
-/// (`wss://`/`https://` or local loopback).
-#[uniffi::export]
-#[must_use]
-pub fn core_is_secure_pty_url(url: &str) -> bool {
-    is_secure_pty_url(url)
-}
-
-/// Sanitizes an agent-suggested terminal command for one-way human review.
-#[uniffi::export]
-#[must_use]
-pub fn core_sanitize_terminal_command(raw: &str) -> Option<String> {
-    sanitize_terminal_command(raw)
-}
-
-/// Derives the `/ws/pty` or `/acp/ws/pty` WebSocket endpoint from an ACP or host URL,
-/// stripping any query string or fragment.
-#[uniffi::export]
-#[must_use]
-pub fn core_resolve_pty_ws_url(acp_ws_url: &str) -> String {
-    let trimmed = acp_ws_url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '\\') {
-        return String::new();
-    }
-    let Ok(parsed) = Url::parse(trimmed) else {
-        return String::new();
-    };
-    let ws_scheme = match parsed.scheme() {
-        "wss" | "https" => "wss",
-        "ws" | "http" => "ws",
-        _ => return String::new(),
-    };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return String::new();
-    }
-    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
-        return String::new();
-    };
-    let authority = match parsed.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    };
-
-    let cur_path = parsed.path().trim_end_matches('/');
-    let pty_path = if cur_path.ends_with("/ws/pty") {
-        cur_path.to_owned()
-    } else if cur_path.ends_with("/acp") {
-        format!("{cur_path}/ws/pty")
-    } else if let Some(acp_prefix) = split_acp_agent_prefix(cur_path) {
-        format!("{acp_prefix}/ws/pty")
-    } else if let Some(stripped) = cur_path.strip_suffix("/ws") {
-        format!("{stripped}/ws/pty")
-    } else {
-        format!("{cur_path}/ws/pty")
-    };
-
-    format!("{ws_scheme}://{authority}{pty_path}")
-}
-
-fn split_acp_agent_prefix(cur_path: &str) -> Option<&str> {
-    let idx = cur_path.rfind("/acp/")?;
-    let after = &cur_path[idx + 5..];
-    if after.is_empty() || after.contains('/') {
-        return None;
-    }
-    Some(&cur_path[..idx + 4])
-}
-
-enum PtyOutbound {
+pub(super) enum PtyOutbound {
     Data(Vec<u8>),
     Resize { cols: u16, rows: u16 },
+    Close,
 }
 
 impl Drop for PtyOutbound {
@@ -123,11 +59,13 @@ impl Drop for PtyOutbound {
     }
 }
 
-struct ActivePtyConnection {
-    epoch: u64,
-    outbound_tx: mpsc::Sender<PtyOutbound>,
-    closed_notified: Arc<AtomicBool>,
-    task: tokio::task::JoinHandle<()>,
+pub(super) struct ActivePtyConnection {
+    pub(super) epoch: u64,
+    pub(super) outbound_tx: Option<mpsc::Sender<PtyOutbound>>,
+    resume_creds: Arc<StdMutex<Option<ResumeCreds>>>,
+    pub(super) closed_notified: Arc<AtomicBool>,
+    runtime_handle: tokio::runtime::Handle,
+    pub(super) task: tokio::task::JoinHandle<()>,
 }
 
 /// Stateful end-to-end encrypted PTY WebSocket client with pure-Rust VT100 emulation.
@@ -138,6 +76,7 @@ pub struct RedstartPtyClient {
     cwd: Option<String>,
     listener: Arc<dyn PtyEventListener>,
     parser: Arc<StdMutex<PtyParserState>>,
+    reconnect_wake: Arc<Notify>,
     epoch: Arc<AtomicU64>,
     conn: Arc<StdMutex<Option<ActivePtyConnection>>>,
     lifecycle_mu: Arc<StdMutex<()>>,
@@ -146,10 +85,11 @@ pub struct RedstartPtyClient {
 impl Drop for RedstartPtyClient {
     fn drop(&mut self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.reconnect_wake.notify_waiters();
         if let Ok(mut guard) = self.conn.lock()
             && let Some(active) = guard.take()
         {
-            active.task.abort();
+            graceful_close_connection(active);
         }
         self.clear_parser();
     }
@@ -174,18 +114,21 @@ impl RedstartPtyClient {
             cwd,
             listener: Arc::from(listener),
             parser: Arc::new(StdMutex::new(PtyParserState::new(cols, rows))),
+            reconnect_wake: Arc::new(Notify::new()),
             epoch: Arc::new(AtomicU64::new(0)),
             conn: Arc::new(StdMutex::new(None)),
             lifecycle_mu: Arc::new(StdMutex::new(())),
         })
     }
 
-    /// Connects to `/ws/pty`, completes the ephemeral ECDH handshake, and starts encrypted I/O.
+    /// Connects to `/ws/pty`, completes the ephemeral ECDH handshake, and starts encrypted I/O
+    /// with automatic detach/resume reconnection on unexpected network interruptions.
     pub async fn connect(&self) -> Result<(), RedstartError> {
         let request = build_pty_ws_request(&self.url, self.token.as_deref())?;
         ensure_rustls_provider();
 
         let my_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.reconnect_wake.notify_waiters();
         self.abort_prior_connection(my_epoch);
 
         let mut ws_stream = open_pty_websocket(request).await?;
@@ -199,7 +142,9 @@ impl RedstartPtyClient {
             .lock()
             .map_or((80, 24), |guard| guard.dimensions());
         let handshake =
-            perform_client_handshake(&mut ws_stream, cols, rows, self.cwd.clone()).await?;
+            perform_client_handshake(&mut ws_stream, cols, rows, self.cwd.clone(), None)
+                .await
+                .map_err(pty_transport::PtyHandshakeError::into_redstart_error)?;
 
         if self.epoch.load(Ordering::SeqCst) != my_epoch {
             return Err(RedstartError::NotConnected);
@@ -212,23 +157,31 @@ impl RedstartPtyClient {
             mpsc::channel::<PtyOutbound>(PTY_OUTBOUND_CHANNEL_CAPACITY);
         let (start_tx, start_rx) = oneshot::channel::<()>();
         let closed_notified = Arc::new(AtomicBool::new(false));
+        let conn_resume_creds = Arc::new(StdMutex::new(None));
+        let runtime_handle = tokio::runtime::Handle::current();
 
-        let loop_ctx = PtyIoContext {
+        let supervisor_cfg = ReconnectSupervisorConfig {
+            url: self.url.clone(),
+            token: self.token.clone(),
+            cwd: self.cwd.clone(),
             my_epoch,
             epoch: Arc::clone(&self.epoch),
             conn: Arc::clone(&self.conn),
             parser: Arc::clone(&self.parser),
+            resume_creds: Arc::clone(&conn_resume_creds),
+            reconnect_wake: Arc::clone(&self.reconnect_wake),
             listener: Arc::clone(&self.listener),
             closed_notified: Arc::clone(&closed_notified),
             lifecycle_mu: Arc::clone(&self.lifecycle_mu),
+            grace_window: compute_grace_window(handshake.grace_secs),
         };
-        let task = tokio::spawn(run_pty_io_task(
+        let task = tokio::spawn(run_supervised_pty_session(
             start_rx,
             ws_tx,
             ws_rx,
             outbound_rx,
             handshake.cipher,
-            loop_ctx,
+            supervisor_cfg,
         ));
 
         let catchup_tx = outbound_tx.clone();
@@ -246,8 +199,10 @@ impl RedstartPtyClient {
             }
             *guard = Some(ActivePtyConnection {
                 epoch: my_epoch,
-                outbound_tx,
+                outbound_tx: Some(outbound_tx),
+                resume_creds: conn_resume_creds,
                 closed_notified,
+                runtime_handle,
                 task,
             });
         }
@@ -274,6 +229,12 @@ impl RedstartPtyClient {
         }
         let _ = start_tx.send(());
         Ok(())
+    }
+
+    /// Immediately wakes an in-progress reconnect backoff sleep (e.g., when network returns or
+    /// the user taps "Retry now" after unlocking their phone).
+    pub fn reconnect_now(&self) {
+        self.reconnect_wake.notify_one();
     }
 
     /// Encrypts and sends raw terminal input bytes, chunking payloads larger than 32 KiB.
@@ -377,15 +338,19 @@ impl RedstartPtyClient {
     /// `AutoCloseable.close()` generated on every `UniFFI` object.
     pub fn disconnect(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.reconnect_wake.notify_waiters();
         let prev = self.conn.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(active) = &prev {
-            active.task.abort();
+        let closed_flag = prev
+            .as_ref()
+            .map(|active| Arc::clone(&active.closed_notified));
+        if let Some(active) = prev {
+            graceful_close_connection(active);
         }
 
         self.clear_parser();
-        if let Some(active) = prev {
+        if let Some(flag) = closed_flag {
             let _lifecycle = self.lifecycle_mu.lock();
-            if !active.closed_notified.swap(true, Ordering::SeqCst) {
+            if !flag.swap(true, Ordering::SeqCst) {
                 self.listener.on_closed();
             }
         }
@@ -402,7 +367,7 @@ impl RedstartPtyClient {
         let guard = self.conn.lock().map_err(|_| RedstartError::NotConnected)?;
         guard
             .as_ref()
-            .map(|c| c.outbound_tx.clone())
+            .and_then(|c| c.outbound_tx.clone())
             .ok_or(RedstartError::NotConnected)
     }
 
@@ -415,7 +380,7 @@ impl RedstartPtyClient {
             }
         });
         if let Some(active) = prev {
-            active.task.abort();
+            graceful_close_connection(active);
         }
     }
 
@@ -456,7 +421,7 @@ impl RedstartPtyClient {
     }
 }
 
-async fn open_pty_websocket(
+pub(super) async fn open_pty_websocket(
     request: tokio_tungstenite::tungstenite::http::Request<()>,
 ) -> Result<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
@@ -482,6 +447,29 @@ async fn open_pty_websocket(
                 PTY_CONNECT_TIMEOUT.as_secs()
             ),
         }),
+    }
+}
+
+fn graceful_close_connection(active: ActivePtyConnection) {
+    let ActivePtyConnection {
+        outbound_tx,
+        resume_creds,
+        runtime_handle,
+        task,
+        ..
+    } = active;
+    if let Ok(mut creds) = resume_creds.lock() {
+        creds.take();
+    }
+    if let Some(tx) = outbound_tx
+        && tx.try_send(PtyOutbound::Close).is_ok()
+    {
+        runtime_handle.spawn(async move {
+            tokio::time::sleep(PTY_CLOSE_REAPER_DELAY).await;
+            task.abort();
+        });
+    } else {
+        task.abort();
     }
 }
 
