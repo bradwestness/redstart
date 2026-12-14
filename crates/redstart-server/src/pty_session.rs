@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use redstart_protocol::clamp_pty_dimensions;
 use tokio::sync::mpsc;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 #[path = "pty_process.rs"]
 mod pty_process;
@@ -58,7 +58,7 @@ pub struct PtySession {
     child_pid: Option<u32>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
-    stdin_tx: Option<mpsc::Sender<Vec<u8>>>,
+    stdin_tx: Option<mpsc::Sender<Zeroizing<Vec<u8>>>>,
     ephemeral_rc_dir: Option<EphemeralRcDir>,
 }
 
@@ -163,7 +163,7 @@ impl PtySession {
     /// Clones the bounded stdin sender so an independent inbound task can forward keystrokes
     /// without borrowing `PtySession`.
     #[must_use]
-    pub fn stdin_sender(&self) -> Option<mpsc::Sender<Vec<u8>>> {
+    pub fn stdin_sender(&self) -> Option<mpsc::Sender<Zeroizing<Vec<u8>>>> {
         self.stdin_tx.clone()
     }
 
@@ -275,14 +275,14 @@ fn spawn_pty_reader_thread(
 
 fn spawn_pty_writer_thread(
     mut writer: Box<dyn Write + Send>,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<Zeroizing<Vec<u8>>>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("redstart-pty-write".to_owned())
         .spawn(move || {
-            while let Some(mut chunk) = rx.blocking_recv() {
+            while let Some(chunk) = rx.blocking_recv() {
                 let write_res = writer.write_all(&chunk).and_then(|()| writer.flush());
-                chunk.zeroize();
+                drop(chunk);
                 if write_res.is_err() {
                     break;
                 }

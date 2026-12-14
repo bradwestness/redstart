@@ -3,10 +3,11 @@
  * Mirrors `crates/redstart-protocol/src/pty_crypto.rs` bit-for-bit with zero third-party deps.
  */
 
+export { MAX_SUGGESTED_COMMAND_CHARS, sanitizeSuggestedCommand } from '@rs/pty_xterm';
+
 export const PTY_PROTOCOL_VERSION = 1;
 export const MAX_PTY_PLAINTEXT_BYTES = 64 * 1024;
 export const MAX_PTY_WIRE_FRAME_BYTES = 8 + MAX_PTY_PLAINTEXT_BYTES + 16;
-export const MAX_SUGGESTED_COMMAND_CHARS = 2048;
 
 const TRANSCRIPT_DOMAIN = new TextEncoder().encode('redstart-pty-v1');
 const INFO_C2S_KEY = new TextEncoder().encode('redstart-pty-v1-c2s-key');
@@ -22,6 +23,18 @@ const TAG_RESIZE = 0x02;
 const TAG_EXIT = 0x03;
 const TAG_KEEPALIVE = 0x04;
 const TAG_ACTIVITY = 0x05;
+const TAG_SESSION_TOKEN = 0x06;
+const TAG_CLOSE = 0x07;
+const MAX_PTY_SESSION_ID_BYTES = 128;
+const MAX_PTY_RESUME_TOKEN_BYTES = 256;
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
 
 export type PtyRole = 'client' | 'server';
 
@@ -30,7 +43,9 @@ export type PtyFrame =
   | { kind: 'resize'; cols: number; rows: number }
   | { kind: 'exit'; code: number }
   | { kind: 'keepalive' }
-  | { kind: 'activity'; process: string | null };
+  | { kind: 'activity'; process: string | null }
+  | { kind: 'session_token'; sessionId: string; resumeToken: string }
+  | { kind: 'close' };
 
 export interface PtyHandshakeKeypair {
   privateKey: CryptoKey;
@@ -48,6 +63,8 @@ export interface PtyClientHello {
   cols: number;
   rows: number;
   cwd?: string;
+  resume_session_id?: string;
+  resume_token?: string;
 }
 
 export interface PtyServerHello {
@@ -58,6 +75,8 @@ export interface PtyServerHello {
   shell: string;
   cwd: string;
   fingerprint: string;
+  resumed?: boolean;
+  grace_secs?: number;
 }
 
 export function isSecurePtyContext(): boolean {
@@ -73,40 +92,6 @@ export function clampPtyDimensions(cols: number, rows: number): [number, number]
   const c = Math.max(10, Math.min(500, Math.trunc(cols || 80)));
   const r = Math.max(4, Math.min(200, Math.trunc(rows || 24)));
   return [c, r];
-}
-
-function isUnsafeTerminalCodePoint(cp: number): boolean {
-  return (
-    cp <= 0x1f ||
-    cp === 0x7f ||
-    (cp >= 0x80 && cp <= 0x9f) ||
-    cp === 0x00ad ||
-    cp === 0x034f ||
-    cp === 0x061c ||
-    (cp >= 0x200b && cp <= 0x200f) ||
-    cp === 0x2028 ||
-    cp === 0x2029 ||
-    (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x2064) ||
-    (cp >= 0x2066 && cp <= 0x2069) ||
-    cp === 0xfeff ||
-    (cp >= 0xe0000 && cp <= 0xe007f)
-  );
-}
-
-/** Strips C0/DEL/C1/line-separator/bidi controls so suggested commands can never auto-execute. */
-export function sanitizeSuggestedCommand(raw: string): string | null {
-  let out = '';
-  let count = 0;
-  for (const ch of raw) {
-    const cp = ch.codePointAt(0);
-    if (cp === undefined || isUnsafeTerminalCodePoint(cp)) continue;
-    out += ch;
-    count += 1;
-    if (count >= MAX_SUGGESTED_COMMAND_CHARS) break;
-  }
-  const trimmed = out.trim();
-  return trimmed.length > 0 ? trimmed : null;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -190,6 +175,27 @@ export function encodePtyFrame(frame: PtyFrame): Uint8Array {
     out.set(enc, 1);
     return out;
   }
+  if (frame.kind === 'session_token') {
+    const enc = new TextEncoder();
+    const sid = enc.encode(frame.sessionId);
+    const tok = enc.encode(frame.resumeToken);
+    if (
+      sid.length === 0 || sid.length > MAX_PTY_SESSION_ID_BYTES ||
+      tok.length === 0 || tok.length > MAX_PTY_RESUME_TOKEN_BYTES ||
+      hasControlChar(frame.sessionId) || hasControlChar(frame.resumeToken)
+    ) {
+      throw new Error('Invalid session_token PTY frame');
+    }
+    const out = new Uint8Array(3 + sid.length + tok.length);
+    out[0] = TAG_SESSION_TOKEN;
+    new DataView(out.buffer).setUint16(1, sid.length, false);
+    out.set(sid, 3);
+    out.set(tok, 3 + sid.length);
+    return out;
+  }
+  if (frame.kind === 'close') {
+    return new Uint8Array([TAG_CLOSE]);
+  }
   return new Uint8Array([TAG_KEEPALIVE]);
 }
 
@@ -217,6 +223,28 @@ export function decodePtyFrame(bytes: Uint8Array): PtyFrame {
     if (bytes.length === 1) return { kind: 'activity', process: null };
     const decoded = new TextDecoder().decode(bytes.subarray(1)).trim().slice(0, 64);
     return { kind: 'activity', process: decoded || null };
+  }
+  if (tag === TAG_SESSION_TOKEN) {
+    if (bytes.length < 4) throw new Error('Invalid session_token PTY frame');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const sidLen = view.getUint16(1, false);
+    const payload = bytes.subarray(3);
+    if (
+      sidLen === 0 || sidLen > MAX_PTY_SESSION_ID_BYTES ||
+      payload.length <= sidLen || payload.length - sidLen > MAX_PTY_RESUME_TOKEN_BYTES
+    ) {
+      throw new Error('Invalid session_token PTY frame');
+    }
+    const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const sessionId = dec.decode(payload.subarray(0, sidLen));
+    const resumeToken = dec.decode(payload.subarray(sidLen));
+    if (hasControlChar(sessionId) || hasControlChar(resumeToken)) {
+      throw new Error('Invalid session_token PTY frame');
+    }
+    return { kind: 'session_token', sessionId, resumeToken };
+  }
+  if (tag === TAG_CLOSE && bytes.length === 1) {
+    return { kind: 'close' };
   }
   throw new Error('Unknown PTY frame tag');
 }
@@ -321,22 +349,25 @@ export async function derivePtyCipherFromShared(
     expand(INFO_C2S_IV, 4),
     expand(INFO_S2C_IV, 4),
   ]);
-
   const sendKeyRaw = role === 'client' ? c2sKeyBytes : s2cKeyBytes;
   const recvKeyRaw = role === 'client' ? s2cKeyBytes : c2sKeyBytes;
   const sendIv = role === 'client' ? c2sIv : s2cIv;
   const recvIv = role === 'client' ? s2cIv : c2sIv;
-
-  const [sendKey, recvKey] = await Promise.all([
-    crypto.subtle.importKey('raw', toArrayBuffer(sendKeyRaw), { name: 'AES-GCM' }, false, [
-      'encrypt',
-    ]),
-    crypto.subtle.importKey('raw', toArrayBuffer(recvKeyRaw), { name: 'AES-GCM' }, false, [
-      'decrypt',
-    ]),
-  ]);
-  c2sKeyBytes.fill(0);
-  s2cKeyBytes.fill(0);
+  let sendKey: CryptoKey;
+  let recvKey: CryptoKey;
+  try {
+    [sendKey, recvKey] = await Promise.all([
+      crypto.subtle.importKey('raw', toArrayBuffer(sendKeyRaw), { name: 'AES-GCM' }, false, [
+        'encrypt',
+      ]),
+      crypto.subtle.importKey('raw', toArrayBuffer(recvKeyRaw), { name: 'AES-GCM' }, false, [
+        'decrypt',
+      ]),
+    ]);
+  } finally {
+    c2sKeyBytes.fill(0);
+    s2cKeyBytes.fill(0);
+  }
 
   const hex = (b: number | undefined): string =>
     (b ?? 0).toString(16).padStart(2, '0').toUpperCase();
@@ -413,6 +444,7 @@ export class PtyCipher {
 
   async openFrame(wire: Uint8Array): Promise<PtyFrame> {
     if (!this.recvKey) throw new Error('PTY cipher closed');
+    if (this.recvSeq >= 0xffff_ffff_ffff_ffffn) throw new Error('PTY sequence overflow');
     if (wire.length > MAX_PTY_WIRE_FRAME_BYTES) throw new Error('PTY frame too large');
     if (wire.length < 24) throw new Error('PTY frame too short');
     const seq = decodeU64Be(wire, 0);

@@ -1,5 +1,5 @@
 //! Dedicated `/ws/pty` (and `/acp/ws/pty`) Axum WebSocket route for Redstart's
-//! end-to-end encrypted, agent-blind interactive Private Shell.
+//! end-to-end encrypted, agent-blind interactive Private Shell with seamless detach/resume.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -10,109 +10,45 @@ use axum::Extension;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::{
-    MAX_PTY_WIRE_FRAME_BYTES, PTY_PROTOCOL_VERSION, PtyCipherState, PtyClientHello, PtyFrame,
-    PtyHandshakeKeypair, PtyOpenHalf, PtyRole, PtySealHalf, PtyServerHello,
-    is_strict_loopback_authority,
-};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use redstart_protocol::{MAX_PTY_WIRE_FRAME_BYTES, PtyFrame, PtyOpenHalf, PtySealHalf};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tracing::{info, warn};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::auth::RequestAuth;
-use crate::pty_session::{PtyOutputEvent, PtySession};
+use crate::pty_registry::{
+    AttachedPtySession, ManagedPtySession, NextOutbound, PtySessionRegistry, owner_key_from_auth,
+};
+pub use crate::pty_security::is_secure_pty_request;
+use crate::pty_security::{perform_pty_handshake, send_handshake_failure};
 use crate::server::{RouterState, is_allowed_ws_origin};
 
-const MAX_CONCURRENT_PTY_SESSIONS: usize = 8;
-const PTY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PTY_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const PTY_WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const PTY_WS_SUPERSEDED_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 const PTY_STDIN_SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PTY_WS_MESSAGE_BYTES: usize = MAX_PTY_WIRE_FRAME_BYTES + 1024;
-const MAX_PTY_HANDSHAKE_BYTES: usize = 16 * 1024;
 
-static PTY_SEMAPHORE: std::sync::LazyLock<Arc<Semaphore>> =
-    std::sync::LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PTY_SESSIONS)));
+/// Builds an Axum router with an explicit `ServerDb` and custom `PtySessionRegistry` (for tests).
+pub fn build_router_with_db_and_pty_registry(
+    state: crate::server::AppState,
+    db: crate::db::ServerDb,
+    pty_registry: PtySessionRegistry,
+) -> Router {
+    let mut router_state = crate::server_state::init_router_state(state, Some(db), None);
+    router_state.pty_registry = pty_registry;
+    crate::server::build_router_inner(router_state)
+}
 
 /// Registers `/ws/pty` and `/acp/ws/pty` WebSocket routes.
 pub(crate) fn routes() -> Router<RouterState> {
     Router::new()
         .route("/ws/pty", get(pty_ws_handler))
         .route("/acp/ws/pty", get(pty_ws_handler))
-}
-
-/// Checks whether an inbound `/ws/pty` upgrade arrives over an encrypted transport (`https`/`wss`
-/// behind a trusted loopback TLS reverse proxy such as `tailscale serve`) or direct unproxied
-/// local loopback with a strict loopback `Host` header (blocking DNS rebinding and plaintext LAN).
-#[must_use]
-pub fn is_secure_pty_request(peer_addr: Option<SocketAddr>, headers: &HeaderMap) -> bool {
-    let proxy_present = has_any_proxy_header(headers);
-    let host_is_loopback = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_strict_loopback_authority);
-    let proxy_is_https = rightmost_forwarded_proto_is_secure(headers);
-
-    match peer_addr {
-        Some(addr) if addr.ip().to_canonical().is_loopback() => {
-            if proxy_present || !host_is_loopback {
-                proxy_is_https
-            } else {
-                true
-            }
-        }
-        Some(_) => false,
-        None => {
-            if proxy_present || !host_is_loopback {
-                proxy_is_https
-            } else {
-                true
-            }
-        }
-    }
-}
-
-fn has_any_proxy_header(headers: &HeaderMap) -> bool {
-    [
-        "x-forwarded-for",
-        "x-forwarded-proto",
-        "x-forwarded-host",
-        "forwarded",
-        "tailscale-user-login",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
-}
-
-/// Inspects the rightmost `X-Forwarded-Proto` (or RFC 7239 `Forwarded` `proto=`) value so
-/// client-injected leading `https` headers cannot spoof TLS when a local proxy appends `http`.
-fn rightmost_forwarded_proto_is_secure(headers: &HeaderMap) -> bool {
-    if let Some(last_hdr) = headers.get_all("x-forwarded-proto").iter().next_back()
-        && let Ok(val) = last_hdr.to_str()
-    {
-        let rightmost = val.rsplit(',').next().unwrap_or("").trim();
-        return rightmost.eq_ignore_ascii_case("https") || rightmost.eq_ignore_ascii_case("wss");
-    }
-    if let Some(last_fwd) = headers.get_all("forwarded").iter().next_back()
-        && let Ok(val) = last_fwd.to_str()
-    {
-        let rightmost_hop = val.rsplit(',').next().unwrap_or("");
-        for param in rightmost_hop.split(';') {
-            let trimmed = param.trim();
-            if let Some(proto) = trimmed
-                .strip_prefix("proto=")
-                .or_else(|| trimmed.strip_prefix("PROTO="))
-            {
-                let clean = proto.trim().trim_matches('"');
-                return clean.eq_ignore_ascii_case("https") || clean.eq_ignore_ascii_case("wss");
-            }
-        }
-    }
-    false
 }
 
 async fn pty_ws_handler(
@@ -138,21 +74,34 @@ async fn pty_ws_handler(
         )
             .into_response();
     }
-    let Ok(permit) = Arc::clone(&*PTY_SEMAPHORE).try_acquire_owned() else {
-        warn!("Rejected /ws/pty request: max concurrent PTY sessions reached");
+    let Some(owner_key) = owner_key_from_auth(&auth) else {
+        warn!("Rejected /ws/pty request: missing principal identifier");
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some(handshake_permit) = state.pty_registry.try_acquire_handshake_permit() else {
+        warn!("Rejected /ws/pty request: too many concurrent handshakes");
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many active Private Shell sessions on this host.",
+            "Too many concurrent Private Shell handshakes on this host.",
         )
             .into_response();
     };
 
+    let pty_registry = state.pty_registry.clone();
     let fallback_cwd = state.app.registry.default_cwd.clone().unwrap_or_else(|| {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
     });
     ws.max_message_size(MAX_PTY_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_PTY_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_pty_socket(socket, fallback_cwd, permit))
+        .on_upgrade(move |socket| {
+            handle_pty_socket(
+                socket,
+                fallback_cwd,
+                pty_registry,
+                owner_key,
+                handshake_permit,
+            )
+        })
 }
 
 enum OutboundControl {
@@ -160,117 +109,222 @@ enum OutboundControl {
     KeepaliveAck,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum LoopDisposition {
+    ExplicitClose,
+    Terminate,
+    ChildExited,
+    Detach,
+    Superseded,
+}
+
 async fn handle_pty_socket(
     mut socket: WebSocket,
     fallback_cwd: std::path::PathBuf,
-    _permit: OwnedSemaphorePermit,
+    pty_registry: PtySessionRegistry,
+    owner_key: String,
+    handshake_permit: OwnedSemaphorePermit,
 ) {
-    let handshake = match perform_pty_handshake(&mut socket, &fallback_cwd).await {
+    let handshake =
+        perform_pty_handshake(&mut socket, &fallback_cwd, &pty_registry, &owner_key).await;
+    drop(handshake_permit);
+    let (cipher, attached) = match handshake {
         Ok(h) => h,
-        Err(msg) => {
-            warn!(reason = %msg, "Private Shell handshake failed");
-            let err_json = serde_json::json!({ "type": "error", "message": msg }).to_string();
-            let _ = tokio::time::timeout(
-                PTY_WS_WRITE_TIMEOUT,
-                socket.send(Message::Text(err_json.into())),
-            )
-            .await;
-            let _ = tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, socket.close()).await;
+        Err(err) => {
+            send_handshake_failure(&mut socket, &err).await;
             return;
         }
     };
-
-    let (cipher, session, pty_out_rx) = handshake;
-    let (seal_half, open_half) = cipher.into_split();
-    let shell_name = session.shell_label().to_owned();
-    let stdin_tx = session.stdin_sender();
-    let session = Arc::new(std::sync::Mutex::new(Some(session)));
-    info!(shell = %shell_name, "Private Shell E2EE PTY session started");
-
+    let AttachedPtySession {
+        session_id,
+        resume_token,
+        attach_gen,
+        resumed,
+        shell: shell_name,
+        cwd: _,
+        session,
+        cancel_rx,
+    } = attached;
+    let (mut seal_half, open_half) = cipher.into_split();
+    if !send_initial_session_token(&mut socket, &mut seal_half, &session_id, resume_token).await {
+        if resumed {
+            pty_registry.detach_if_current(&session_id, attach_gen);
+        } else {
+            pty_registry.terminate(&session_id);
+        }
+        return;
+    }
+    info!(shell = %shell_name, resumed, attach_gen, "Private Shell E2EE PTY session attached");
     let (ws_tx, ws_rx) = socket.split();
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<OutboundControl>(16);
     let awaiting_pong = Arc::new(AtomicBool::new(false));
-
+    let exit_delivered = Arc::new(AtomicBool::new(false));
+    let stdin_tx = session.stdin_sender();
     let mut out_handle = tokio::spawn(run_outbound_loop(
         ws_tx,
         seal_half,
         Arc::clone(&session),
-        pty_out_rx,
+        attach_gen,
+        cancel_rx,
         ctrl_rx,
         Arc::clone(&awaiting_pong),
+        Arc::clone(&exit_delivered),
     ));
     let mut in_handle = tokio::spawn(run_inbound_loop(
         ws_rx,
         open_half,
         Arc::clone(&session),
+        attach_gen,
         stdin_tx,
         ctrl_tx,
         awaiting_pong,
     ));
-
-    let exit_code_opt = tokio::select! {
+    let disposition = tokio::select! {
         out_res = &mut out_handle => {
-            in_handle.abort();
-            out_res.ok().flatten()
+            let out_disp = out_res.unwrap_or(LoopDisposition::Detach);
+            if matches!(out_disp, LoopDisposition::Detach) {
+                if let Ok(Ok(
+                    in_disp @ (LoopDisposition::ExplicitClose | LoopDisposition::Terminate),
+                )) = tokio::time::timeout(Duration::from_millis(100), &mut in_handle).await
+                {
+                    in_disp
+                } else {
+                    in_handle.abort();
+                    out_disp
+                }
+            } else {
+                in_handle.abort();
+                out_disp
+            }
         }
-        _ = &mut in_handle => {
+        in_res = &mut in_handle => {
             out_handle.abort();
-            None
+            in_res.unwrap_or(LoopDisposition::Detach)
         }
     };
-
-    if let Ok(mut guard) = session.lock()
-        && let Some(mut s) = guard.take()
-    {
-        s.terminate();
-    }
-    info!(
-        shell = %shell_name,
-        exit_code = ?exit_code_opt,
-        "Private Shell E2EE PTY session closed"
+    finalize_pty_attachment(
+        &pty_registry,
+        &session_id,
+        &shell_name,
+        attach_gen,
+        exit_delivered.load(Ordering::Acquire),
+        disposition,
     );
 }
 
+async fn send_initial_session_token(
+    socket: &mut WebSocket,
+    seal_half: &mut PtySealHalf,
+    session_id: &str,
+    resume_token: Zeroizing<String>,
+) -> bool {
+    let token_frame = PtyFrame::SessionToken {
+        session_id: session_id.to_owned(),
+        resume_token: resume_token.as_str().to_owned(),
+    };
+    drop(resume_token);
+    let token_wire = seal_half.seal_frame(&token_frame);
+    drop(token_frame);
+    match token_wire {
+        Ok(wire) => matches!(
+            tokio::time::timeout(
+                PTY_WS_WRITE_TIMEOUT,
+                socket.send(Message::Binary(wire.into())),
+            )
+            .await,
+            Ok(Ok(()))
+        ),
+        Err(_) => false,
+    }
+}
+
+fn finalize_pty_attachment(
+    pty_registry: &PtySessionRegistry,
+    session_id: &str,
+    shell_name: &str,
+    attach_gen: u64,
+    exit_delivered: bool,
+    disposition: LoopDisposition,
+) {
+    if exit_delivered {
+        pty_registry.terminate_if_current(session_id, attach_gen);
+        info!(shell = %shell_name, "Private Shell E2EE PTY session exited and closed");
+        return;
+    }
+    match disposition {
+        LoopDisposition::ExplicitClose
+        | LoopDisposition::ChildExited
+        | LoopDisposition::Terminate => {
+            pty_registry.terminate_if_current(session_id, attach_gen);
+            info!(shell = %shell_name, reason = ?disposition, "Private Shell E2EE PTY session terminated");
+        }
+        LoopDisposition::Detach => pty_registry.detach_if_current(session_id, attach_gen),
+        LoopDisposition::Superseded => {
+            info!(shell = %shell_name, "Private Shell attachment superseded by resumed connection");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_outbound_loop(
     mut ws_tx: futures_util::stream::SplitSink<WebSocket, Message>,
     mut seal: PtySealHalf,
-    session: Arc<std::sync::Mutex<Option<PtySession>>>,
-    mut pty_out_rx: mpsc::Receiver<PtyOutputEvent>,
+    session: Arc<ManagedPtySession>,
+    attach_gen: u64,
+    mut cancel_rx: oneshot::Receiver<()>,
     mut ctrl_rx: mpsc::Receiver<OutboundControl>,
     awaiting_pong: Arc<AtomicBool>,
-) -> Option<i32> {
+    exit_delivered: Arc<AtomicBool>,
+) -> LoopDisposition {
     let mut ping_interval = tokio::time::interval(PTY_WS_PING_INTERVAL);
     ping_interval.tick().await;
     let mut activity_interval = tokio::time::interval(Duration::from_millis(750));
     activity_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     activity_interval.tick().await;
-    let mut last_fg_process: Option<String> = None;
-    let mut exit_code_opt = None;
+    let Some(mut last_fg_process) = send_initial_activity(&mut ws_tx, &mut seal, &session).await
+    else {
+        return LoopDisposition::Detach;
+    };
 
     loop {
         tokio::select! {
-            mut maybe_out = pty_out_rx.recv() => {
-                match &mut maybe_out {
-                    Some(PtyOutputEvent::Data(bytes)) => {
+            biased;
+            _ = &mut cancel_rx => {
+                let _ = tokio::time::timeout(PTY_WS_SUPERSEDED_CLOSE_TIMEOUT, ws_tx.close()).await;
+                return LoopDisposition::Superseded;
+            }
+            mut next = session.wait_for_outbound(attach_gen) => {
+                match &mut next {
+                    NextOutbound::Data { head_offset, bytes } => {
+                        let head_offset = *head_offset;
+                        let byte_len = bytes.len();
                         let frame = PtyFrame::Data(std::mem::take(bytes));
-                        let Ok(wire) = seal.seal_frame(&frame) else { break };
+                        let Ok(wire) = seal.seal_frame(&frame) else {
+                            return LoopDisposition::Terminate;
+                        };
                         drop(frame);
                         if !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await {
-                            break;
+                            return LoopDisposition::Detach;
+                        }
+                        if !session.ack_outbound_bytes(attach_gen, head_offset, byte_len) {
+                            return LoopDisposition::Superseded;
                         }
                     }
-                    Some(PtyOutputEvent::Exited(code)) => {
+                    NextOutbound::Exited(code) => {
                         let code = *code;
-                        exit_code_opt = Some(code);
-                        if let Ok(wire) = seal.seal_frame(&PtyFrame::Exit { code }) {
-                            let _ = send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await;
+                        let Ok(wire) = seal.seal_frame(&PtyFrame::Exit { code }) else {
+                            return LoopDisposition::Detach;
+                        };
+                        if !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await {
+                            return LoopDisposition::Detach;
                         }
+                        exit_delivered.store(true, Ordering::Release);
                         let _ = tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, ws_tx.close()).await;
-                        break;
+                        return LoopDisposition::ChildExited;
                     }
-                    None => {
+                    NextOutbound::SupersededOrTerminated => {
                         let _ = tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, ws_tx.close()).await;
-                        break;
+                        return LoopDisposition::Superseded;
                     }
                 }
             }
@@ -278,97 +332,114 @@ async fn run_outbound_loop(
                 match maybe_ctrl {
                     Some(OutboundControl::Pong(payload)) => {
                         if !send_ws_timed(&mut ws_tx, Message::Pong(payload.into())).await {
-                            break;
+                            return LoopDisposition::Detach;
                         }
                     }
                     Some(OutboundControl::KeepaliveAck) => {
-                        let Ok(wire) = seal.seal_frame(&PtyFrame::Keepalive) else { break };
+                        let Ok(wire) = seal.seal_frame(&PtyFrame::Keepalive) else {
+                            return LoopDisposition::Terminate;
+                        };
                         if !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await {
-                            break;
+                            return LoopDisposition::Detach;
                         }
                     }
-                    None => break,
+                    None => return LoopDisposition::Detach,
                 }
             }
             _ = activity_interval.tick() => {
-                let current_fg = session
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().and_then(PtySession::foreground_process));
+                let current_fg = session.foreground_process();
                 if current_fg != last_fg_process {
                     last_fg_process.clone_from(&current_fg);
                     let frame = PtyFrame::Activity { process: current_fg };
                     if let Ok(wire) = seal.seal_frame(&frame)
                         && !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await
                     {
-                        break;
+                        return LoopDisposition::Detach;
                     }
                 }
             }
             _ = ping_interval.tick() => {
                 if awaiting_pong.swap(true, Ordering::AcqRel) {
-                    warn!("Private Shell client missed WebSocket Pong liveness deadline; closing");
+                    warn!("Private Shell client missed WebSocket Pong liveness deadline; detaching");
                     let _ = tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, ws_tx.close()).await;
-                    break;
+                    return LoopDisposition::Detach;
                 }
                 if !send_ws_timed(&mut ws_tx, Message::Ping(Vec::new().into())).await {
-                    break;
+                    return LoopDisposition::Detach;
                 }
             }
         }
     }
-    exit_code_opt
 }
 
 async fn run_inbound_loop(
     mut ws_rx: futures_util::stream::SplitStream<WebSocket>,
     mut open: PtyOpenHalf,
-    session: Arc<std::sync::Mutex<Option<PtySession>>>,
-    stdin_tx: Option<mpsc::Sender<Vec<u8>>>,
+    session: Arc<ManagedPtySession>,
+    attach_gen: u64,
+    stdin_tx: Option<mpsc::Sender<Zeroizing<Vec<u8>>>>,
     ctrl_tx: mpsc::Sender<OutboundControl>,
     awaiting_pong: Arc<AtomicBool>,
-) {
+) -> LoopDisposition {
+    let mut token_confirmed = false;
     while let Some(msg_res) = ws_rx.next().await {
+        if !session.is_current_gen(attach_gen) {
+            return LoopDisposition::Superseded;
+        }
         match msg_res {
             Ok(Message::Binary(raw)) => {
                 awaiting_pong.store(false, Ordering::Release);
                 match &mut open.open_frame(&raw) {
                     Ok(PtyFrame::Data(bytes)) => {
+                        if !session.is_current_gen(attach_gen) {
+                            return LoopDisposition::Superseded;
+                        }
                         let Some(tx) = &stdin_tx else {
-                            break;
+                            return LoopDisposition::Detach;
                         };
-                        let payload = std::mem::take(bytes);
+                        let payload = Zeroizing::new(std::mem::take(bytes));
                         let sent =
                             tokio::time::timeout(PTY_STDIN_SEND_TIMEOUT, tx.send(payload)).await;
                         match sent {
                             Ok(Ok(())) => {}
-                            Ok(Err(mut send_err)) => {
-                                send_err.0.zeroize();
-                                break;
-                            }
+                            Ok(Err(_)) => return LoopDisposition::Detach,
                             Err(_) => {
-                                warn!("Private Shell stdin backpressure timeout; closing session");
-                                break;
+                                warn!(
+                                    "Private Shell stdin backpressure timeout; terminating session"
+                                );
+                                return LoopDisposition::Terminate;
                             }
                         }
                     }
                     Ok(PtyFrame::Resize { cols, rows }) => {
-                        if let Ok(guard) = session.lock()
-                            && let Some(s) = guard.as_ref()
-                        {
-                            s.resize(*cols, *rows);
+                        if !session.is_current_gen(attach_gen) {
+                            return LoopDisposition::Superseded;
                         }
+                        session.resize(*cols, *rows);
                     }
                     Ok(PtyFrame::Keepalive) => {
+                        if !token_confirmed {
+                            session.confirm_token_delivery(attach_gen);
+                            token_confirmed = true;
+                        }
                         if ctrl_tx.try_send(OutboundControl::KeepaliveAck).is_err() {
-                            break;
+                            return LoopDisposition::Detach;
                         }
                     }
-                    Ok(PtyFrame::Exit { .. }) => break,
+                    Ok(PtyFrame::Close) => {
+                        return if session.is_current_gen(attach_gen) {
+                            LoopDisposition::ExplicitClose
+                        } else {
+                            LoopDisposition::Superseded
+                        };
+                    }
+                    Ok(PtyFrame::Exit { .. } | PtyFrame::SessionToken { .. }) => {
+                        return LoopDisposition::Terminate;
+                    }
                     Ok(PtyFrame::Activity { .. }) => {}
                     Err(err) => {
                         warn!(error = %err, "Private Shell AEAD verification failed; terminating session");
-                        break;
+                        return LoopDisposition::Terminate;
                     }
                 }
             }
@@ -378,15 +449,34 @@ async fn run_inbound_loop(
                     .try_send(OutboundControl::Pong(payload.to_vec()))
                     .is_err()
                 {
-                    break;
+                    return LoopDisposition::Detach;
                 }
             }
             Ok(Message::Pong(_)) => {
                 awaiting_pong.store(false, Ordering::Release);
             }
-            Ok(Message::Close(_) | Message::Text(_)) | Err(_) => break,
+            Ok(Message::Text(_)) => return LoopDisposition::Terminate,
+            Ok(Message::Close(_)) | Err(_) => return LoopDisposition::Detach,
         }
     }
+    LoopDisposition::Detach
+}
+
+async fn send_initial_activity(
+    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    seal: &mut PtySealHalf,
+    session: &ManagedPtySession,
+) -> Option<Option<String>> {
+    let current_fg = session.foreground_process();
+    let frame = PtyFrame::Activity {
+        process: current_fg.clone(),
+    };
+    if let Ok(wire) = seal.seal_frame(&frame)
+        && !send_ws_timed(ws_tx, Message::Binary(wire.into())).await
+    {
+        return None;
+    }
+    Some(current_fg)
 }
 
 async fn send_ws_timed(
@@ -397,71 +487,4 @@ async fn send_ws_timed(
         tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, ws_tx.send(msg)).await,
         Ok(Ok(()))
     )
-}
-
-async fn perform_pty_handshake(
-    socket: &mut WebSocket,
-    fallback_cwd: &std::path::Path,
-) -> Result<
-    (
-        PtyCipherState,
-        PtySession,
-        tokio::sync::mpsc::Receiver<PtyOutputEvent>,
-    ),
-    String,
-> {
-    let first_msg = tokio::time::timeout(PTY_HANDSHAKE_TIMEOUT, socket.next())
-        .await
-        .map_err(|_| "PTY handshake timed out".to_owned())?
-        .ok_or_else(|| "connection closed before handshake".to_owned())?
-        .map_err(|_| "WebSocket error during handshake".to_owned())?;
-
-    let Message::Text(hello_text) = first_msg else {
-        return Err("expected JSON client_hello text frame".to_owned());
-    };
-    if hello_text.len() > MAX_PTY_HANDSHAKE_BYTES {
-        return Err("client_hello exceeds maximum size".to_owned());
-    }
-
-    let hello: PtyClientHello =
-        serde_json::from_str(&hello_text).map_err(|_| "malformed client_hello JSON".to_owned())?;
-    if hello.msg_type != "client_hello" {
-        return Err("unexpected handshake message type".to_owned());
-    }
-    if hello.v != PTY_PROTOCOL_VERSION {
-        return Err(format!("unsupported PTY protocol version {}", hello.v));
-    }
-
-    let server_kp = PtyHandshakeKeypair::generate()
-        .map_err(|_| "failed to generate ephemeral server keypair".to_owned())?;
-    let server_pub = server_kp.pub_key_b64();
-    let server_salt = server_kp.salt_b64();
-    let (cipher, fingerprint) = server_kp
-        .finish(PtyRole::Server, &hello.pub_key, &hello.salt)
-        .map_err(|e| format!("ECDH handshake failed: {e}"))?;
-
-    let (session, pty_out_rx) =
-        PtySession::spawn(hello.cwd.as_deref(), fallback_cwd, hello.cols, hello.rows)
-            .map_err(|e| format!("failed to spawn shell: {e}"))?;
-
-    let server_hello = PtyServerHello {
-        msg_type: "server_hello".to_owned(),
-        v: PTY_PROTOCOL_VERSION,
-        pub_key: server_pub,
-        salt: server_salt,
-        shell: session.shell_label().to_owned(),
-        cwd: session.cwd_display(),
-        fingerprint,
-    };
-    let hello_json = serde_json::to_string(&server_hello)
-        .map_err(|_| "failed to serialize server_hello".to_owned())?;
-    tokio::time::timeout(
-        PTY_WS_WRITE_TIMEOUT,
-        socket.send(Message::Text(hello_json.into())),
-    )
-    .await
-    .map_err(|_| "timed out sending server_hello".to_owned())?
-    .map_err(|_| "failed to send server_hello".to_owned())?;
-
-    Ok((cipher, session, pty_out_rx))
 }

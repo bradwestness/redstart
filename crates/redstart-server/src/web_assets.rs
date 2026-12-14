@@ -88,6 +88,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "plan",
     "prefs",
     "pty_crypto",
+    "pty_reconnect",
     "pty_terminal",
     "pty_xterm",
     "push_prefs",

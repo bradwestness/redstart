@@ -87,6 +87,7 @@
     "@rs/voice": "./assets/ts/voice.ts",
     "@rs/prefs": "./assets/ts/prefs.ts",
     "@rs/pty_crypto": "./assets/ts/pty_crypto.ts",
+    "@rs/pty_reconnect": "./assets/ts/pty_reconnect.ts",
     "@rs/pty_terminal": "./assets/ts/pty_terminal.ts",
     "@rs/pty_xterm": "./assets/ts/pty_xterm.ts",
     "@rs/panel_resizers": "./assets/ts/panel_resizers.ts",

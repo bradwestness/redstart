@@ -111,6 +111,16 @@ fn secure_transport_policy_rejects_plaintext_lan() {
     nginx_plain.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9123"));
     nginx_plain.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.99"));
     assert!(!is_secure_pty_request(Some(loopback_peer), &nginx_plain));
+
+    // Conflicting X-Forwarded-Proto: https + Forwarded: proto=http MUST fail closed.
+    let mut conflicting = HeaderMap::new();
+    conflicting.insert(header::HOST, HeaderValue::from_static("mybox.ts.net"));
+    conflicting.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    conflicting.insert(
+        "forwarded",
+        HeaderValue::from_static("for=192.0.2.1;Proto=http"),
+    );
+    assert!(!is_secure_pty_request(Some(loopback_peer), &conflicting));
 }
 
 #[tokio::test]
@@ -228,7 +238,11 @@ async fn pty_e2ee_round_trip_scrubs_osc52_and_never_persists_to_sqlite() {
                     saw_exit_zero = true;
                     break;
                 }
-                PtyFrame::Keepalive | PtyFrame::Resize { .. } | PtyFrame::Activity { .. } => {}
+                PtyFrame::Keepalive
+                | PtyFrame::Resize { .. }
+                | PtyFrame::Activity { .. }
+                | PtyFrame::SessionToken { .. }
+                | PtyFrame::Close => {}
             },
             WsMsg::Close(_) => break,
             _ => {}

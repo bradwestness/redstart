@@ -149,4 +149,29 @@ class PrivateShellControllerTest {
         assertEquals("x", stripSentinelSpace("x "))
         assertEquals(" ", stripSentinelSpace("  "))
     }
+
+    @Test
+    fun `applyPrivateShellReconnecting preserves terminal screen and metadata`() {
+        val initial = PrivateShellUiState(
+            status = PrivateShellStatus.CONNECTED,
+            statusMessage = "Connected",
+            shell = "zsh",
+            cwd = "/var/home/brad/source/repos/redstart",
+            fingerprint = "A1B2-C3D4",
+            foregroundProcess = "cargo",
+            ctrlArmed = true,
+        )
+        val reconnecting = applyPrivateShellReconnecting(
+            prev = initial,
+            attempt = 2,
+            reason = "WebSocket closed",
+        )
+        assertEquals(PrivateShellStatus.RECONNECTING, reconnecting.status)
+        assertEquals(2, reconnecting.reconnectAttempt)
+        assertEquals("Reconnecting shell · attempt 2 (WebSocket closed)", reconnecting.statusMessage)
+        assertEquals("zsh", reconnecting.shell)
+        assertEquals("/var/home/brad/source/repos/redstart", reconnecting.cwd)
+        assertEquals("A1B2-C3D4", reconnecting.fingerprint)
+        assertEquals("cargo", reconnecting.foregroundProcess)
+    }
 }

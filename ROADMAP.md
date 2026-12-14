@@ -9,7 +9,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 - **Track 4 — Mobile Shared Rust Core & Thin Android Shell (`redstart-core`, `android/`):** Move mobile HTTP/JSON clients, duplicated timeline/diff/markdown/menu reducers, and a single-writer `ClientCoreActor` into `crates/redstart-core` exported over UniFFI—leaving Android a thin Compose + OS-bridge shell and making a future iOS SwiftUI client inherit 100% of core logic on day 1.
 
 ### Platform & Capabilities
-- **Private Shell PTY Network-Interruption Resilience (`redstart-protocol`, `redstart-server`, `redstart-core`, Web UI & Android)** — Keep E2EE Private Shell PTY sessions alive across brief network drops, Wi-Fi ↔ cellular switches, and mobile screen locks via a detached grace-period `PtySessionRegistry` with a bounded RAM-only zeroized scrollback ring buffer and re-keyed `resume_token` reconnect (while explicit close still terminates immediately).
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 
 ## Later

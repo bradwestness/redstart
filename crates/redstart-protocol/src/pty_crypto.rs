@@ -120,7 +120,26 @@ impl PtyHandshakeKeypair {
             cols,
             rows,
             cwd,
+            resume_session_id: None,
+            resume_token: None,
         }
+    }
+
+    /// Builds a `PtyClientHello` requesting resumption of a detached PTY session with a fresh
+    /// ephemeral ECDH keypair and single-use resume token.
+    #[must_use]
+    pub fn build_resume_client_hello(
+        &self,
+        cols: u16,
+        rows: u16,
+        cwd: Option<String>,
+        session_id: String,
+        resume_token: String,
+    ) -> PtyClientHello {
+        let mut hello = self.build_client_hello(cols, rows, cwd);
+        hello.resume_session_id = Some(session_id);
+        hello.resume_token = Some(resume_token);
+        hello
     }
 
     /// Completes the ECDH + HKDF-SHA256 handshake and yields a bidirectional AEAD cipher state

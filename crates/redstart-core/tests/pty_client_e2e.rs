@@ -25,6 +25,10 @@ enum RecordedPtyEvent {
         cwd: String,
         fingerprint: String,
     },
+    Reconnecting {
+        attempt: u32,
+        reason: String,
+    },
     ScreenUpdated(PtyScreenSnapshot),
     Exited(i32),
     Error(String),
@@ -42,6 +46,12 @@ impl PtyEventListener for ChannelListener {
             cwd,
             fingerprint,
         });
+    }
+
+    fn on_reconnecting(&self, attempt: u32, reason: String) {
+        let _ = self
+            .tx
+            .send(RecordedPtyEvent::Reconnecting { attempt, reason });
     }
 
     fn on_screen_updated(&self, snapshot: PtyScreenSnapshot) {
@@ -242,6 +252,7 @@ async fn connects_runs_command_resizes_and_reports_exit_cleanly() {
                 saw_closed = true;
             }
             RecordedPtyEvent::Connected { .. } => panic!("duplicate Connected event"),
+            RecordedPtyEvent::Reconnecting { .. } => panic!("unexpected Reconnecting event"),
         }
     }
 
@@ -426,5 +437,252 @@ async fn synchronous_send_text_now_and_update_size_now_drive_live_pty() {
     }
 
     client.disconnect();
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[cfg(unix)]
+async fn spawn_droppable_tcp_proxy(
+    server_addr: SocketAddr,
+) -> (
+    SocketAddr,
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<()>,
+) {
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.expect("proxy bind");
+    let proxy_addr = proxy_listener.local_addr().expect("proxy addr");
+    let drop_active = Arc::new(tokio::sync::Notify::new());
+    let drop_active_srv = Arc::clone(&drop_active);
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut client_tcp, _)) = proxy_listener.accept().await {
+            let drop_sig = Arc::clone(&drop_active_srv);
+            tokio::spawn(async move {
+                let Ok(mut server_tcp) = tokio::net::TcpStream::connect(server_addr).await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut client_tcp, &mut server_tcp) => {}
+                    () = drop_sig.notified() => {}
+                }
+            });
+        }
+    });
+    (proxy_addr, drop_active, proxy_task)
+}
+
+#[cfg(unix)]
+async fn wait_for_screen_marker(rx: &mut mpsc::UnboundedReceiver<RecordedPtyEvent>, marker: &str) {
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for {marker}");
+        let ev = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("recv")
+            .expect("open");
+        if let RecordedPtyEvent::ScreenUpdated(snap) = ev
+            && snapshot_plain_text(&snap).contains(marker)
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_reconnects_after_transport_drop_without_clearing_screen_and_resumes_io() {
+    let (server_addr, cwd) = spawn_test_server(Some(TEST_TOKEN)).await;
+    let (proxy_addr, drop_active, proxy_task) = spawn_droppable_tcp_proxy(server_addr).await;
+
+    let url = core_resolve_pty_ws_url(&format!("ws://{proxy_addr}"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client = RedstartPtyClient::new(
+        url,
+        Some(TEST_TOKEN.to_owned()),
+        90,
+        28,
+        Some(cwd.to_string_lossy().into_owned()),
+        Box::new(ChannelListener { tx }),
+    );
+    client.connect().await.expect("initial connect");
+
+    let fp1 = match tokio::time::timeout(EVENT_TIMEOUT, rx.recv())
+        .await
+        .expect("connected timeout")
+        .expect("open")
+    {
+        RecordedPtyEvent::Connected { fingerprint, .. } => fingerprint,
+        other => panic!("expected initial Connected, got {other:?}"),
+    };
+
+    client
+        .send_input(b"export CORE_PERSIST=SURVIVED_99; printf 'BEFORE_DROP_111\\n'\r".to_vec())
+        .await
+        .expect("send setup");
+    wait_for_screen_marker(&mut rx, "BEFORE_DROP_111").await;
+
+    // Forcibly sever the TCP connection to simulate a sudden Wi-Fi/5G drop.
+    drop_active.notify_waiters();
+
+    let mut saw_reconnecting = false;
+    let mut fp2 = String::new();
+    let reconnect_deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while fp2.is_empty() {
+        let remaining = reconnect_deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for auto-reconnect");
+        let ev = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("reconnect recv")
+            .expect("open");
+        match ev {
+            RecordedPtyEvent::Reconnecting { attempt, reason } => {
+                assert!(attempt >= 1);
+                assert_ne!(reason, "");
+                saw_reconnecting = true;
+                client.reconnect_now();
+            }
+            RecordedPtyEvent::Connected { fingerprint, .. } => {
+                fp2 = fingerprint;
+            }
+            RecordedPtyEvent::Error(msg) => panic!("unexpected fatal error during drop: {msg}"),
+            RecordedPtyEvent::Closed => panic!("client must reconnect rather than closing"),
+            RecordedPtyEvent::ScreenUpdated(_) | RecordedPtyEvent::Exited(_) => {}
+        }
+    }
+
+    assert!(saw_reconnecting, "expected on_reconnecting callback");
+    assert_ne!(
+        fp2, fp1,
+        "resumed connection must establish a fresh forward-secret ECDH fingerprint"
+    );
+    assert!(
+        snapshot_plain_text(&client.snapshot()).contains("BEFORE_DROP_111"),
+        "existing terminal screen must remain intact across reconnect"
+    );
+
+    client
+        .send_input(b"printf 'AFTER_DROP_%s\\n' \"$CORE_PERSIST\"; exit 0\r".to_vec())
+        .await
+        .expect("send post-reconnect command");
+
+    let mut saw_after = false;
+    let mut exit_code = None;
+    let mut saw_closed = false;
+    let finish_deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while !saw_closed {
+        let remaining = finish_deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for post-reconnect exit"
+        );
+        let ev = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("finish recv")
+            .expect("open");
+        match ev {
+            RecordedPtyEvent::ScreenUpdated(snap) => {
+                if snapshot_plain_text(&snap).contains("AFTER_DROP_SURVIVED_99") {
+                    saw_after = true;
+                }
+            }
+            RecordedPtyEvent::Exited(code) => exit_code = Some(code),
+            RecordedPtyEvent::Closed => saw_closed = true,
+            RecordedPtyEvent::Error(msg) => panic!("unexpected error after resume: {msg}"),
+            RecordedPtyEvent::Connected { .. } | RecordedPtyEvent::Reconnecting { .. } => {}
+        }
+    }
+
+    assert!(
+        saw_after,
+        "expected surviving env var output after reconnect"
+    );
+    assert_eq!(exit_code, Some(0));
+
+    proxy_task.abort();
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnect_from_non_tokio_thread_sends_explicit_close_and_terminates_server_pty() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let cwd = std::env::temp_dir().join(format!(
+        "redstart-core-pty-non-tokio-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&cwd).expect("mkdir");
+
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let pty_registry =
+        redstart_server::pty_registry::PtySessionRegistry::with_grace(Duration::from_secs(60));
+    let registry = AgentRegistry::from_specs(
+        vec![AgentSpec {
+            id: "mock".to_owned(),
+            label: "Mock".to_owned(),
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "cat".to_owned()],
+            cwd: Some(cwd.clone()),
+        }],
+        false,
+        Some(cwd.clone()),
+    );
+    let state = AppState {
+        registry,
+        token: Some(Arc::new(TEST_TOKEN.to_owned())),
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let router = redstart_server::pty_routes::build_router_with_db_and_pty_registry(
+        state,
+        db,
+        pty_registry.clone(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let url = core_resolve_pty_ws_url(&format!("ws://{addr}"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client = RedstartPtyClient::new(
+        url,
+        Some(TEST_TOKEN.to_owned()),
+        80,
+        24,
+        Some(cwd.to_string_lossy().into_owned()),
+        Box::new(ChannelListener { tx }),
+    );
+    client.connect().await.expect("connect");
+    let _ = tokio::time::timeout(EVENT_TIMEOUT, rx.recv())
+        .await
+        .expect("connected");
+    assert_eq!(pty_registry.active_session_count(), 1);
+
+    // Invoke synchronous `disconnect()` from a plain non-Tokio OS thread (mirrors Android UI thread).
+    let client_for_thread = Arc::clone(&client);
+    std::thread::spawn(move || client_for_thread.disconnect())
+        .join()
+        .expect("join disconnect thread");
+
+    // Server must terminate the PTY immediately via encrypted PtyFrame::Close (not wait 60s grace).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline {
+        if pty_registry.active_session_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        pty_registry.active_session_count(),
+        0,
+        "explicit disconnect from non-Tokio thread must immediately terminate server PTY"
+    );
+
     let _ = std::fs::remove_dir_all(&cwd);
 }

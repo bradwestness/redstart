@@ -10,29 +10,32 @@ import {
   createPtyHandshake,
   finishPtyHandshake,
   isSecurePtyContext,
-  PTY_PROTOCOL_VERSION,
   PtyCipher,
-  type PtyClientHello,
   type PtyHandshakeKeypair,
-  type PtyServerHello,
   sanitizeSuggestedCommand,
 } from '@rs/pty_crypto';
 import {
+  buildPtyClientHello,
+  chunkUtf8ForPty,
+  closePtySocketGracefully,
+  dispatchPtyPhoneBridgeAction,
+  parsePtyServerHandshake,
+  PtyReconnectController,
+  type PtyToastBridge,
+} from '@rs/pty_reconnect';
+import {
   applySavedPtyPaneHeight,
-  bindPtyPaneResizer,
+  bindPrivateShellControls,
+  ensureMountedXterm,
   ensureXtermLoaded,
   hidePtyCloseConfirm,
   type MountedXterm,
-  mountXtermInstance,
-  PTY_DARK_THEME,
-  PTY_LIGHT_THEME,
   renderPtySuggestionBar,
   setPtyDimsLabel,
   setPtyPaneMaximized,
   setPtyStatus,
   showPtyCloseConfirm,
   syncPtySuggestionButtons,
-  type XtermInstance,
 } from '@rs/pty_xterm';
 import { state } from '@rs/state';
 
@@ -53,10 +56,11 @@ let pendingSuggestedCmd = '';
 let activeForegroundProcess: string | null = null;
 let lastCols = 0;
 let lastRows = 0;
+const ptyReconnect = new PtyReconnectController();
 
 function syncPtyLiveButton(): void {
   const isLive = Boolean(ws && ws.readyState === WebSocket.OPEN && cipher);
-  $('rs-pty-btn')?.classList.toggle('is-pty-live', isLive);
+  $('rs-pty-btn')?.classList.toggle('is-pty-live', isLive || ptyReconnect.isReconnecting());
 }
 
 function setForegroundProcess(proc: string | null): void {
@@ -82,11 +86,7 @@ function sendEncryptedData(text: string): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN || !cipher) return false;
   const activeWs = ws;
   const activeCipher = cipher;
-  const bytes = new TextEncoder().encode(text);
-  // Split large pastes into 32 KiB chunks under MAX_PTY_PLAINTEXT_BYTES.
-  const CHUNK = 32 * 1024;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.slice(i, i + CHUNK);
+  for (const slice of chunkUtf8ForPty(text)) {
     enqueueSend(async () => {
       if (ws !== activeWs || activeWs.readyState !== WebSocket.OPEN) return;
       const wire = await activeCipher.sealFrame({ kind: 'data', bytes: slice });
@@ -112,34 +112,48 @@ function sendEncryptedResize(cols: number, rows: number): void {
   });
 }
 
-function teardownConnection(): void {
+function teardownSocket(sendExplicitClose: boolean): void {
+  ptyReconnect.clearHandshakeTimeout();
   connectEpoch += 1;
   const oldWs = ws;
+  const oldCipher = cipher;
+  const prevSend = sendChain;
   ws = null;
-  if (oldWs) {
-    oldWs.onopen =
-      oldWs.onmessage =
-      oldWs.onerror =
-      oldWs.onclose =
-        null;
-    try {
-      oldWs.close();
-    } catch {
-      // ignore close errors
-    }
-  }
-  if (cipher) {
-    cipher.destroy();
-    cipher = null;
-  }
-  activeForegroundProcess = null;
-  hidePtyCloseConfirm();
-  syncPtyLiveButton();
-  syncPtySuggestionButtons(false);
+  cipher = null;
   sendChain = Promise.resolve();
   recvChain = Promise.resolve();
   lastCols = 0;
   lastRows = 0;
+  closePtySocketGracefully(oldWs, oldCipher, prevSend, sendExplicitClose);
+  syncPtySuggestionButtons(false);
+  syncPtyLiveButton();
+}
+
+function teardownConnection(sendExplicitClose = false): void {
+  ptyReconnect.clearCredentials();
+  teardownSocket(sendExplicitClose);
+  activeForegroundProcess = null;
+  hidePtyCloseConfirm();
+  syncPtyLiveButton();
+}
+
+function scheduleResumeAttempt(): void {
+  const scheduled = ptyReconnect.scheduleNext(
+    (attempt) => {
+      setPtyStatus(`Reconnecting (attempt ${attempt})…`, 'connecting');
+      void connectPty(activeCwd || state.cwd || '', { resume: true });
+    },
+    () => {
+      setPtyStatus('Session expired — click Reconnect', 'error');
+      activeForegroundProcess = null;
+      hidePtyCloseConfirm();
+      syncPtyLiveButton();
+    },
+  );
+  if (scheduled !== null) {
+    setPtyStatus(`Reconnecting (attempt ${scheduled})…`, 'connecting');
+    syncPtyLiveButton();
+  }
 }
 
 function setSuggestionBar(cmd?: string, reason?: string): void {
@@ -152,27 +166,13 @@ function setSuggestionBar(cmd?: string, reason?: string): void {
   );
 }
 
-function mountTerminal(stage: HTMLElement): XtermInstance {
-  if (mounted) {
-    mounted.term.options.theme = document.documentElement.dataset.theme === 'light'
-      ? PTY_LIGHT_THEME
-      : PTY_DARK_THEME;
-    mounted.fitAddon.fit();
-    return mounted.term;
+async function connectPty(cwd: string, opts?: { resume?: boolean }): Promise<void> {
+  const isResume = Boolean(opts?.resume && ptyReconnect.hasCredentials());
+  if (isResume) {
+    teardownSocket(false);
+  } else {
+    teardownConnection(true);
   }
-  mounted = mountXtermInstance(
-    stage,
-    (data) => {
-      sendEncryptedData(data);
-    },
-    (cols, rows) => sendEncryptedResize(cols, rows),
-  );
-  setPtyDimsLabel(mounted.term.cols, mounted.term.rows);
-  return mounted.term;
-}
-
-async function connectPty(cwd: string): Promise<void> {
-  teardownConnection();
   const myEpoch = ++connectEpoch;
   const pane = $('rs-pty-pane');
   const stage = $('rs-pty-stage');
@@ -191,27 +191,36 @@ async function connectPty(cwd: string): Promise<void> {
   insecure.hidden = true;
   stage.hidden = false;
 
-  setPtyStatus('Loading terminal…', 'connecting');
+  if (!isResume) {
+    setPtyStatus('Loading terminal…', 'connecting');
+  }
   try {
     await ensureXtermLoaded(pane);
   } catch (err) {
     if (myEpoch !== connectEpoch) return;
-    setPtyStatus(`Load error: ${getErrorMessage(err)}`, 'error');
+    if (isResume) scheduleResumeAttempt();
+    else setPtyStatus(`Load error: ${getErrorMessage(err)}`, 'error');
     return;
   }
   if (myEpoch !== connectEpoch) return;
 
-  const xterm = mountTerminal(stage);
-  xterm.reset();
-  setPtyStatus('Handshaking E2EE…', 'connecting');
-  if (fpEl) fpEl.textContent = 'E2EE';
+  mounted = ensureMountedXterm(mounted, stage, (d) => {
+    sendEncryptedData(d);
+  }, sendEncryptedResize);
+  const xterm = mounted.term;
+  if (!isResume) {
+    xterm.reset();
+    setPtyStatus('Handshaking E2EE…', 'connecting');
+    if (fpEl) fpEl.textContent = 'E2EE';
+  }
 
   let localKp: PtyHandshakeKeypair;
   try {
     localKp = await createPtyHandshake();
   } catch (err) {
     if (myEpoch !== connectEpoch) return;
-    setPtyStatus(`Keygen failed: ${getErrorMessage(err)}`, 'error');
+    if (isResume) scheduleResumeAttempt();
+    else setPtyStatus(`Keygen failed: ${getErrorMessage(err)}`, 'error');
     return;
   }
   if (myEpoch !== connectEpoch) return;
@@ -221,8 +230,17 @@ async function connectPty(cwd: string): Promise<void> {
   lastRows = rows;
   setPtyDimsLabel(cols, rows);
 
+  const resumeCreds = isResume ? ptyReconnect.getCredentials() : null;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(`${proto}//${location.host}${getBasePrefix()}/ws/pty`);
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(`${proto}//${location.host}${getBasePrefix()}/ws/pty`);
+  } catch (err) {
+    if (myEpoch !== connectEpoch) return;
+    if (isResume) scheduleResumeAttempt();
+    else setPtyStatus(`Connect error: ${getErrorMessage(err)}`, 'error');
+    return;
+  }
   socket.binaryType = 'arraybuffer';
   ws = socket;
 
@@ -232,21 +250,22 @@ async function connectPty(cwd: string): Promise<void> {
 
   const failConnection = (msg: string): void => {
     setPtyStatus(msg, 'error');
-    teardownConnection();
+    teardownConnection(false);
   };
+
+  ptyReconnect.armHandshakeTimeout(() => {
+    if (ws !== socket || myEpoch !== connectEpoch || handshakeComplete) return;
+    if (isResume) {
+      teardownSocket(false);
+      scheduleResumeAttempt();
+    } else {
+      failConnection('Handshake timed out');
+    }
+  });
 
   socket.onopen = () => {
     if (ws !== socket || myEpoch !== connectEpoch) return;
-    const hello: PtyClientHello = {
-      type: 'client_hello',
-      v: PTY_PROTOCOL_VERSION,
-      pub_key: localKp.pubKeyB64,
-      salt: localKp.saltB64,
-      cols,
-      rows,
-      ...(cwd ? { cwd } : {}),
-    };
-    socket.send(JSON.stringify(hello));
+    socket.send(JSON.stringify(buildPtyClientHello(localKp, cols, rows, cwd, resumeCreds)));
   };
 
   socket.onmessage = (ev: MessageEvent) => {
@@ -259,46 +278,48 @@ async function connectPty(cwd: string): Promise<void> {
       handshakeReceived = true;
       recvChain = recvChain.then(async () => {
         if (ws !== socket || myEpoch !== connectEpoch) return;
-        const parsed = JSON.parse(ev.data) as Omit<Partial<PtyServerHello>, 'type'> & {
-          type?: string;
-          message?: string;
-        };
-        if (parsed.type === 'error') {
-          failConnection(parsed.message || 'Handshake rejected');
+        const parsed = parsePtyServerHandshake(ev.data);
+        if (parsed.kind === 'session_expired' || parsed.kind === 'invalid') {
+          failConnection(parsed.message);
           return;
         }
-        if (
-          parsed.type !== 'server_hello' ||
-          parsed.v !== PTY_PROTOCOL_VERSION ||
-          typeof parsed.pub_key !== 'string' ||
-          typeof parsed.salt !== 'string'
-        ) {
-          failConnection('Invalid server_hello');
+        if (parsed.kind === 'error') {
+          if (isResume) {
+            teardownSocket(false);
+            scheduleResumeAttempt();
+          } else {
+            failConnection(parsed.message);
+          }
           return;
         }
-        const finished = await finishPtyHandshake(localKp, 'client', parsed.pub_key, parsed.salt);
+        const sh = parsed.hello;
+        const finished = await finishPtyHandshake(localKp, 'client', sh.pub_key, sh.salt);
         if (ws !== socket || myEpoch !== connectEpoch) {
           finished.cipher.destroy();
           return;
         }
-        if (
-          typeof parsed.fingerprint !== 'string' ||
-          parsed.fingerprint !== finished.fingerprint
-        ) {
+        if (sh.fingerprint !== finished.fingerprint) {
           finished.cipher.destroy();
           failConnection('Fingerprint mismatch');
           return;
         }
+        if (isResume && !sh.resumed) {
+          xterm.reset();
+        }
+        ptyReconnect.clearHandshakeTimeout();
         cipher = finished.cipher;
         handshakeComplete = true;
+        ptyReconnect.setGraceSecs(sh.grace_secs);
+        ptyReconnect.onConnected();
         syncPtySuggestionButtons(true);
         if (fpEl) fpEl.textContent = `E2EE ${finished.fingerprint}`;
         if (cwdEl) {
-          cwdEl.textContent = `${parsed.shell || 'shell'} · ${
-            parsed.cwd || cwd
-          } · Agent-blind · No history`;
+          cwdEl.textContent = `${sh.shell} · ${sh.cwd || cwd} · Agent-blind · No history`;
         }
-        setPtyStatus('Connected', 'connected');
+        setPtyStatus(
+          activeForegroundProcess ? `Connected · ${activeForegroundProcess}` : 'Connected',
+          'connected',
+        );
         syncPtyLiveButton();
         if (!pane.hidden) {
           refitTerminal();
@@ -319,9 +340,19 @@ async function connectPty(cwd: string): Promise<void> {
         if (ws !== socket || myEpoch !== connectEpoch) return;
         if (frame.kind === 'data') {
           xterm.write(decoder.decode(frame.bytes, { stream: true }));
+        } else if (frame.kind === 'session_token') {
+          ptyReconnect.setCredentials(frame.sessionId, frame.resumeToken);
+          const activeWs = ws;
+          const activeCipher = cipher;
+          enqueueSend(async () => {
+            if (ws !== activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+            const ack = await activeCipher.sealFrame({ kind: 'keepalive' });
+            activeWs.send(ack);
+          });
         } else if (frame.kind === 'activity') {
           setForegroundProcess(frame.process);
         } else if (frame.kind === 'exit') {
+          ptyReconnect.clearCredentials();
           closePrivateShell();
         }
       }).catch((err) => {
@@ -333,14 +364,21 @@ async function connectPty(cwd: string): Promise<void> {
 
   socket.onerror = () => {
     if (ws !== socket || myEpoch !== connectEpoch) return;
-    setPtyStatus('Connection error', 'error');
+    if (!ptyReconnect.hasCredentials()) {
+      setPtyStatus('Connection error', 'error');
+    }
   };
 
   socket.onclose = () => {
     if (ws !== socket) return;
     void recvChain.finally(() => {
       if (ws !== socket) return;
-      teardownConnection();
+      if (ptyReconnect.hasCredentials()) {
+        teardownSocket(false);
+        scheduleResumeAttempt();
+        return;
+      }
+      teardownConnection(false);
       const statusEl = $('rs-pty-status');
       if (
         statusEl &&
@@ -362,10 +400,11 @@ export function hidePrivateShell(): void {
 }
 
 export function requestClosePrivateShell(): void {
+  const hasLiveOrDetached = Boolean(ws && ws.readyState === WebSocket.OPEN) ||
+    ptyReconnect.hasCredentials();
   if (
     activeForegroundProcess &&
-    ws &&
-    ws.readyState === WebSocket.OPEN &&
+    hasLiveOrDetached &&
     showPtyCloseConfirm(activeForegroundProcess)
   ) {
     return;
@@ -374,7 +413,7 @@ export function requestClosePrivateShell(): void {
 }
 
 export function closePrivateShell(): void {
-  teardownConnection();
+  teardownConnection(true);
   setSuggestionBar();
   mounted?.dispose();
   mounted = null;
@@ -395,7 +434,11 @@ export function openPrivateShell(opts?: OpenPrivateShellOptions): void {
     applySavedPtyPaneHeight(pane);
     pane.hidden = false;
   }
-  if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+  if (ptyReconnect.isReconnecting()) {
+    ptyReconnect.triggerImmediate();
+    refitTerminal();
+    mounted?.term.focus();
+  } else if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
     void connectPty(activeCwd);
   } else {
     refitTerminal();
@@ -406,89 +449,45 @@ export function openPrivateShell(opts?: OpenPrivateShellOptions): void {
 export function bindPrivateShell(): void {
   const pane = $('rs-pty-pane');
   if (!pane) return;
-  syncPtySuggestionButtons(false);
-  const resizer = $('rs-pty-resizer');
-  if (resizer) bindPtyPaneResizer(pane, resizer, refitTerminal);
-  pane.addEventListener('keydown', (ev) => {
-    if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'q') {
-      ev.preventDefault();
-      requestClosePrivateShell();
-    } else if (ev.key === 'Escape') {
-      const confirmBar = $('rs-pty-close-confirm');
-      if (confirmBar && !confirmBar.hidden) {
-        ev.preventDefault();
-        hidePtyCloseConfirm();
-        mounted?.term.focus();
+  bindPrivateShellControls(pane, {
+    onOpen: () => openPrivateShell(),
+    onHide: () => hidePrivateShell(),
+    onRequestClose: () => requestClosePrivateShell(),
+    onForceClose: () => closePrivateShell(),
+    onClear: () => mounted?.term.clear(),
+    onReconnect: () => {
+      if (ptyReconnect.isReconnecting()) {
+        if (!ptyReconnect.triggerImmediate()) {
+          void connectPty(activeCwd || state.cwd || '', { resume: true });
+        }
+      } else {
+        void connectPty(activeCwd || state.cwd || '');
       }
-    }
-  });
-  globalThis.addEventListener('beforeunload', (ev: BeforeUnloadEvent) => {
-    if (activeForegroundProcess && ws && ws.readyState === WebSocket.OPEN) {
-      ev.preventDefault();
-    }
-  });
-  $('rs-pty-btn')?.addEventListener('click', () => openPrivateShell());
-  $('rs-pty-hide-btn')?.addEventListener('click', () => hidePrivateShell());
-  $('rs-pty-close-btn')?.addEventListener('click', () => requestClosePrivateShell());
-  $('rs-pty-close-keep-btn')?.addEventListener('click', () => {
-    hidePtyCloseConfirm();
-    mounted?.term.focus();
-  });
-  $('rs-pty-close-force-btn')?.addEventListener('click', () => closePrivateShell());
-  $('rs-pty-max-btn')?.addEventListener('click', () => {
-    const next = !pane.classList.contains('is-maximized');
-    setPtyPaneMaximized(pane, next, () => {
-      refitTerminal();
+    },
+    onSendSuggested: (suffix) => {
+      if (!pendingSuggestedCmd || !sendEncryptedData(`${pendingSuggestedCmd}${suffix}`)) return;
+      setSuggestionBar();
       mounted?.term.focus();
-    });
-  });
-  $('rs-pty-clear-btn')?.addEventListener('click', () => {
-    mounted?.term.clear();
-    mounted?.term.focus();
-  });
-  $('rs-pty-reconnect-btn')?.addEventListener('click', () => {
-    void connectPty(activeCwd || state.cwd || '');
-  });
-  const sendSuggested = (suffix: string): void => {
-    if (!pendingSuggestedCmd || !sendEncryptedData(`${pendingSuggestedCmd}${suffix}`)) return;
-    setSuggestionBar();
-    mounted?.term.focus();
-  };
-  $('rs-pty-suggest-insert-btn')?.addEventListener('click', () => sendSuggested(''));
-  $('rs-pty-suggest-run-btn')?.addEventListener('click', () => sendSuggested('\r'));
-  $('rs-pty-suggest-dismiss-btn')?.addEventListener('click', () => {
-    setSuggestionBar();
-    mounted?.term.focus();
+    },
+    onDismissSuggested: () => setSuggestionBar(),
+    onLayoutChanged: () => refitTerminal(),
+    onFocusTerminal: () => mounted?.term.focus(),
+    onWakeReconnect: () => {
+      ptyReconnect.triggerImmediate();
+    },
+    hasRunningForegroundJob: () =>
+      Boolean(
+        activeForegroundProcess &&
+          ((ws && ws.readyState === WebSocket.OPEN) || ptyReconnect.hasCredentials()),
+      ),
   });
 }
 
-export interface PtyToastBridge {
-  (opts: {
-    icon: string;
-    title: string;
-    preview: string;
-    actionLabel: string;
-    onAction: () => void;
-  }): void;
-}
+export type { PtyToastBridge };
 
 export function handlePtyPhoneBridgeAction(
   params: Record<string, unknown>,
   showToast: PtyToastBridge,
 ): boolean {
-  if (params.action !== 'suggest_terminal_command' || typeof params.command !== 'string') {
-    return false;
-  }
-  const clean = sanitizeSuggestedCommand(params.command);
-  if (!clean) return true;
-  const reason = typeof params.reason === 'string' ? params.reason : undefined;
-  const cwd = typeof params.cwd === 'string' ? params.cwd : undefined;
-  showToast({
-    icon: 'terminal',
-    title: reason ? `Private Shell: ${reason.slice(0, 60)}` : 'Suggested Private Shell command',
-    preview: clean.slice(0, 180),
-    actionLabel: 'Review',
-    onAction: () => openPrivateShell({ cwd, suggestedCommand: clean, reason }),
-  });
-  return true;
+  return dispatchPtyPhoneBridgeAction(params, showToast, (opts) => openPrivateShell(opts));
 }
