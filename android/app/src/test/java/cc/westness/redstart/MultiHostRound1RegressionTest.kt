@@ -166,24 +166,22 @@ class MultiHostRound1RegressionTest {
     }
 
     @Test
-    fun tailnetHostsClientBoundsStreamReadsIncrementally() {
-        var bytesRead = 0
-        val infiniteStream = object : InputStream() {
-            override fun read(): Int {
-                bytesRead++
-                return 'a'.code
+    fun tailnetHostsParserRejectsNonWsAndUserinfoUrlsAcrossUniffiBoundary() {
+        val raw = """
+            {
+              "self_host": { "host_id": "h1", "host_name": "bazzite" },
+              "tailscale_available": true,
+              "discovered_peers": [
+                { "ws_url": "wss://gpu.ts.net/acp", "host_name": "gpu" },
+                { "ws_url": "https://evil.example/acp", "host_name": "evil" },
+                { "ws_url": "wss://user:pass@evil.ts.net/acp", "host_name": "userinfo" }
+              ]
             }
-
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                val chunk = len.coerceAtMost(4096)
-                java.util.Arrays.fill(b, off, off + chunk, 'a'.code.toByte())
-                bytesRead += chunk
-                return chunk
-            }
-        }
-        val res = TailnetHostsClient.readBoundedBytes(infiniteStream, maxBytes = 8192)
-        assertNull(res)
-        assertTrue("Reader should abort shortly after maxBytes (read=$bytesRead)", bytesRead <= 16_384)
+        """.trimIndent()
+        val parsed = TailnetHostsClient.parseJson(raw)
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.discoveredPeers.size)
+        assertEquals("gpu", parsed.discoveredPeers[0].hostName)
     }
 
     @Test

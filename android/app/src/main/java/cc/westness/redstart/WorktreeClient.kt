@@ -8,76 +8,71 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import uniffi.redstart_core.CoreWorktreeCleanupResult
+import uniffi.redstart_core.CoreWorktreeInfo
+import uniffi.redstart_core.CoreWorktreeListResult
+import uniffi.redstart_core.RedstartException
+import uniffi.redstart_core.coreCleanupWorktree
+import uniffi.redstart_core.coreCreateWorktree
+import uniffi.redstart_core.coreFetchAllWorktrees
+import uniffi.redstart_core.coreFetchRepoWorktrees
+import uniffi.redstart_core.coreParseWorktreeCleanupResult
+import uniffi.redstart_core.coreParseWorktreeInfo
+import uniffi.redstart_core.coreParseWorktreeListResult
 import java.util.concurrent.atomic.AtomicInteger
 
+private fun CoreWorktreeInfo.toUi(): WorktreeInfoUi = WorktreeInfoUi(
+    path = path,
+    mainRepoPath = mainRepoPath,
+    branch = branch,
+    headSha = headSha,
+    isMain = isMain,
+    isManaged = isManaged,
+    isDirty = isDirty,
+    isMerged = isMerged,
+    baseRef = baseRef,
+    ahead = ahead,
+    behind = behind,
+    locked = locked,
+    prunable = prunable,
+)
+
+private fun CoreWorktreeListResult.toUi(): WorktreeListResultUi = WorktreeListResultUi(
+    isRepo = isRepo,
+    mainRepoPath = mainRepoPath,
+    defaultBaseRef = defaultBaseRef,
+    worktrees = worktrees.map(CoreWorktreeInfo::toUi),
+)
+
+private fun CoreWorktreeCleanupResult.toUi(): WorktreeCleanupResultUi = WorktreeCleanupResultUi(
+    removedPath = removedPath,
+    mainRepoPath = mainRepoPath,
+    deletedBranch = deletedBranch,
+    pruned = pruned,
+    branchDeleteWarning = branchDeleteWarning,
+)
+
+/**
+ * Thin UniFFI facade over `redstart-core`'s `/api/worktrees` and `/workspace/worktrees` clients.
+ */
 internal object WorktreeClient {
-    private const val MAX_RESPONSE_BYTES = 512 * 1024
-    private const val WRITE_TIMEOUT_MS = 18_000
+    fun parseWorktreeInfo(obj: JSONObject): WorktreeInfoUi? =
+        coreParseWorktreeInfo(obj.toString())?.toUi()
 
-    fun parseWorktreeInfo(obj: JSONObject): WorktreeInfoUi? {
-        val path = obj.optString("path", "").trim()
-        if (path.isEmpty()) return null
-        return WorktreeInfoUi(
-            path = path,
-            mainRepoPath = obj.optString("main_repo_path", "").trim(),
-            branch = obj.optString("branch", "").trim().ifEmpty { null },
-            headSha = obj.optString("head_sha", "").trim(),
-            isMain = obj.optBoolean("is_main", false),
-            isManaged = obj.optBoolean("is_managed", false),
-            isDirty = obj.optBoolean("is_dirty", false),
-            isMerged = obj.optBoolean("is_merged", false),
-            baseRef = obj.optString("base_ref", "").trim().ifEmpty { null },
-            ahead = obj.optInt("ahead", 0),
-            behind = obj.optInt("behind", 0),
-            locked = obj.optBoolean("locked", false),
-            prunable = obj.optBoolean("prunable", false),
-        )
-    }
+    fun parseWorktreeListResult(obj: JSONObject): WorktreeListResultUi =
+        coreParseWorktreeListResult(obj.toString())?.toUi()
+            ?: WorktreeListResultUi(isRepo = false, mainRepoPath = null, defaultBaseRef = null, worktrees = emptyList())
 
-    fun parseWorktreeList(arr: JSONArray?): List<WorktreeInfoUi> {
-        if (arr == null) return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let(::parseWorktreeInfo)?.let(::add)
-            }
-        }
-    }
+    fun parseCleanupResult(obj: JSONObject): WorktreeCleanupResultUi =
+        coreParseWorktreeCleanupResult(obj.toString())?.toUi()
+            ?: WorktreeCleanupResultUi(removedPath = "", mainRepoPath = "", deletedBranch = null, pruned = true, branchDeleteWarning = null)
 
-    fun parseWorktreeListResult(obj: JSONObject): WorktreeListResultUi = WorktreeListResultUi(
-        isRepo = obj.optBoolean("is_repo", false),
-        mainRepoPath = obj.optString("main_repo_path", "").trim().ifEmpty { null },
-        defaultBaseRef = obj.optString("default_base_ref", "").trim().ifEmpty { null },
-        worktrees = parseWorktreeList(obj.optJSONArray("worktrees")),
-    )
+    fun fetchAllWorktrees(wsUrl: String, token: String?, cwd: String?): List<WorktreeInfoUi>? =
+        coreFetchAllWorktrees(wsUrl, token, cwd)?.map(CoreWorktreeInfo::toUi)
 
-    fun parseCleanupResult(obj: JSONObject): WorktreeCleanupResultUi = WorktreeCleanupResultUi(
-        removedPath = obj.optString("removed_path", "").trim(),
-        mainRepoPath = obj.optString("main_repo_path", "").trim(),
-        deletedBranch = obj.optString("deleted_branch", "").trim().ifEmpty { null },
-        pruned = obj.optBoolean("pruned", true),
-        branchDeleteWarning = obj.optString("branch_delete_warning", "").trim().ifEmpty { null },
-    )
-
-    fun fetchAllWorktrees(wsUrl: String, token: String?, cwd: String?): List<WorktreeInfoUi>? {
-        val q = cwd?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            "cwd=${URLEncoder.encode(it, "UTF-8")}"
-        }.orEmpty()
-        val obj = WorkspaceClient.getJson(wsUrl, token, "/api/worktrees", q, readTimeoutMs = 6000)
-            ?: return null
-        return parseWorktreeList(obj.optJSONArray("worktrees")).filterNot { it.isMain }
-    }
-
-    fun fetchRepoWorktrees(wsUrl: String, token: String?, cwd: String): WorktreeListResultUi? {
-        val q = "cwd=${URLEncoder.encode(cwd.trim(), "UTF-8")}"
-        val obj = WorkspaceClient.getJson(wsUrl, token, "/workspace/worktrees", q, readTimeoutMs = 6000)
-            ?: return null
-        return parseWorktreeListResult(obj)
-    }
+    fun fetchRepoWorktrees(wsUrl: String, token: String?, cwd: String): WorktreeListResultUi? =
+        coreFetchRepoWorktrees(wsUrl, token, cwd)?.toUi()
 
     fun createWorktree(
         wsUrl: String,
@@ -85,16 +80,11 @@ internal object WorktreeClient {
         repoCwd: String,
         branch: String?,
         baseRef: String?,
-    ): Result<WorktreeInfoUi> {
-        val payload = JSONObject().apply {
-            put("cwd", repoCwd.trim())
-            branch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("branch", it) }
-            baseRef?.trim()?.takeIf { it.isNotEmpty() }?.let { put("base_ref", it) }
-        }
-        return postJson(wsUrl, token, "/workspace/worktrees", payload).mapCatching { obj ->
-            val wt = obj.optJSONObject("worktree")?.let(::parseWorktreeInfo)
-            wt ?: error("Server returned an empty worktree response")
-        }
+    ): Result<WorktreeInfoUi> = runCatching {
+        coreCreateWorktree(wsUrl, token, repoCwd, branch, baseRef).toUi()
+    }.recoverCatching { err ->
+        if (err is RedstartException) throw IllegalStateException(formatRedstartError(err), err)
+        throw err
     }
 
     fun cleanupWorktree(
@@ -105,73 +95,11 @@ internal object WorktreeClient {
         deleteBranch: Boolean,
         force: Boolean,
         archiveSessionId: String?,
-    ): Result<WorktreeCleanupResultUi> {
-        val payload = JSONObject().apply {
-            put("path", path.trim())
-            mainRepoPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("main_repo_path", it) }
-            put("delete_branch", deleteBranch)
-            put("force", force)
-            archiveSessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("archive_session_id", it) }
-        }
-        return postJson(wsUrl, token, "/workspace/worktrees/cleanup", payload).map(::parseCleanupResult)
-    }
-
-    private fun readBounded(stream: java.io.InputStream): ByteArray {
-        val buf = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(4096)
-        var total = 0
-        while (total < MAX_RESPONSE_BYTES) {
-            val n = stream.read(chunk)
-            if (n <= 0) break
-            val take = minOf(n, MAX_RESPONSE_BYTES - total)
-            buf.write(chunk, 0, take)
-            total += take
-        }
-        return buf.toByteArray()
-    }
-
-    private fun postJson(
-        wsUrl: String,
-        token: String?,
-        endpoint: String,
-        payload: JSONObject,
-    ): Result<JSONObject> {
-        var lastErr = "Unable to reach host"
-        val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
-        for (url in ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)) {
-            val attempt = runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 4000
-                    readTimeout = WRITE_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    doOutput = true
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Content-Type", "application/json")
-                    if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-                }
-                try {
-                    conn.outputStream.use { it.write(bodyBytes) }
-                    val code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val text = stream?.use { String(readBounded(it), Charsets.UTF_8) }.orEmpty()
-                    if (code in 200..299) {
-                        return Result.success(JSONObject(text.ifBlank { "{}" }))
-                    }
-                    val serverMsg = runCatching { JSONObject(text).optString("error", "") }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }
-                    lastErr = serverMsg ?: "Request failed (HTTP $code)"
-                    if (code == 400 || code == 401 || code == 403 || code == 409) {
-                        return Result.failure(IllegalStateException(lastErr))
-                    }
-                    null
-                } finally {
-                    conn.disconnect()
-                }
-            }
-            attempt.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { lastErr = it }
-        }
-        return Result.failure(IllegalStateException(lastErr))
+    ): Result<WorktreeCleanupResultUi> = runCatching {
+        coreCleanupWorktree(wsUrl, token, path, mainRepoPath, deleteBranch, force, archiveSessionId).toUi()
+    }.recoverCatching { err ->
+        if (err is RedstartException) throw IllegalStateException(formatRedstartError(err), err)
+        throw err
     }
 }
 
