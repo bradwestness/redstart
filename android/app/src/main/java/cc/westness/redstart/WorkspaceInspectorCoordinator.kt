@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.redstart_core.CoreDomainSlots
 import uniffi.redstart_core.PromptResourceAttachment
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -24,11 +25,10 @@ internal class WorkspaceInspectorCoordinator(
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<RedstartUiState>,
     private val currentEpoch: () -> Long,
+    private val slots: CoreDomainSlots = CoreDomainSlots("inspector"),
     private val onHostMetaSynced: (hostId: String, pinned: Set<String>, archived: Set<String>, expectedEpoch: Long) -> Unit,
 ) {
     private val jobsLock = Any()
-    private var cancelGen = 0L
-    private var previewSeq = 0L
     private var refreshJob: Job? = null
     private var fileSearchJob: Job? = null
     private var previewJob: Job? = null
@@ -37,8 +37,7 @@ internal class WorkspaceInspectorCoordinator(
 
     fun cancelAll() {
         val toCancel = synchronized(jobsLock) {
-            cancelGen++
-            previewSeq++
+            slots.resetHost()
             buildList {
                 refreshJob?.let(::add); refreshJob = null
                 fileSearchJob?.let(::add); fileSearchJob = null
@@ -51,13 +50,13 @@ internal class WorkspaceInspectorCoordinator(
         toCancel.forEach { it.cancel() }
     }
 
-    private fun currentCancelGen(): Long = synchronized(jobsLock) { cancelGen }
+    private fun currentCancelGen(): Long = slots.hostGen()
 
-    private fun currentPreviewSeq(): Long = synchronized(jobsLock) { previewSeq }
+    private fun isPreviewCurrent(gen: Long, seq: Long): Boolean = slots.isSlotCurrent("preview", gen, seq)
 
     private fun cancelPreviewJob() {
         val prev = synchronized(jobsLock) {
-            previewSeq++
+            slots.invalidateSlot("preview")
             previewJob.also { previewJob = null }
         }
         prev?.cancel()
@@ -73,11 +72,9 @@ internal class WorkspaceInspectorCoordinator(
             block(assignedSeq)
         }
         val prev = synchronized(jobsLock) {
-            if (cancelGen != expectedGen || expectedEpoch != currentEpoch()) {
-                job.cancel()
-                return null
-            }
-            assignedSeq = ++previewSeq
+            if (expectedEpoch != currentEpoch()) { job.cancel(); return null }
+            val ticket = slots.beginSlot("preview", expectedGen) ?: run { job.cancel(); return null }
+            assignedSeq = ticket.opSeq
             previewJob.also { previewJob = job }
         }
         prev?.cancel()
@@ -99,7 +96,7 @@ internal class WorkspaceInspectorCoordinator(
     ): Boolean {
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY, block = block)
         val prev = synchronized(jobsLock) {
-            if (cancelGen != expectedGen || expectedEpoch != currentEpoch()) {
+            if (!slots.isHostCurrent(expectedGen) || expectedEpoch != currentEpoch()) {
                 job.cancel()
                 return false
             }
@@ -113,7 +110,7 @@ internal class WorkspaceInspectorCoordinator(
     private fun launchScheduleMutation(expectedGen: Long, expectedEpoch: Long, block: suspend () -> Unit): Boolean {
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { block() }
         val registered = synchronized(jobsLock) {
-            if (cancelGen != expectedGen || expectedEpoch != currentEpoch()) {
+            if (!slots.isHostCurrent(expectedGen) || expectedEpoch != currentEpoch()) {
                 job.cancel()
                 false
             } else {
@@ -138,7 +135,7 @@ internal class WorkspaceInspectorCoordinator(
     private fun setLoadingIfCurrent(gen: Long, myEpoch: Long, reqHostId: String, reqUrl: String): Boolean {
         var applied = false
         state.update { cur ->
-            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || currentCancelGen() != gen) {
+            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || !slots.isHostCurrent(gen)) {
                 applied = false
                 cur
             } else {
@@ -262,7 +259,7 @@ internal class WorkspaceInspectorCoordinator(
             if (!isActive) return@createPreviewJob
             state.update { cur ->
                 when {
-                    currentPreviewSeq() != seq -> cur
+                    !isPreviewCurrent(gen, seq) -> cur
                     !isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || cur.cwd != reqCwd ->
                         clearStrandedPreviewLoading(cur, reqHostId, reqUrl)
                     else -> applyResult(cur, result)
@@ -272,7 +269,7 @@ internal class WorkspaceInspectorCoordinator(
         var started = false
         state.update { cur ->
             if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) ||
-                cur.cwd != reqCwd || currentCancelGen() != gen || currentPreviewSeq() != myPreviewSeq
+                cur.cwd != reqCwd || !isPreviewCurrent(gen, myPreviewSeq)
             ) {
                 started = false; cur
             } else {

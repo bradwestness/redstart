@@ -311,7 +311,7 @@ internal class ConnectionCoordinator(
         disconnectNonCancellable(rt.clientHolder.takeForDisconnectIfCurrent(epoch, rt.connectionEpoch::get))
         if (epoch != rt.connectionEpoch.get() || rt.clientHolder.isCleared) return
         val listener = object : RedstartEventListener {
-            override fun onEvent(event: RedstartEvent) = rt.onHandleEvent(epoch, event)
+            override fun onEvent(event: RedstartEvent) = rt.bus.handleEvent(epoch, event)
         }
         val nextClient = runCatching { RedstartClient(trimmedUrl, reqToken, listener) }.getOrElse { err ->
             handleConnectFailure(err, epoch, null, trimmedUrl, isAutoReconnect, p.openEditorOnFailure, p.quietFailure)
@@ -379,12 +379,12 @@ internal class ConnectionCoordinator(
             if (epoch != rt.connectionEpoch.get()) return@withContext
             when (action) {
                 is PendingPostConnectAction.SelectSession -> {
-                    if (action.sessionId != currentSessionId) rt.onSelectSessionById(action.sessionId, null, null)
+                    if (action.sessionId != currentSessionId) rt.bus.selectSessionById(action.sessionId)
                 }
                 is PendingPostConnectAction.StartNewSession -> {
-                    rt.onStartNewSessionInCwd(action.cwd ?: rt.state.value.cwd)
+                    rt.bus.startNewSessionInCwd(action.cwd ?: rt.state.value.cwd)
                 }
-                is PendingPostConnectAction.ForkSession -> rt.onForkSession(action.session)
+                is PendingPostConnectAction.ForkSession -> rt.bus.forkSession(action.session)
             }
         }
     }

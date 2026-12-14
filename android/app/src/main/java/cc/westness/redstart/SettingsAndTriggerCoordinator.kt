@@ -181,7 +181,7 @@ internal class SettingsAndTriggerCoordinator(
         }
         if (targetHost.id == rt.state.value.activeHostId) return false
         val targetUrl = ServerUrlResolver.wsUrlForHostAndAgent(targetHost.baseUrl, payload.agent ?: targetHost.lastAgentId)
-        rt.onConnectParams(
+        rt.bus.connectInternal(
             HostConnectParams(
                 url = targetUrl,
                 cwd = payload.cwd ?: targetHost.defaultCwd,
@@ -205,7 +205,7 @@ internal class SettingsAndTriggerCoordinator(
             rt.state.value.availableAgents.firstOrNull { it.id.equals(wanted, ignoreCase = true) }
         }
         if (targetAgent != null && !targetAgent.id.equals(rt.state.value.activeAgentId, ignoreCase = true)) {
-            rt.onSelectAgent(targetAgent, null, null)
+            rt.bus.selectAgent(targetAgent)
             payload.prompt?.let(::appendDraftText)
             rt.state.update { it.withBanner("Switched to ${targetAgent.label}; prompt staged") }
             return
@@ -218,7 +218,7 @@ internal class SettingsAndTriggerCoordinator(
         payload.prompt?.let { text ->
             val cur = rt.state.value
             if (payload.autoSend && cur.isConnected && !rt.pendingConnectActions.isConnectInFlight() && cur.sessionId != null) {
-                rt.onSendPrompt(text, null)
+                rt.bus.sendPrompt(text)
             } else {
                 appendDraftText(text)
             }
@@ -226,7 +226,7 @@ internal class SettingsAndTriggerCoordinator(
     }
 
     private fun launchNewTriggerSessionInCwd(payload: RedstartTriggerPayload, targetCwd: String) {
-        if (!rt.onEnsureConnectedOrDefer(PendingPostConnectAction.StartNewSession(targetCwd), targetCwd, null)) {
+        if (!rt.bus.ensureConnectedOrDefer(PendingPostConnectAction.StartNewSession(targetCwd), targetCwd, null)) {
             payload.prompt?.let(::appendDraftText)
             return
         }
@@ -276,12 +276,12 @@ internal class SettingsAndTriggerCoordinator(
             }
         }
         if (!committed) return
-        rt.onPersistConnection(snap.url, snap.hostName, targetCwd, snap.token, newId, myEpoch, snap.activeAgentId, true, null, null)
+        rt.bus.persistConnection(snap.url, snap.hostName, targetCwd, snap.token, newId, myEpoch, snap.activeAgentId)
         rt.refreshSessionsAndWorktrees(expectedEpoch = myEpoch)
         payload.prompt?.let { text ->
             withContext(Dispatchers.Main) {
                 if (!rt.isSelectionCurrent(myGen, myEpoch)) return@withContext
-                if (payload.autoSend) rt.onSendPrompt(text, null) else appendDraftText(text)
+                if (payload.autoSend) rt.bus.sendPrompt(text) else appendDraftText(text)
             }
         }
     }
@@ -294,13 +294,13 @@ internal class SettingsAndTriggerCoordinator(
     fun confirmPendingPairing() {
         val req = rt.state.value.pendingPairingConfirmation ?: return
         rt.state.update { it.copy(pendingPairingConfirmation = null) }
-        rt.hostManager.resolveConfirmPairingConnect(req)?.let(rt.onConnectParams)
+        rt.hostManager.resolveConfirmPairingConnect(req)?.let(rt.bus::connectInternal)
     }
 
     fun applyPairingPayload(raw: String) {
         val target = rt.hostManager.resolvePairingPayloadConnect(raw)
         if (target == null) rt.state.update { it.withBanner("Unrecognized QR code payload") }
-        else rt.onConnectParams(target)
+        else rt.bus.connectInternal(target)
     }
 
     fun saveHostProfile(input: HostEditInput, connectAfter: Boolean = false): Boolean {
@@ -318,8 +318,8 @@ internal class SettingsAndTriggerCoordinator(
         }
         rt.state.update { it.copy(editingHostId = null) }
         if (shouldConnect) {
-            rt.onCloseHostManager()
-            rt.onConnectInternal(
+            rt.bus.closeHostManager()
+            rt.bus.connectInternal(
                 HostConnectParams(
                     url = saved.url,
                     cwd = saved.defaultCwd,
@@ -359,7 +359,7 @@ internal class SettingsAndTriggerCoordinator(
         rt.voiceCoordinator.stopActiveVoice()
         val nextHost = fallback
         if (nextHost != null) {
-            rt.onConnectInternal(
+            rt.bus.connectInternal(
                 HostConnectParams(
                     url = nextHost.url,
                     cwd = nextHost.defaultCwd,

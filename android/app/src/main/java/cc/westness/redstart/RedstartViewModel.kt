@@ -48,7 +48,9 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val reconnectCoordinator = AutoReconnectCoordinator()
     private val silentSnapshotGate = SilentSnapshotGate(coreActor)
     private val hostManager = HostManagerCoordinator(prefs, viewModelScope, _state, searchIndex, connectionEpoch::get)
-    private val workspaceInspector = WorkspaceInspectorCoordinator(viewModelScope, _state, connectionEpoch::get, hostManager::updateHostMeta)
+    private val workspaceInspector = WorkspaceInspectorCoordinator(
+        viewModelScope, _state, connectionEpoch::get, coreActor.domainSlots("inspector"), hostManager::updateHostMeta,
+    )
     internal val attentionCoordinator = AttentionInboxCoordinator(
         scope = viewModelScope,
         state = _state,
@@ -94,6 +96,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         onSpeakHandsFreeAlert = { msg -> if (_state.value.isHandsFreeMode) voiceCoordinator.speakPhoneAnnouncement(msg) },
         onSelectHostAndAgentSession = ::selectHostAndSession,
         onReconnectAfterSelfUpdate = { s -> connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true) },
+        slots = coreActor.domainSlots("fleet"),
     )
     internal val inlineReview: InlineDiffReviewCoordinator = InlineDiffReviewCoordinator(_state, ::sendPrompt)
     internal val worktrees: WorktreeCoordinator = WorktreeCoordinator(
@@ -158,30 +161,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val settingsAndTriggers = SettingsAndTriggerCoordinator(rt)
 
     init {
-        bindRuntimeCallbacks()
+        rt.bindBus(createCoordinatorBus(connection, sessionSwitch, promptTurns, eventCoordinator, ::closeHostManager))
         RedstartNotifications.ensureChannels(application)
         registerNotificationHandlers()
         startDeviceMonitors()
         startInitialConnection()
-    }
-
-    private fun bindRuntimeCallbacks() {
-        rt.onHandleEvent = eventCoordinator::handleEvent
-        rt.onHandleServerHandshake = eventCoordinator::handleServerHandshakeEvent
-        rt.onConnectParams = connection::connectInternal
-        rt.onConnect = connection::connect
-        rt.onConnectInternal = connection::connectInternal
-        rt.onEnsureConnectedOrDefer = connection::ensureConnectedOrDefer
-        rt.onPersistConnection = connection::persistConnection
-        rt.onScheduleAutoReconnect = connection::scheduleAutoReconnect
-        rt.onApplyRemoteBusySendMode = connection::applyRemoteBusySendMode
-        rt.onSelectSessionById = sessionSwitch::selectSessionById
-        rt.onSelectAgent = { agent, sid, cwd -> sessionSwitch.selectAgent(agent, sid, cwd) }
-        rt.onStartNewSessionInCwd = sessionSwitch::startNewSessionInCwd
-        rt.onForkSession = sessionSwitch::forkSession
-        rt.onSendPrompt = promptTurns::sendPrompt
-        rt.onCancelActiveTurn = promptTurns.interactive::cancelActiveTurn
-        rt.onCloseHostManager = ::closeHostManager
     }
 
     private fun registerNotificationHandlers() {

@@ -78,23 +78,13 @@ internal class ViewModelRuntime(
     @Volatile var activePromptJob: Job? = null
     val activePromptOwner: AtomicReference<ActivePromptOwner?> = AtomicReference(null)
 
-    // Cross-coordinator callbacks bound once by RedstartViewModel after constructing coordinators.
-    lateinit var onHandleEvent: (Long, uniffi.redstart_core.RedstartEvent) -> Unit
-    lateinit var onHandleServerHandshake: (Long, String, uniffi.redstart_core.ServerHandshakeEventInfo) -> Unit
-    lateinit var onConnectParams: (HostConnectParams) -> Unit
-    lateinit var onConnect: (String, String, String?, String, String?, Boolean) -> Unit
-    lateinit var onConnectInternal: (HostConnectParams, Boolean, Boolean, String?, RedstartClient?) -> Unit
-    lateinit var onEnsureConnectedOrDefer: (PendingPostConnectAction, String, String?) -> Boolean
-    lateinit var onPersistConnection: (String, String, String, String?, String?, Long, String?, Boolean, String?, String?) -> Unit
-    lateinit var onScheduleAutoReconnect: (Long) -> Unit
-    lateinit var onApplyRemoteBusySendMode: (String?, Long?, String?) -> Unit
-    lateinit var onSelectSessionById: (String, String?, String?) -> Unit
-    lateinit var onSelectAgent: (ServerAgentInfo, String?, String?) -> Unit
-    lateinit var onStartNewSessionInCwd: (String) -> Unit
-    lateinit var onForkSession: (uniffi.redstart_core.SessionInfo) -> Unit
-    lateinit var onSendPrompt: (String, RecordedAudioClip?) -> Unit
-    lateinit var onCancelActiveTurn: ((() -> Unit)?, String?) -> Unit
-    lateinit var onCloseHostManager: () -> Unit
+    @Volatile private var busRef: CoordinatorBus? = null
+    val bus: CoordinatorBus
+        get() = checkNotNull(busRef) { "ViewModelRuntime.bindBus() must be called before dispatching commands" }
+
+    fun bindBus(coordinatorBus: CoordinatorBus) {
+        busRef = coordinatorBus
+    }
 
     val client: RedstartClient?
         get() = clientHolder.current

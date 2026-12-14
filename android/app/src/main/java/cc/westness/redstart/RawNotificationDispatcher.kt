@@ -220,7 +220,7 @@ internal class RawNotificationDispatcher(
             if (epoch != rt.connectionEpoch.get() || s.activeHostId != connHostId || s.url.isBlank()) return@launch
             val mode = runCatching { WorkspaceClient.fetchClientState(s.url, s.token) }.getOrNull()?.busySendMode
             if (epoch == rt.connectionEpoch.get() && rt.state.value.activeHostId == connHostId) {
-                rt.onApplyRemoteBusySendMode(mode, epoch, connHostId)
+                rt.bus.applyRemoteBusySendMode(mode, epoch, connHostId)
             }
         }
     }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::attention_actor::{CoreAttentionActor, CoreTelemetryCache};
 use super::core_inner::ClientCoreInner;
+use super::domain_slots::CoreDomainSlots;
 use super::remote_meta_actor::CoreRemoteMetaActor;
 use super::types::{
     CoreActorListener, CoreCatalogPushDecision, CorePendingConnectDispatch,
@@ -67,6 +68,13 @@ impl ClientCoreActor {
     #[must_use]
     pub fn telemetry(&self) -> Arc<CoreTelemetryCache> {
         CoreTelemetryCache::from_inner(Arc::clone(&self.inner))
+    }
+
+    /// Returns a domain-scoped host-generation & latest-wins slot sequencer sharing this actor's
+    /// single-writer state (e.g. `"fleet"`, `"inspector"`, `"session_refresh"`).
+    #[must_use]
+    pub fn domain_slots(&self, domain: String) -> Arc<CoreDomainSlots> {
+        CoreDomainSlots::from_inner(domain, Arc::clone(&self.inner))
     }
 
     // ---- Connection / Session / Turn Generation Counters ----

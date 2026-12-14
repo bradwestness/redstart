@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import uniffi.redstart_core.ClientCoreActor
+import uniffi.redstart_core.CoreDomainSlots
 import uniffi.redstart_core.CoreTelemetryCache
 import uniffi.redstart_core.CoreTurnTelemetry
 import uniffi.redstart_core.SessionInfo
-import java.util.concurrent.atomic.AtomicLong
 
 internal data class SessionRefreshApi(
     val fetchCatalog: (url: String, token: String?, agentId: String?) -> SessionCatalogUi? = SessionHostApi::fetchCatalog,
@@ -45,7 +45,7 @@ internal class SessionRefreshCoordinator<C : Any>(
     private val coreActor: ClientCoreActor = ClientCoreActor(),
     val catalogRevTracker: CatalogRevTracker = CatalogRevTracker(callbacks.currentEpoch, coreActor),
 ) {
-    private val refreshSessionsSeq = AtomicLong(0L)
+    private val refreshSlots: CoreDomainSlots = coreActor.domainSlots("session_refresh")
     private val telemetryCache: CoreTelemetryCache = coreActor.telemetry()
 
     private data class SilentSnapshotApplyResult(
@@ -54,7 +54,10 @@ internal class SessionRefreshCoordinator<C : Any>(
         val needsTelemetryRefresh: Boolean,
     )
 
-    fun clearTelemetryCache() = telemetryCache.clear()
+    fun clearTelemetryCache() {
+        refreshSlots.resetHost()
+        telemetryCache.clear()
+    }
 
     private fun markPendingTelemetryCatchUp(hostId: String, sid: String) =
         telemetryCache.markPendingCatchUp(hostId, sid)
@@ -275,25 +278,36 @@ internal class SessionRefreshCoordinator<C : Any>(
 
     private fun applyCatalogIfCurrent(
         myEpoch: Long,
+        reqHostGen: Long,
         reqSeq: Long,
         reqHostId: String,
         reqUrl: String,
         catalog: SessionCatalogUi,
     ) {
-        if (!isCurrentHostUrl(state.value, myEpoch, reqHostId, reqUrl) || reqSeq != refreshSessionsSeq.get()) return
+        if (!isCurrentHostUrl(state.value, myEpoch, reqHostId, reqUrl) ||
+            !refreshSlots.isSlotCurrent("sessions", reqHostGen, reqSeq)
+        ) {
+            return
+        }
         if (!catalogRevTracker.acceptCatalogRev(catalog.catalogRev, expectedEpoch = myEpoch)) return
         state.update { cur ->
-            if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl) || reqSeq != refreshSessionsSeq.get()) cur
-            else SessionHostApi.applyCatalogToState(
-                cur,
-                catalog,
-                mergeSessionsPreservingActive(catalog.sessions, cur.sessions, cur.sessionId, cur.cwd),
-            )
+            if (!isCurrentHostUrl(cur, myEpoch, reqHostId, reqUrl) ||
+                !refreshSlots.isSlotCurrent("sessions", reqHostGen, reqSeq)
+            ) {
+                cur
+            } else {
+                SessionHostApi.applyCatalogToState(
+                    cur,
+                    catalog,
+                    mergeSessionsPreservingActive(catalog.sessions, cur.sessions, cur.sessionId, cur.cwd),
+                )
+            }
         }
     }
 
     private fun applyClientSessionsIfCurrent(
         myEpoch: Long,
+        reqHostGen: Long,
         reqSeq: Long,
         reqHostId: String,
         activeClient: C,
@@ -302,7 +316,7 @@ internal class SessionRefreshCoordinator<C : Any>(
         state.update { cur ->
             if (
                 myEpoch != currentEpoch() ||
-                reqSeq != refreshSessionsSeq.get() ||
+                !refreshSlots.isSlotCurrent("sessions", reqHostGen, reqSeq) ||
                 cur.activeHostId != reqHostId ||
                 activeClient !== clientProvider()
             ) {
@@ -317,6 +331,7 @@ internal class SessionRefreshCoordinator<C : Any>(
     }
 
     fun refreshSessions(expectedEpoch: Long? = null) {
+        val preHostGen = refreshSlots.hostGen()
         val myEpoch = resolveActiveEpoch(expectedEpoch) ?: return
         refreshAvailableAgents(expectedEpoch = myEpoch)
         val s = state.value
@@ -326,18 +341,21 @@ internal class SessionRefreshCoordinator<C : Any>(
         val reqAgentId = s.activeAgentId
         val activeClient = clientProvider() ?: return
         if (myEpoch != currentEpoch()) return
-        val reqSeq = refreshSessionsSeq.incrementAndGet()
+        val ticket = refreshSlots.beginSlot("sessions", preHostGen) ?: return
+        val reqHostGen = ticket.hostGen
+        val reqSeq = ticket.opSeq
+        if (myEpoch != currentEpoch()) return
         scope.launch(Dispatchers.IO) {
             val catalog = api.fetchCatalog(reqUrl, reqToken, reqAgentId)
-            if (myEpoch != currentEpoch() || reqSeq != refreshSessionsSeq.get()) return@launch
+            if (myEpoch != currentEpoch() || !refreshSlots.isSlotCurrent("sessions", reqHostGen, reqSeq)) return@launch
             if (catalog != null) {
-                applyCatalogIfCurrent(myEpoch, reqSeq, reqHostId, reqUrl, catalog)
+                applyCatalogIfCurrent(myEpoch, reqHostGen, reqSeq, reqHostId, reqUrl, catalog)
                 return@launch
             }
             if (activeClient !== clientProvider()) return@launch
             val list = runCatching { listSessionsFromClient(activeClient) }.getOrNull() ?: return@launch
-            if (myEpoch != currentEpoch() || reqSeq != refreshSessionsSeq.get()) return@launch
-            applyClientSessionsIfCurrent(myEpoch, reqSeq, reqHostId, activeClient, list)
+            if (myEpoch != currentEpoch() || !refreshSlots.isSlotCurrent("sessions", reqHostGen, reqSeq)) return@launch
+            applyClientSessionsIfCurrent(myEpoch, reqHostGen, reqSeq, reqHostId, activeClient, list)
         }
     }
 

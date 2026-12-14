@@ -183,3 +183,60 @@ fn audit_regression_remote_meta_telemetry_and_gate_guards() {
     assert!(actor2.connect_gate_take_pending_before_open(5).is_none());
     assert!(actor2.connect_gate_finish_and_drain(5).is_none());
 }
+
+#[test]
+fn domain_slots_fence_host_resets_concurrent_slots_and_shutdown() {
+    let actor = ClientCoreActor::new();
+    let fleet = actor.domain_slots("fleet".into());
+    let inspector = actor.domain_slots("inspector".into());
+
+    let hg0 = fleet.host_gen();
+    let t_inbox1 = fleet.begin_slot("inbox", Some(hg0)).expect("inbox1");
+    let t_inbox2 = fleet.begin_slot("inbox", Some(hg0)).expect("inbox2");
+    let t_health = fleet.begin_slot("health", Some(hg0)).expect("health");
+    assert!(!fleet.is_slot_current("inbox", t_inbox1.host_gen, t_inbox1.op_seq));
+    assert!(fleet.is_slot_current("inbox", t_inbox2.host_gen, t_inbox2.op_seq));
+    assert!(fleet.is_slot_current("health", t_health.host_gen, t_health.op_seq));
+
+    // Invalidating one slot does not disturb sibling slots or leave tombstones.
+    fleet.invalidate_slot("inbox");
+    assert!(!fleet.is_slot_current("inbox", t_inbox2.host_gen, t_inbox2.op_seq));
+    assert!(fleet.is_slot_current("health", t_health.host_gen, t_health.op_seq));
+
+    // Resetting fleet host bumps fleet host_gen & invalidates fleet slots, without touching inspector.
+    let insp_t = inspector
+        .begin_slot("preview", Some(inspector.host_gen()))
+        .expect("insp");
+    let hg1 = fleet.reset_host();
+    assert_ne!(hg0, hg1);
+    assert!(!fleet.is_host_current(hg0));
+    assert!(fleet.is_host_current(hg1));
+    assert!(!fleet.is_slot_current("health", t_health.host_gen, t_health.op_seq));
+    assert!(fleet.begin_slot("inbox", Some(hg0)).is_none());
+    assert!(inspector.is_slot_current("preview", insp_t.host_gen, insp_t.op_seq));
+
+    // Sequence numbers stay strictly monotonic across host reset (never collide with old seq).
+    let t_post = fleet.begin_slot("health", Some(hg1)).expect("post");
+    assert!(t_post.op_seq > t_health.op_seq);
+
+    // Evicting a domain past MAX_DOMAINS must never revert host_gen to 0 or resurrect fenced gens.
+    let uninserted = actor.domain_slots("never_inserted".into());
+    let uninserted_gen_before = uninserted.host_gen();
+    for i in 0..34 {
+        let _ = actor.domain_slots(format!("extra-{i}")).reset_host();
+    }
+    assert!(!fleet.is_host_current(hg0));
+    assert!(!fleet.is_host_current(hg1));
+    let hg2 = fleet.reset_host();
+    assert!(hg2 > hg1);
+
+    // Shutdown fences all domains (including previously uninserted ones) and ignores reset_host.
+    actor.shutdown();
+    assert!(!fleet.is_host_current(hg2));
+    assert!(!inspector.is_slot_current("preview", insp_t.host_gen, insp_t.op_seq));
+    assert!(!uninserted.is_host_current(uninserted_gen_before));
+    assert_ne!(uninserted.host_gen(), uninserted_gen_before);
+    let frozen_gen = fleet.host_gen();
+    assert_eq!(fleet.reset_host(), frozen_gen);
+    assert!(fleet.begin_slot("inbox", None).is_none());
+}
