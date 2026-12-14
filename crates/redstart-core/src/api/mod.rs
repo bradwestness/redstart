@@ -1,24 +1,51 @@
-//! Typed `UniFFI` HTTP & JSON API clients shared across Android and future iOS clients.
-//!
-//! All networking uses the shared `rustls` + `webpki-roots` `reqwest` client in `http_client.rs`
-//! with bounded reads, no-redirect enforcement, and root/subpath candidate endpoint fallback.
+//! Typed REST API clients and JSON parsers shared across Android and future iOS clients.
 
+mod attention;
+mod attention_models;
+mod fleet_inbox_ops;
 mod fleet_menu;
 mod fleet_menu_models;
+mod fleet_ops;
+mod fleet_ops_models;
+mod fleet_ops_parse;
+mod git_actions;
+mod git_actions_models;
+mod git_actions_parse;
 mod host_discovery;
+mod quota_and_host_stats;
 mod session;
 mod session_extras;
 mod session_extras_models;
 mod session_models;
 mod telemetry_worktrees;
-#[cfg(test)]
-mod tests;
+mod teleport;
+mod teleport_models;
 
+pub use attention::*;
+pub use attention_models::*;
+pub use fleet_inbox_ops::*;
 pub use fleet_menu::*;
 pub use fleet_menu_models::*;
+pub use fleet_ops::*;
+pub use fleet_ops_models::*;
+pub use fleet_ops_parse::{
+    core_parse_fleet_health, core_parse_fleet_inbox, core_parse_fleet_peer, core_parse_fleet_peers,
+    core_parse_fleet_schedules, core_parse_fleet_search,
+};
+pub use git_actions::*;
+pub use git_actions_models::*;
+pub use git_actions_parse::*;
 pub use host_discovery::*;
+pub use quota_and_host_stats::*;
 pub use session::*;
 pub use session_extras::*;
 pub use session_extras_models::*;
 pub use session_models::*;
 pub use telemetry_worktrees::*;
+pub use teleport::*;
+pub use teleport_models::*;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_fleet_ops;

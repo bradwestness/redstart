@@ -26,6 +26,7 @@ import uniffi.redstart_core.coreFetchFiles
 import uniffi.redstart_core.coreFetchGitDiff
 import uniffi.redstart_core.coreFetchGitHistory
 import uniffi.redstart_core.coreFetchGitStatus
+import uniffi.redstart_core.coreFetchHostStats
 import uniffi.redstart_core.coreFetchRawMedia
 import uniffi.redstart_core.coreFetchSchedules
 import uniffi.redstart_core.coreFetchSessionMeta
@@ -247,11 +248,8 @@ object WorkspaceClient {
         cwd: String,
         isDark: Boolean = true,
         window: String = "3m",
-    ): HostStatsUi? {
-        val theme = if (isDark) "dark" else "light"
-        val qs = "cwd=${enc(cwd)}&theme=$theme&window=${enc(window)}"
-        val json = getJson(wsUrl, token, "/host/stats", qs) ?: return null
-        return parseHostStatsResponse(json)
+    ): HostStatsUi? = withCancellableCore {
+        coreFetchHostStats(wsUrl, token, cwd, isDark, window)?.toUi()
     }
 
     fun fetchSessionMeta(wsUrl: String, token: String?): Pair<Set<String>, Set<String>>? =

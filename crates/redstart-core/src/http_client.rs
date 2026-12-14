@@ -4,17 +4,25 @@
 //! subpath-mounted `/host/acp` Tailscale Serve setups), bounded response reads, strict
 //! no-redirect policy, and 401/403 short-circuiting for Android and future iOS clients.
 
-use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use reqwest::{Client, Method, redirect};
+use reqwest::Method;
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
 
+#[path = "http_runtime.rs"]
+mod http_runtime;
 #[path = "http_url.rs"]
 mod http_url;
 
+pub use http_runtime::CoreCancelToken;
+#[cfg(test)]
+pub(crate) use http_runtime::bundled_roots_tls_config;
+pub(crate) use http_runtime::{block_on_http, block_on_http_cancellable, shared_http_client};
 pub use http_url::candidate_http_endpoints;
-pub(crate) use http_url::{encode_path_segment, is_valid_ws_url, percent_encode};
+pub(crate) use http_url::{
+    encode_path_segment, has_forbidden_url_chars, is_valid_ws_url, percent_encode,
+    raw_authority_has_at,
+};
 
 use crate::RedstartError;
 
@@ -24,92 +32,47 @@ pub(crate) const MAX_QUEUE_RESPONSE_BYTES: usize = 18 * 1024 * 1024;
 pub(crate) const MAX_RAW_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 4096;
 const MAX_ERROR_TEXT_CHARS: usize = 256;
-pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_millis(3500);
 pub(crate) const DEFAULT_READ_TIMEOUT_MS: u64 = 4500;
 pub(crate) const PREVIEW_READ_TIMEOUT_MS: u64 = 8000;
 
-static HTTP_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("redstart-core HTTP tokio runtime")
-});
-
-/// Builds the `rustls` client config using the bundled Mozilla root store (`webpki-roots`).
-pub(crate) fn bundled_roots_tls_config() -> rustls::ClientConfig {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("ring provider supports default TLS protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    config
+enum ReadOutcome {
+    Ok(Vec<u8>),
+    TooLarge,
+    IoError(String),
 }
 
-static SHARED_HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
-    crate::ensure_rustls_provider();
-    Client::builder()
-        .tls_backend_preconfigured(bundled_roots_tls_config())
-        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-        .redirect(redirect::Policy::none())
-        .build()
-        .expect("redstart-core reqwest client")
-});
-
-pub(crate) fn shared_http_client() -> &'static Client {
-    &SHARED_HTTP_CLIENT
-}
-
-/// Executes an HTTP future on `HTTP_RUNTIME`, safely bouncing through a scoped OS thread if the
-/// caller is already executing inside a Tokio runtime (such as `RedstartEventListener::on_event`
-/// or `#[tokio::test]`).
-pub(crate) fn block_on_http<F>(fut: F) -> F::Output
-where
-    F: std::future::Future + Send,
-    F::Output: Send,
-{
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|s| {
-            s.spawn(|| HTTP_RUNTIME.block_on(fut))
-                .join()
-                .expect("redstart-core HTTP scoped thread panicked")
-        })
-    } else {
-        HTTP_RUNTIME.block_on(fut)
-    }
-}
-
-pub(crate) async fn read_response_bounded_pub(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-) -> Option<Vec<u8>> {
+async fn read_response_outcome(mut resp: reqwest::Response, max_bytes: usize) -> ReadOutcome {
     if let Some(len) = resp.content_length()
         && len > u64::try_from(max_bytes).unwrap_or(u64::MAX)
     {
-        return None;
+        return ReadOutcome::TooLarge;
     }
     let mut out = Vec::new();
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 if out.len().saturating_add(chunk.len()) > max_bytes {
-                    return None;
+                    return ReadOutcome::TooLarge;
                 }
                 out.extend_from_slice(&chunk);
             }
-            Ok(None) => return Some(out),
-            Err(_) => return None,
+            Ok(None) => return ReadOutcome::Ok(out),
+            Err(err) => return ReadOutcome::IoError(err.to_string()),
         }
     }
 }
 
-fn sanitize_error_text(raw: &str) -> String {
+pub(crate) async fn read_response_bounded_pub(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    match read_response_outcome(resp, max_bytes).await {
+        ReadOutcome::Ok(bytes) => Some(bytes),
+        ReadOutcome::TooLarge | ReadOutcome::IoError(_) => None,
+    }
+}
+
+pub(crate) fn sanitize_error_text(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_control())
         .take(MAX_ERROR_TEXT_CHARS)
@@ -140,10 +103,24 @@ fn extract_http_error_message(body: &[u8], status: u16) -> String {
     }
 }
 
+pub(crate) enum HttpRequestError {
+    Connection(String),
+    Request(String),
+}
+
+impl From<HttpRequestError> for RedstartError {
+    fn from(err: HttpRequestError) -> Self {
+        match err {
+            HttpRequestError::Connection(reason) => Self::ConnectionFailed { reason },
+            HttpRequestError::Request(reason) => Self::RequestFailed { reason },
+        }
+    }
+}
+
 enum AttemptOutcome {
     Ok(Vec<u8>),
-    Stop(String),
-    RetryNext(String),
+    Stop(HttpRequestError),
+    RetryNext(HttpRequestError),
 }
 
 async fn execute_single_request(
@@ -155,12 +132,12 @@ async fn execute_single_request(
     max_bytes: Option<usize>,
     stop_on_non_404: bool,
 ) -> AttemptOutcome {
-    let mut req = SHARED_HTTP_CLIENT
+    let mut req = shared_http_client()
         .request(method, full_url)
-        .timeout(Duration::from_millis(read_timeout_ms.max(500)))
+        .timeout(Duration::from_millis(read_timeout_ms.max(100)))
         .header(ACCEPT, "application/json");
     if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+        req = req.bearer_auth(tok);
     }
     if let Some(payload) = body {
         req = req
@@ -169,11 +146,19 @@ async fn execute_single_request(
     }
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(err) => return AttemptOutcome::RetryNext(err.to_string()),
+        Err(err) => {
+            let http_err = HttpRequestError::Connection(err.to_string());
+            if stop_on_non_404 && !err.is_connect() {
+                return AttemptOutcome::Stop(http_err);
+            }
+            return AttemptOutcome::RetryNext(http_err);
+        }
     };
     let status = resp.status().as_u16();
     if status == 401 || status == 403 {
-        return AttemptOutcome::Stop(format!("Unauthorized ({status})"));
+        return AttemptOutcome::Stop(HttpRequestError::Request(format!(
+            "Unauthorized ({status})"
+        )));
     }
     if !(200..=299).contains(&status) {
         let err_text = read_response_bounded_pub(resp, MAX_ERROR_BODY_BYTES)
@@ -183,17 +168,20 @@ async fn execute_single_request(
                 |b| extract_http_error_message(&b, status),
             );
         if stop_on_non_404 && status != 404 {
-            return AttemptOutcome::Stop(err_text);
+            return AttemptOutcome::Stop(HttpRequestError::Request(err_text));
         }
-        return AttemptOutcome::RetryNext(err_text);
+        return AttemptOutcome::RetryNext(HttpRequestError::Request(err_text));
     }
     let Some(limit) = max_bytes else {
         return AttemptOutcome::Ok(Vec::new());
     };
-    match read_response_bounded_pub(resp, limit).await {
-        Some(bytes) => AttemptOutcome::Ok(bytes),
+    match read_response_outcome(resp, limit).await {
+        ReadOutcome::Ok(bytes) => AttemptOutcome::Ok(bytes),
         // Never retry a second candidate after a 2xx response (mutation already executed).
-        None => AttemptOutcome::Stop("response read failed or exceeded size limit".to_owned()),
+        ReadOutcome::TooLarge => AttemptOutcome::Stop(HttpRequestError::Request(
+            "response exceeded size limit".to_owned(),
+        )),
+        ReadOutcome::IoError(reason) => AttemptOutcome::Stop(HttpRequestError::Connection(reason)),
     }
 }
 
@@ -209,10 +197,10 @@ pub(crate) struct HttpRequestSpec<'a> {
     pub(crate) stop_on_non_404: bool,
 }
 
-pub(crate) fn request_bytes(spec: &HttpRequestSpec<'_>) -> Result<Vec<u8>, String> {
+pub(crate) fn request_bytes(spec: &HttpRequestSpec<'_>) -> Result<Vec<u8>, HttpRequestError> {
     let candidates = candidate_http_endpoints(spec.ws_url, spec.endpoint);
     if candidates.is_empty() {
-        return Err("invalid server URL".to_owned());
+        return Err(HttpRequestError::Request("invalid server URL".to_owned()));
     }
     let token = spec.token.map(ToOwned::to_owned);
     let method = spec.method.clone();
@@ -222,7 +210,7 @@ pub(crate) fn request_bytes(spec: &HttpRequestSpec<'_>) -> Result<Vec<u8>, Strin
     let max_bytes = spec.max_bytes;
     let stop_on_non_404 = spec.stop_on_non_404;
     block_on_http(async move {
-        let mut last_err = "Request failed".to_owned();
+        let mut last_err = HttpRequestError::Request("Request failed".to_owned());
         for base in candidates {
             let full_url = if query_string.is_empty() {
                 base
@@ -357,6 +345,56 @@ pub fn core_http_post_json(
     )
 }
 
+pub(crate) fn get_json_checked_with_cap(
+    ws_url: &str,
+    token: Option<&str>,
+    endpoint: &str,
+    query_string: &str,
+    read_timeout_ms: u64,
+    max_bytes: usize,
+) -> Result<String, RedstartError> {
+    let bytes = request_bytes(&HttpRequestSpec {
+        ws_url,
+        token,
+        method: Method::GET,
+        endpoint,
+        query_string,
+        body: None,
+        read_timeout_ms,
+        max_bytes: Some(max_bytes),
+        stop_on_non_404: false,
+    })
+    .map_err(RedstartError::from)?;
+    String::from_utf8(bytes).map_err(|err| RedstartError::RequestFailed {
+        reason: err.to_string(),
+    })
+}
+
+pub(crate) fn post_json_checked_with_cap(
+    ws_url: &str,
+    token: Option<&str>,
+    endpoint: &str,
+    body_json: &str,
+    read_timeout_ms: u64,
+    max_bytes: usize,
+) -> Result<String, RedstartError> {
+    let bytes = request_bytes(&HttpRequestSpec {
+        ws_url,
+        token,
+        method: Method::POST,
+        endpoint,
+        query_string: "",
+        body: Some(body_json),
+        read_timeout_ms,
+        max_bytes: Some(max_bytes),
+        stop_on_non_404: true,
+    })
+    .map_err(RedstartError::from)?;
+    String::from_utf8(bytes).map_err(|err| RedstartError::RequestFailed {
+        reason: err.to_string(),
+    })
+}
+
 /// Performs an authenticated bounded `POST` request returning the UTF-8 JSON body or a typed error.
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
@@ -367,21 +405,14 @@ pub fn core_http_post_json_checked(
     body_json: &str,
     read_timeout_ms: u64,
 ) -> Result<String, RedstartError> {
-    let bytes = request_bytes(&HttpRequestSpec {
+    post_json_checked_with_cap(
         ws_url,
-        token: token.as_deref(),
-        method: Method::POST,
+        token.as_deref(),
         endpoint,
-        query_string: "",
-        body: Some(body_json),
+        body_json,
         read_timeout_ms,
-        max_bytes: Some(MAX_JSON_RESPONSE_BYTES),
-        stop_on_non_404: true,
-    })
-    .map_err(|reason| RedstartError::RequestFailed { reason })?;
-    String::from_utf8(bytes).map_err(|err| RedstartError::RequestFailed {
-        reason: err.to_string(),
-    })
+        MAX_JSON_RESPONSE_BYTES,
+    )
 }
 
 /// Performs an authenticated `DELETE` request, returning `true` on any 2xx response.

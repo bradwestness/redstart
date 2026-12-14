@@ -32,9 +32,20 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
-fn has_forbidden_url_chars(s: &str) -> bool {
+pub(crate) fn has_forbidden_url_chars(s: &str) -> bool {
     s.chars()
         .any(|c| c.is_control() || c.is_whitespace() || c == '\\' || is_bidi_control(c))
+}
+
+pub(crate) fn raw_authority_has_at(raw: &str) -> bool {
+    let Some((_, after_scheme)) = raw.split_once("://") else {
+        return true;
+    };
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let raw_authority = &after_scheme[..authority_end];
+    raw_authority.is_empty() || raw_authority.contains('@')
 }
 
 fn has_unsafe_path_traversal(raw_path: &str) -> bool {

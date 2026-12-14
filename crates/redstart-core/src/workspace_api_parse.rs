@@ -19,6 +19,14 @@ pub(crate) fn opt_non_blank(val: &Value, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+pub(crate) fn opt_trimmed(val: &Value, key: &str) -> Option<String> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 pub(crate) fn opt_str_or(val: &Value, key: &str, default: &str) -> String {
     val.get(key)
         .and_then(Value::as_str)

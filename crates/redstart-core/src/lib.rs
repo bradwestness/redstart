@@ -24,8 +24,8 @@ mod workspace_state_api;
 pub use api::*;
 pub use diff_classify::*;
 pub use http_client::{
-    candidate_http_endpoints, core_http_delete, core_http_get_bytes, core_http_get_json,
-    core_http_post_json, core_http_post_json_checked,
+    CoreCancelToken, candidate_http_endpoints, core_http_delete, core_http_get_bytes,
+    core_http_get_json, core_http_post_json, core_http_post_json_checked,
 };
 pub use markdown_blocks::*;
 pub use markdown_inline_images::split_multiline_with_inline_images;
