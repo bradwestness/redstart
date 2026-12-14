@@ -140,7 +140,7 @@ internal class RedstartEventCoordinator(
             rt.stopTurnService()
         }
         if (event.state is ConnectionState.Disconnected && applied && epoch == rt.connectionEpoch.get()) {
-            rt.onScheduleAutoReconnect(epoch)
+            rt.bus.scheduleAutoReconnect(epoch)
         }
     }
 

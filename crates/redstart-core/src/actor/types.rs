@@ -134,6 +134,13 @@ pub struct CoreSlotTicket {
     pub epoch: i64,
 }
 
+/// Host-generation and latest-wins sequence ticket returned by [`crate::actor::CoreDomainSlots`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CoreDomainSlotTicket {
+    pub host_gen: i64,
+    pub op_seq: i64,
+}
+
 /// Ordered event emitted by [`crate::actor::ClientCoreActor`] to mobile UI shells.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreActorEvent {

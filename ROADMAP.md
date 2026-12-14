@@ -4,9 +4,6 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ## Now
 
-### Pre-1.0 Architecture: Single-Writer Actors & Shared Rust Core
-- **Track 4 — Mobile Shared Rust Core & Thin Android Shell (`redstart-core`, `android/`):** Move mobile HTTP/JSON clients, duplicated timeline/diff/markdown/menu reducers, and a single-writer `ClientCoreActor` into `crates/redstart-core` exported over UniFFI—leaving Android a thin Compose + OS-bridge shell and making a future iOS SwiftUI client inherit 100% of core logic on day 1.
-
 ### Platform & Capabilities
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 

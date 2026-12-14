@@ -49,7 +49,7 @@ internal class ConnectionSessionBootstrap(
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptyList())
         checkConnectStillActive(epoch, mySelectGen)
-        rt.onApplyRemoteBusySendMode(remoteState?.busySendMode, epoch, connHostId)
+        rt.bus.applyRemoteBusySendMode(remoteState?.busySendMode, epoch, connHostId)
         val (targetSession, effectiveCwd) = HostTargetResolver.resolveConnectTargetSession(
             sessions,
             remoteState,
@@ -237,7 +237,7 @@ internal class ConnectionSessionBootstrap(
         rt.reconnectCoordinator.resetAttempts()
         val lateAction = rt.pendingConnectActions.finishConnectAndDrain(epoch)
         if (epoch != rt.connectionEpoch.get()) return
-        rt.onPersistConnection(
+        rt.bus.persistConnection(
             trimmedUrl,
             rt.state.value.hostName,
             effectiveCwd,
@@ -282,7 +282,7 @@ internal class ConnectionSessionBootstrap(
             if (rt.state.value.serverHandshake?.isHardIncompatible() == true) {
                 rt.state.update { it.copy(composerDraft = it.composerDraft.ifBlank { queued.text }) }
             } else {
-                rt.onSendPrompt(queued.text, queued.audioClip)
+                rt.bus.sendPrompt(queued.text, queued.audioClip)
             }
         }
     }
@@ -369,7 +369,7 @@ internal class ConnectionSessionBootstrap(
         val parsed = runCatching { evaluateInitializeCompatibility(initJson) }.getOrNull()
             ?: return rt.state.value.serverHandshake
         if (parsed != rt.state.value.serverHandshake) {
-            rt.onHandleServerHandshake(epoch, connHostId, parsed)
+            rt.bus.handleServerHandshake(epoch, connHostId, parsed)
         }
         return parsed
     }

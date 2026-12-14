@@ -57,7 +57,7 @@ internal class SessionSwitchCoordinator(
         RedstartNotifications.clearSessionNotification(rt.application, sessionId, targetHost.id)
         val targetUrl = cleanAgent?.let { ServerUrlResolver.wsUrlForHostAndAgent(targetHost.url, it) } ?: targetHost.url
         val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: targetHost.defaultCwd
-        rt.onConnectParams(
+        rt.bus.connectInternal(
             HostConnectParams(
                 url = targetUrl,
                 cwd = targetCwd,
@@ -84,7 +84,7 @@ internal class SessionSwitchCoordinator(
         }
         val cur = rt.state.value
         val targetCwd = fallbackCwd?.takeIf { it.isNotBlank() } ?: cur.cwd
-        if (!rt.onEnsureConnectedOrDefer(PendingPostConnectAction.SelectSession(sessionId), targetCwd, sessionId)) {
+        if (!rt.bus.ensureConnectedOrDefer(PendingPostConnectAction.SelectSession(sessionId), targetCwd, sessionId)) {
             return
         }
         if (cur.sessionId == sessionId) return
@@ -113,7 +113,7 @@ internal class SessionSwitchCoordinator(
         s.activeAgentId?.let { curId ->
             s.sessionId?.let { sid -> rt.hostManager.rememberAgentSession(s.activeHostId, curId, sid) }
         }
-        rt.onConnectParams(
+        rt.bus.connectInternal(
             HostConnectParams(
                 url = nextUrl,
                 cwd = effectiveCwd,
@@ -162,7 +162,7 @@ internal class SessionSwitchCoordinator(
             rt.state.update { SessionHistoryReconciler.clearSessionAttention(it, session.id) }
             return
         }
-        if (!rt.onEnsureConnectedOrDefer(PendingPostConnectAction.SelectSession(session.id), targetCwd, session.id)) {
+        if (!rt.bus.ensureConnectedOrDefer(PendingPostConnectAction.SelectSession(session.id), targetCwd, session.id)) {
             return
         }
         val activeClient = rt.client ?: return
@@ -246,7 +246,7 @@ internal class SessionSwitchCoordinator(
         cwd: String,
         myEpoch: Long,
     ) {
-        rt.onPersistConnection(
+        rt.bus.persistConnection(
             previousState.url, previousState.hostName, cwd, previousState.token, sessionId,
             myEpoch, previousState.activeAgentId, true, null, null,
         )
@@ -288,7 +288,7 @@ internal class SessionSwitchCoordinator(
 
     fun clearCurrentSession() {
         val s = rt.state.value
-        if (s.isGenerating) rt.onCancelActiveTurn(null, null)
+        if (s.isGenerating) rt.bus.cancelActiveTurn()
         val sid = s.sessionId
         if (sid != null && s.items.isNotEmpty()) {
             val session = s.sessions.firstOrNull { it.id == sid } ?: SessionInfo(id = sid, title = null, cwd = s.cwd)
@@ -334,7 +334,7 @@ internal class SessionSwitchCoordinator(
         val cur = rt.state.value
         val cleanTarget = targetCwd.trim().ifEmpty { null }
         val cleanCwd = cleanTarget ?: cur.cwd
-        if (result == null && !rt.onEnsureConnectedOrDefer(PendingPostConnectAction.StartNewSession(cleanTarget), cleanCwd, null)) return
+        if (result == null && !rt.bus.ensureConnectedOrDefer(PendingPostConnectAction.StartNewSession(cleanTarget), cleanCwd, null)) return
         val activeClient = rt.client?.takeIf { result == null || cur.isConnected }
         if (activeClient == null) {
             result?.complete(Result.failure(IllegalStateException("Not connected to host")))
@@ -355,7 +355,7 @@ internal class SessionSwitchCoordinator(
                 )
                 if (!commitNewSessionState(myGen, myEpoch, id, cleanCwd)) error("Session superseded")
                 rt.stopTurnServiceIfIdle()
-                rt.onPersistConnection(cur.url, cur.hostName, cleanCwd, cur.token, id, myEpoch, cur.activeAgentId, true, null, null)
+                rt.bus.persistConnection(cur.url, cur.hostName, cleanCwd, cur.token, id, myEpoch, cur.activeAgentId)
                 rt.refreshSessionsAndWorktrees(expectedEpoch = myEpoch)
                 result?.complete(Result.success(id))
             }.onFailure { err ->
@@ -406,7 +406,7 @@ internal class SessionSwitchCoordinator(
     }
 
     fun forkSession(session: SessionInfo) {
-        if (!rt.onEnsureConnectedOrDefer(PendingPostConnectAction.ForkSession(session), rt.state.value.cwd, rt.state.value.sessionId)) return
+        if (!rt.bus.ensureConnectedOrDefer(PendingPostConnectAction.ForkSession(session), rt.state.value.cwd, rt.state.value.sessionId)) return
         val activeClient = rt.client ?: return
         rt.pendingConnectActions.clearPending()
         rt.voiceCoordinator.stopActiveVoice()
@@ -426,7 +426,7 @@ internal class SessionSwitchCoordinator(
                 val sameSession = session.id == prevSid
                 if (!commitForkedSessionState(myGen, myEpoch, forkedId, targetCwd, sameSession)) return@launch
                 rt.stopTurnServiceIfIdle()
-                rt.onPersistConnection(snap.url, snap.hostName, targetCwd, snap.token, forkedId, myEpoch, snap.activeAgentId, true, null, null)
+                rt.bus.persistConnection(snap.url, snap.hostName, targetCwd, snap.token, forkedId, myEpoch, snap.activeAgentId)
                 rt.refreshSessionsAndWorktrees(expectedEpoch = myEpoch)
                 if (!sameSession) {
                     withContext(Dispatchers.Main) {

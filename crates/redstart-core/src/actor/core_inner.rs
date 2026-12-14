@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 
 use super::attention_and_telemetry_state::{AttentionCoordinatorState, TelemetryCacheState};
 use super::catalog_state::{CatalogRevState, PendingConnectGateState, SilentSnapshotGateState};
+use super::domain_slots::DomainSlotsState;
 use super::effect_slots::EffectSlotManager;
 use super::remote_meta_state::RemoteMetaQueueState;
 use super::types::{CoreActorEvent, CoreActorListener};
@@ -32,6 +33,7 @@ pub(crate) struct ClientCoreState {
     pub(crate) remote_meta: RemoteMetaQueueState,
     pub(crate) attention: AttentionCoordinatorState,
     pub(crate) telemetry: TelemetryCacheState,
+    pub(crate) domain_slots: DomainSlotsState,
     pub(crate) notify_queue: VecDeque<CoreActorEvent>,
 }
 
@@ -206,6 +208,7 @@ impl ClientCoreInner {
         let prev_remote_cancel = self.with_state(|s| {
             s.closed = true;
             s.notify_queue.clear();
+            s.domain_slots.clear_all();
             s.remote_meta.reset()
         });
         prev_remote_cancel.cancel();
