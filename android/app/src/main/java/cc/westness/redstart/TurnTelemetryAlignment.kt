@@ -1,36 +1,89 @@
 package cc.westness.redstart
 
-/**
- * Pure timeline alignment, live telemetry attachment, and snapshot stats preservation helpers for
- * per-turn telemetry records.
- */
-internal object TurnTelemetryAlignment {
-    private const val MAX_TURNS = 200
+import uniffi.redstart_core.CoreTimelineSlotSummary
+import uniffi.redstart_core.CoreTurnTelemetry
+import uniffi.redstart_core.coreCompletedAssistantTurnIndices
+import uniffi.redstart_core.coreComputeSnapshotStatsPreservation
+import uniffi.redstart_core.coreComputeTurnTelemetryBindings
+import uniffi.redstart_core.coreFindLiveTelemetryTarget
+import uniffi.redstart_core.coreMergeTurnTelemetryLists
+import uniffi.redstart_core.coreUpsertLiveTurnTelemetry
 
-    private data class TurnSlot(
-        val userBody: String?,
-        val finalAgentIdx: Int?,
-        val thoughtAgentIndices: List<Int>,
-    )
+private fun TurnTelemetryUi.toCore(): CoreTurnTelemetry = CoreTurnTelemetry(
+    id = id,
+    sessionId = sessionId,
+    turnIndex = turnIndex,
+    agentId = agentId,
+    modelId = modelId,
+    stopReason = stopReason,
+    startedAtMs = startedAtMs,
+    completedAtMs = completedAtMs,
+    ttftMs = ttftMs,
+    durationMs = durationMs,
+    thinkingMs = thinkingMs,
+    streamingMs = streamingMs,
+    toolMs = toolMs,
+    toolCount = toolCount,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    thoughtTokens = thoughtTokens,
+    cachedReadTokens = cachedReadTokens,
+    cachedWriteTokens = cachedWriteTokens,
+    costAmount = costAmount,
+    costCurrency = costCurrency,
+    isEstimated = isEstimated,
+    activeTpsX10 = activeTpsX10,
+    e2eTpsX10 = e2eTpsX10,
+    sparklineTpsX10 = sparklineTpsX10,
+)
 
-    private fun collectFinalAssistantTurnIndices(items: List<TimelineItem>): List<Int> {
-        val indices = mutableListOf<Int>()
-        var lastAgentIdxInTurn = -1
-        items.forEachIndexed { idx, item ->
-            val chat = item as? TimelineItem.Chat ?: return@forEachIndexed
-            if (chat.sender == "You") {
-                if (lastAgentIdxInTurn >= 0) {
-                    indices.add(lastAgentIdxInTurn)
-                    lastAgentIdxInTurn = -1
-                }
-            } else if (chat.sender == "Agent" && chat.body.isNotBlank()) {
-                lastAgentIdxInTurn = idx
-            }
-        }
-        if (lastAgentIdxInTurn >= 0) indices.add(lastAgentIdxInTurn)
-        return indices
+private fun CoreTurnTelemetry.toUi(): TurnTelemetryUi = TurnTelemetryUi(
+    id = id,
+    sessionId = sessionId,
+    turnIndex = turnIndex,
+    agentId = agentId,
+    modelId = modelId,
+    stopReason = stopReason,
+    startedAtMs = startedAtMs,
+    completedAtMs = completedAtMs,
+    ttftMs = ttftMs,
+    durationMs = durationMs,
+    thinkingMs = thinkingMs,
+    streamingMs = streamingMs,
+    toolMs = toolMs,
+    toolCount = toolCount,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    thoughtTokens = thoughtTokens,
+    cachedReadTokens = cachedReadTokens,
+    cachedWriteTokens = cachedWriteTokens,
+    costAmount = costAmount,
+    costCurrency = costCurrency,
+    isEstimated = isEstimated,
+    activeTpsX10 = activeTpsX10,
+    e2eTpsX10 = e2eTpsX10,
+    sparklineTpsX10 = sparklineTpsX10,
+)
+
+private fun List<TimelineItem>.toCoreSlotSummaries(): List<CoreTimelineSlotSummary> =
+    mapIndexedNotNull { idx, item ->
+        val chat = item as? TimelineItem.Chat ?: return@mapIndexedNotNull null
+        CoreTimelineSlotSummary(
+            itemIdx = idx,
+            sender = chat.sender,
+            body = if (chat.sender == "You") chat.body else "",
+            hasBody = chat.body.isNotBlank(),
+            hasThought = chat.thought.isNotBlank(),
+            hasStats = chat.stats != null,
+            hasThoughtDuration = chat.thoughtDurationMs != null,
+            existingTelemetry = chat.stats?.telemetry?.toCore(),
+        )
     }
 
+/**
+ * Thin UniFFI facade over `redstart-core`'s per-turn telemetry alignment and stats preservation.
+ */
+internal object TurnTelemetryAlignment {
     private fun attachTelemetryToChat(chat: TimelineItem.Chat, rec: TurnTelemetryUi): TimelineItem.Chat {
         val existingStats = chat.stats
         if (existingStats == null || (existingStats.telemetry != null && existingStats.telemetry != rec)) {
@@ -56,217 +109,26 @@ internal object TurnTelemetryAlignment {
         )
     }
 
-    private fun collectTurnSlots(items: List<TimelineItem>): List<TurnSlot> {
-        val slots = mutableListOf<TurnSlot>()
-        var currentUserBody: String? = null
-        var lastAgentIdx: Int? = null
-        var thoughtIndices = mutableListOf<Int>()
-        var sawTurnContent = false
-        fun flush() {
-            if (sawTurnContent) {
-                slots.add(TurnSlot(currentUserBody, lastAgentIdx, thoughtIndices.toList()))
-            }
-            lastAgentIdx = null
-            thoughtIndices = mutableListOf()
-            sawTurnContent = false
-        }
-        items.forEachIndexed { idx, item ->
-            val chat = item as? TimelineItem.Chat ?: return@forEachIndexed
-            if (chat.sender == "You") {
-                flush()
-                currentUserBody = chat.body
-                sawTurnContent = true
-            } else if (chat.sender == "Agent") {
-                sawTurnContent = true
-                if (chat.thought.isNotBlank()) thoughtIndices.add(idx)
-                if (chat.body.isNotBlank()) lastAgentIdx = idx
-            }
-        }
-        flush()
-        return slots
-    }
-
-    private fun compareTelemetryOrder(a: TurnTelemetryUi, b: TurnTelemetryUi): Int {
-        if (a.turnIndex > 0 && b.turnIndex > 0 && a.turnIndex != b.turnIndex) {
-            return a.turnIndex.compareTo(b.turnIndex)
-        }
-        return a.id.compareTo(b.id)
-    }
-
-    private fun sameTelemetryTurn(a: TurnTelemetryUi, b: TurnTelemetryUi): Boolean =
-        (a.id > 0L && b.id > 0L && a.id == b.id) ||
-            (a.turnIndex > 0 && b.turnIndex > 0 && a.turnIndex == b.turnIndex)
-
-    private fun isDifferentKnownTurn(a: TurnTelemetryUi, b: TurnTelemetryUi): Boolean =
-        (a.turnIndex > 0 && b.turnIndex > 0 && a.turnIndex != b.turnIndex) ||
-            (a.id > 0L && b.id > 0L && a.id != b.id)
-
     fun completedAssistantTurnIndices(
         items: List<TimelineItem>,
         isGenerating: Boolean = false,
-    ): List<Int> {
-        val allIndices = collectFinalAssistantTurnIndices(items)
-        if (allIndices.isEmpty()) return emptyList()
-        val lastUserIdx = items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-        return if (isGenerating && allIndices.last() > lastUserIdx) {
-            allIndices.dropLast(1)
-        } else {
-            allIndices
-        }
-    }
+    ): List<Int> = coreCompletedAssistantTurnIndices(items.toCoreSlotSummaries(), isGenerating)
 
     fun mergeTurnTelemetryLists(
         fetched: List<TurnTelemetryUi>,
         existing: List<TurnTelemetryUi>,
-    ): List<TurnTelemetryUi> {
-        val merged = fetched.toMutableList()
-        val maxId = fetched.maxOfOrNull { it.id } ?: 0L
-        val maxTurnIndex = fetched.maxOfOrNull { it.turnIndex } ?: 0
-        for (cur in existing) {
-            val isDup = merged.any { sameTelemetryTurn(it, cur) }
-            val isNewer = (cur.id > 0L && cur.id > maxId) || (cur.turnIndex > 0 && cur.turnIndex > maxTurnIndex)
-            if (!isDup && isNewer) merged.add(cur)
-        }
-        merged.sortWith(::compareTelemetryOrder)
-        return if (merged.size > MAX_TURNS) merged.takeLast(MAX_TURNS) else merged
-    }
+    ): List<TurnTelemetryUi> = coreMergeTurnTelemetryLists(
+        fetched.map(TurnTelemetryUi::toCore),
+        existing.map(TurnTelemetryUi::toCore),
+    ).map(CoreTurnTelemetry::toUi)
 
     fun upsertLiveTurnTelemetry(
         existing: List<TurnTelemetryUi>,
         record: TurnTelemetryUi,
-    ): List<TurnTelemetryUi> {
-        val out = existing.toMutableList()
-        val dupIdx = out.indexOfFirst { sameTelemetryTurn(it, record) }
-        if (dupIdx >= 0) out[dupIdx] = record else out.add(record)
-        out.sortWith(::compareTelemetryOrder)
-        return if (out.size > MAX_TURNS) out.takeLast(MAX_TURNS) else out
-    }
-
-    private fun mergeNewerExistingTelemetry(
-        items: List<TimelineItem>,
-        assistantIndices: List<Int>,
-        fetched: List<TurnTelemetryUi>,
-    ): List<TurnTelemetryUi> {
-        val existing = assistantIndices.mapNotNull { idx ->
-            (items[idx] as? TimelineItem.Chat)?.stats?.telemetry
-        }
-        val merged = fetched.toMutableList()
-        for (cur in existing) {
-            if (merged.none { sameTelemetryTurn(it, cur) }) {
-                merged.add(cur)
-            }
-        }
-        merged.sortWith(::compareTelemetryOrder)
-        return if (merged.size > MAX_TURNS) merged.takeLast(MAX_TURNS) else merged
-    }
-
-    private fun findRightmostAnchor(
-        items: List<TimelineItem>,
-        assistantIndices: List<Int>,
-        effectiveTurns: List<TurnTelemetryUi>,
-    ): Pair<Int, Int>? {
-        for (slotPos in assistantIndices.lastIndex downTo 0) {
-            val existing = (items[assistantIndices[slotPos]] as? TimelineItem.Chat)?.stats?.telemetry
-                ?: continue
-            val turnIdx = effectiveTurns.indexOfFirst { sameTelemetryTurn(it, existing) }
-            if (turnIdx >= 0) return slotPos to turnIdx
-        }
-        return null
-    }
-
-    private fun hasTurnIndexGapAfter(turns: List<TurnTelemetryUi>, anchorIdx: Int): Boolean {
-        val anchor = turns.getOrNull(anchorIdx) ?: return false
-        if (anchor.turnIndex <= 0) return false
-        for (i in (anchorIdx + 1) until turns.size) {
-            val rec = turns[i]
-            if (rec.turnIndex <= 0) continue
-            if (rec.turnIndex != anchor.turnIndex + (i - anchorIdx)) return true
-        }
-        return false
-    }
-
-    private fun bindSingleSlot(
-        updated: MutableList<TimelineItem>,
-        itemIdx: Int,
-        rec: TurnTelemetryUi,
-    ): Boolean {
-        val chat = updated[itemIdx] as? TimelineItem.Chat ?: return false
-        if (chat.stats?.telemetry == rec) return false
-        updated[itemIdx] = attachTelemetryToChat(chat, rec)
-        return true
-    }
-
-    private fun bindTailAligned(
-        updated: MutableList<TimelineItem>,
-        slots: List<Int>,
-        turns: List<TurnTelemetryUi>,
-    ): Boolean {
-        var changed = false
-        val count = minOf(slots.size, turns.size)
-        val slotStart = slots.size - count
-        val turnStart = turns.size - count
-        for (i in 0 until count) {
-            if (bindSingleSlot(updated, slots[slotStart + i], turns[turnStart + i])) {
-                changed = true
-            }
-        }
-        return changed
-    }
-
-    private fun bindSparseSuffixAfterAnchor(
-        updated: MutableList<TimelineItem>,
-        assistantIndices: List<Int>,
-        effectiveTurns: List<TurnTelemetryUi>,
-        anchorSlotPos: Int,
-        anchorTurnIdx: Int,
-    ): Boolean {
-        val anchorTurn = effectiveTurns[anchorTurnIdx]
-        if (anchorTurn.turnIndex <= 0) return false
-        var changed = false
-        for (i in (anchorTurnIdx + 1) until effectiveTurns.size) {
-            val rec = effectiveTurns[i]
-            if (rec.turnIndex <= anchorTurn.turnIndex) continue
-            val targetPos = anchorSlotPos + (rec.turnIndex - anchorTurn.turnIndex)
-            if (targetPos in (anchorSlotPos + 1) until assistantIndices.size &&
-                bindSingleSlot(updated, assistantIndices[targetPos], rec)
-            ) {
-                changed = true
-            }
-        }
-        return changed
-    }
-
-    private fun bindAroundAnchor(
-        updated: MutableList<TimelineItem>,
-        assistantIndices: List<Int>,
-        effectiveTurns: List<TurnTelemetryUi>,
-        anchorSlotPos: Int,
-        anchorTurnIdx: Int,
-    ): Boolean {
-        var changed = bindTailAligned(
-            updated,
-            assistantIndices.subList(0, anchorSlotPos + 1),
-            effectiveTurns.subList(0, anchorTurnIdx + 1),
-        )
-        if (hasTurnIndexGapAfter(effectiveTurns, anchorTurnIdx)) {
-            return bindSparseSuffixAfterAnchor(
-                updated,
-                assistantIndices,
-                effectiveTurns,
-                anchorSlotPos,
-                anchorTurnIdx,
-            ) || changed
-        }
-        val newSlots = assistantIndices.lastIndex - anchorSlotPos
-        val newTurns = effectiveTurns.lastIndex - anchorTurnIdx
-        val pairCount = minOf(newSlots, newTurns)
-        for (k in 1..pairCount) {
-            if (bindSingleSlot(updated, assistantIndices[anchorSlotPos + k], effectiveTurns[anchorTurnIdx + k])) {
-                changed = true
-            }
-        }
-        return changed
-    }
+    ): List<TurnTelemetryUi> = coreUpsertLiveTurnTelemetry(
+        existing.map(TurnTelemetryUi::toCore),
+        record.toCore(),
+    ).map(CoreTurnTelemetry::toUi)
 
     fun mergeTurnTelemetryIntoTimeline(
         items: List<TimelineItem>,
@@ -274,16 +136,21 @@ internal object TurnTelemetryAlignment {
         isGenerating: Boolean = false,
     ): List<TimelineItem> {
         if (turns.isEmpty() || items.isEmpty()) return items
-        val assistantIndices = completedAssistantTurnIndices(items, isGenerating)
-        if (assistantIndices.isEmpty()) return items
-
-        val effectiveTurns = mergeNewerExistingTelemetry(items, assistantIndices, turns)
+        val aligned = coreComputeTurnTelemetryBindings(
+            slots = items.toCoreSlotSummaries(),
+            fetchedTurns = turns.map(TurnTelemetryUi::toCore),
+            isGenerating = isGenerating,
+        )
+        if (aligned.bindings.isEmpty()) return items
+        val effectiveUi = aligned.effectiveTurns.map(CoreTurnTelemetry::toUi)
         val updated = items.toMutableList()
-        val anchor = findRightmostAnchor(items, assistantIndices, effectiveTurns)
-        val changed = if (anchor != null) {
-            bindAroundAnchor(updated, assistantIndices, effectiveTurns, anchor.first, anchor.second)
-        } else {
-            bindTailAligned(updated, assistantIndices, effectiveTurns)
+        var changed = false
+        for (binding in aligned.bindings) {
+            val chat = updated.getOrNull(binding.itemIdx) as? TimelineItem.Chat ?: continue
+            val rec = effectiveUi.getOrNull(binding.turnIdx) ?: continue
+            if (chat.stats?.telemetry == rec) continue
+            updated[binding.itemIdx] = attachTelemetryToChat(chat, rec)
+            changed = true
         }
         return if (changed) updated else items
     }
@@ -293,27 +160,14 @@ internal object TurnTelemetryAlignment {
         record: TurnTelemetryUi,
         isGenerating: Boolean = false,
     ): List<TimelineItem> {
-        val targetIdx = if (isGenerating) {
-            completedAssistantTurnIndices(items, isGenerating = true).lastOrNull() ?: return items
-        } else {
-            val lastUserIdx = items.indexOfLast { it is TimelineItem.Chat && it.sender == "You" }
-            val searchStart = if (lastUserIdx >= 0) lastUserIdx + 1 else 0
-            var found = -1
-            for (i in items.lastIndex downTo searchStart) {
-                val item = items[i]
-                if (item is TimelineItem.Chat && item.sender == "Agent" && item.body.isNotBlank()) {
-                    found = i
-                    break
-                }
-            }
-            if (found < 0) return items
-            found
-        }
-        val chat = items[targetIdx] as TimelineItem.Chat
-        val existing = chat.stats?.telemetry
-        if (existing == record || (existing != null && isDifferentKnownTurn(existing, record))) {
-            return items
-        }
+        val targetIdx = coreFindLiveTelemetryTarget(
+            slots = items.toCoreSlotSummaries(),
+            recordId = record.id,
+            recordTurnIndex = record.turnIndex,
+            isGenerating = isGenerating,
+        ) ?: return items
+        val chat = items.getOrNull(targetIdx) as? TimelineItem.Chat ?: return items
+        if (chat.stats?.telemetry == record) return items
         val updated = items.toMutableList()
         updated[targetIdx] = attachTelemetryToChat(chat, record)
         return updated
@@ -338,64 +192,38 @@ internal object TurnTelemetryAlignment {
         }
     }
 
-    private fun resolveTurnSlotOffset(curSlots: List<TurnSlot>, candSlots: List<TurnSlot>): Int? {
-        if (curSlots.isEmpty() || candSlots.isEmpty()) return null
-        val curFirst = curSlots[0].userBody
-        val candFirst = candSlots[0].userBody
-        if (curFirst == null || candFirst == null || curFirst == candFirst) return 0
-        if (candSlots.size < curSlots.size) return null
-        val tailOffset = candSlots.size - curSlots.size
-        return tailOffset.takeIf { candSlots[it].userBody == curFirst }
-    }
-
-    private fun copySlotMeta(
+    private fun applyStatsCopy(
         current: List<TimelineItem>,
-        curSlot: TurnSlot,
-        candSlot: TurnSlot,
         updated: MutableList<TimelineItem>,
+        cp: uniffi.redstart_core.CoreStatsPreservationCopy,
     ): Boolean {
-        var changed = false
-        val curStats = curSlot.finalAgentIdx?.let { (current[it] as? TimelineItem.Chat)?.stats }
-        val candFinalIdx = candSlot.finalAgentIdx
-        if (curStats != null && candFinalIdx != null) {
-            val candAgent = updated[candFinalIdx] as? TimelineItem.Chat
-            if (candAgent != null && candAgent.stats == null) {
-                updated[candFinalIdx] = candAgent.copy(stats = curStats)
-                changed = true
-            }
+        val src = current.getOrNull(cp.fromIdx) as? TimelineItem.Chat ?: return false
+        val dst = updated.getOrNull(cp.toIdx) as? TimelineItem.Chat ?: return false
+        val nextStats = if (cp.copyStats && dst.stats == null) src.stats else dst.stats
+        val nextThoughtMs = if (cp.copyThoughtDuration && dst.thoughtDurationMs == null) {
+            src.thoughtDurationMs
+        } else {
+            dst.thoughtDurationMs
         }
-        val thoughtPairs = minOf(curSlot.thoughtAgentIndices.size, candSlot.thoughtAgentIndices.size)
-        for (t in 0 until thoughtPairs) {
-            val curThoughtMs = (current[curSlot.thoughtAgentIndices[t]] as? TimelineItem.Chat)?.thoughtDurationMs
-            val candIdx = candSlot.thoughtAgentIndices[t]
-            val candAgent = updated[candIdx] as? TimelineItem.Chat
-            if (curThoughtMs != null && candAgent != null && candAgent.thoughtDurationMs == null) {
-                updated[candIdx] = candAgent.copy(thoughtDurationMs = curThoughtMs)
-                changed = true
-            }
-        }
-        return changed
+        if (nextStats == dst.stats && nextThoughtMs == dst.thoughtDurationMs) return false
+        updated[cp.toIdx] = dst.copy(stats = nextStats, thoughtDurationMs = nextThoughtMs)
+        return true
     }
 
     fun preserveChatStatsAcrossSnapshot(
         current: List<TimelineItem>,
         candidate: List<TimelineItem>,
     ): List<TimelineItem> {
-        val hasAnyMeta = current.any {
-            it is TimelineItem.Chat && it.sender == "Agent" && (it.stats != null || it.thoughtDurationMs != null)
-        }
-        if (!hasAnyMeta || candidate.isEmpty()) return candidate
-        val curSlots = collectTurnSlots(current)
-        val candSlots = collectTurnSlots(candidate)
-        val offset = resolveTurnSlotOffset(curSlots, candSlots) ?: return candidate
-
+        if (current.isEmpty() || candidate.isEmpty()) return candidate
+        val copies = coreComputeSnapshotStatsPreservation(
+            currentSlots = current.toCoreSlotSummaries(),
+            candidateSlots = candidate.toCoreSlotSummaries(),
+        )
+        if (copies.isEmpty()) return candidate
         val updated = candidate.toMutableList()
         var changed = false
-        val pairCount = minOf(curSlots.size, candSlots.size - offset)
-        for (k in 0 until pairCount) {
-            if (copySlotMeta(current, curSlots[k], candSlots[offset + k], updated)) {
-                changed = true
-            }
+        for (cp in copies) {
+            if (applyStatsCopy(current, updated, cp)) changed = true
         }
         return if (changed) updated else candidate
     }

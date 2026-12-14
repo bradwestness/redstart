@@ -1,5 +1,6 @@
 mod api;
 mod diff_classify;
+mod domain;
 mod http_client;
 mod inbound;
 mod inbound_responses;
@@ -23,6 +24,7 @@ mod workspace_state_api;
 
 pub use api::*;
 pub use diff_classify::*;
+pub use domain::*;
 pub use http_client::{
     CoreCancelToken, candidate_http_endpoints, core_http_delete, core_http_get_bytes,
     core_http_get_json, core_http_post_json, core_http_post_json_checked,

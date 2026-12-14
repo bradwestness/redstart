@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.coreFormatHandsFreeAlert
+import uniffi.redstart_core.coreToWebUrl
+import uniffi.redstart_core.coreToWsUrl
 
 /**
  * Pure fan-out, deduplication, and LWW preference merge helpers backing [FleetCoordinator].
@@ -268,29 +271,9 @@ internal object FleetMergeHelpers {
         }
     }
 
-    fun toWebUrl(wsUrl: String): String = wsUrl
-        .trim()
-        .replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
-        .replaceFirst(Regex("^ws://", RegexOption.IGNORE_CASE), "http://")
+    fun toWebUrl(wsUrl: String): String = coreToWebUrl(wsUrl)
 
-    fun toWsUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return ""
-        val wsSchemeUrl = trimmed
-            .replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
-            .replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "ws://")
-        val schemeIdx = wsSchemeUrl.indexOf("://")
-        val pathStart = if (schemeIdx >= 0) wsSchemeUrl.indexOf('/', schemeIdx + 3) else -1
-        if (pathStart < 0) return wsSchemeUrl
-        val prefix = wsSchemeUrl.substring(0, pathStart)
-        val rawPath = wsSchemeUrl.substring(pathStart).trimEnd('/')
-        val cleanPath = when {
-            rawPath.equals("/ui", ignoreCase = true) -> ""
-            rawPath.endsWith("/ui", ignoreCase = true) -> rawPath.dropLast(3)
-            else -> rawPath
-        }
-        return prefix + cleanPath
-    }
+    fun toWsUrl(rawUrl: String): String = coreToWsUrl(rawUrl)
 
     fun canonicalHostKey(url: String): String {
         val ws = toWsUrl(url)
@@ -315,16 +298,8 @@ internal object FleetMergeHelpers {
         return mergeSavedHostsIntoHealth(snap, hosts, checkUpdates) to peers
     }
 
-    fun formatHandsFreeAlert(entry: FleetAttentionItemUi): String {
-        val hint = when (entry.item.kind) {
-            AttentionKind.PERMISSION -> "needs approval"
-            AttentionKind.ELICITATION -> "needs your input"
-            AttentionKind.INTERRUPTED_RUN -> "had an interrupted run"
-            AttentionKind.PARKED_WAIT -> "is waiting on a durable task"
-            AttentionKind.UNREAD_TURN -> "finished a turn"
-        }
-        return "On ${entry.hostName}, ${entry.item.agentLabel} $hint."
-    }
+    fun formatHandsFreeAlert(entry: FleetAttentionItemUi): String =
+        coreFormatHandsFreeAlert(entry.hostName, entry.item.agentLabel, entry.item.kind.wireValue)
 
     private val pendingPrefPushes = ConcurrentHashMap<String, Job>()
 

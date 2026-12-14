@@ -1,5 +1,8 @@
 package cc.westness.redstart
 
+import uniffi.redstart_core.coreReconcileSelectedAgentId
+import uniffi.redstart_core.coreResolveAutoBaseRefUpdate
+
 internal fun resolveSelectedLaunchHost(
     targets: LaunchTargetsSnapshotUi?,
     selectedHostId: String?,
@@ -12,17 +15,15 @@ internal fun resolveAutoBaseRefUpdate(
     info: WorktreeListResultUi?,
     currentBase: String,
     lastAutoBase: String,
-): Pair<String, String> = when {
-    info?.isRepo == true -> {
-        val nextDefault = info.defaultBaseRef.orEmpty().trim()
-        if (currentBase.isBlank() || currentBase.trim() == lastAutoBase) {
-            nextDefault to nextDefault
-        } else {
-            currentBase to lastAutoBase
-        }
-    }
-    info != null && currentBase.trim() == lastAutoBase -> "" to ""
-    else -> currentBase to lastAutoBase
+): Pair<String, String> {
+    val res = coreResolveAutoBaseRefUpdate(
+        hasInfo = info != null,
+        isRepo = info?.isRepo == true,
+        defaultBaseRef = info?.defaultBaseRef,
+        currentBase = currentBase,
+        lastAutoBase = lastAutoBase,
+    )
+    return res.baseRef to res.lastAutoBase
 }
 
 internal fun resolveRepoHostSelection(
@@ -96,22 +97,12 @@ internal fun reconcileSelectedAgentId(
     fallbackAgents: List<ServerAgentInfo> = emptyList(),
 ): String? {
     val hostAgents = selectedHost?.agents.orEmpty()
-    if (hostAgents.isNotEmpty()) {
-        return when {
-            !selectedAgentId.isNullOrBlank() && hostAgents.any { it.id == selectedAgentId } -> selectedAgentId
-            else -> hostAgents.firstOrNull { it.id == activeAgentId }?.id
-                ?: hostAgents.firstOrNull { it.isDefault }?.id
-                ?: hostAgents.firstOrNull()?.id
-        }
-    }
-    if (selectedHost != null && !selectedHost.isSelf) return null
-    val fallbackMatch = !selectedAgentId.isNullOrBlank() &&
-        (fallbackAgents.isEmpty() || fallbackAgents.any { it.id == selectedAgentId })
-    return if (fallbackMatch) {
-        selectedAgentId
-    } else {
-        fallbackAgents.firstOrNull { it.id == activeAgentId }?.id
-            ?: fallbackAgents.firstOrNull()?.id
-            ?: activeAgentId
-    }
+    return coreReconcileSelectedAgentId(
+        selectedAgentId = selectedAgentId,
+        hostAgentIds = hostAgents.map { it.id },
+        hostDefaultAgentId = hostAgents.firstOrNull { it.isDefault }?.id,
+        isRemoteHost = selectedHost != null && !selectedHost.isSelf,
+        activeAgentId = activeAgentId,
+        fallbackAgentIds = fallbackAgents.map { it.id },
+    )
 }

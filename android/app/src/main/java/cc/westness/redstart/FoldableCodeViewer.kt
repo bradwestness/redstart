@@ -88,6 +88,7 @@ internal fun FoldSummaryPill(
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val summaryLabel = remember(hiddenCount, kind) { foldSummaryLabel(hiddenCount, kind) }
     Surface(
         shape = RoundedCornerShape(4.dp),
         color = accentColor.copy(alpha = 0.14f),
@@ -97,7 +98,7 @@ internal fun FoldSummaryPill(
             .clickable(onClick = onExpand),
     ) {
         Text(
-            text = foldSummaryLabel(hiddenCount, kind),
+            text = summaryLabel,
             fontFamily = FontFamily.Monospace,
             fontSize = 10.sp,
             lineHeight = 14.sp,

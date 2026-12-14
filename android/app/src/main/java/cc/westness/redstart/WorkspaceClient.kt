@@ -283,9 +283,10 @@ object WorkspaceClient {
 
     fun fetchSessionHistory(wsUrl: String, token: String?, sessionId: String): SessionHistoryUi? {
         if (sessionId.isBlank()) return null
-        val obj = getJson(wsUrl, token, "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/history", "")
+        val endpoint = "/api/sessions/${ServerUrlResolver.encodePathSegment(sessionId)}/history"
+        val raw = withCancellableCore { coreHttpGetJson(wsUrl, token, endpoint, "", 4500uL) }
             ?: return null
-        return SessionHistoryReconciler.parseSessionHistoryJson(obj, sessionId)
+        return SessionHistoryReconciler.parseSessionHistoryJson(raw, sessionId)
     }
 
     fun fetchActiveTurns(wsUrl: String, token: String?): List<ActiveTurnUi>? =
