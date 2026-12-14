@@ -172,7 +172,11 @@ fun RedstartApp(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val modals = remember(vm) {
-        RedstartModalState(state.unifiedMenuTab, catalogRevTracker = vm.rt.catalogRevTracker)
+        RedstartModalState(
+            initialTab = state.unifiedMenuTab,
+            remoteMetaCoordinator = RemoteSessionMetaCoordinator(core = vm.coreActor.remoteMeta()),
+            catalogRevTracker = vm.rt.catalogRevTracker,
+        )
     }
     val captureActions = rememberDeviceCaptureActions(
         vm = vm,

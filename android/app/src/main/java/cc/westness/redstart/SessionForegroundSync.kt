@@ -1,28 +1,25 @@
 package cc.westness.redstart
 
 import kotlinx.coroutines.Job
+import uniffi.redstart_core.ClientCoreActor
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Thread-safe single-flight coalescer for silent session snapshot refreshes across Main, IO, and
- * UniFFI callback threads. Cancelling resets the generation so prior-session fetches never block
- * or drop refreshes for a newly selected session.
+ * Thread-safe single-flight coalescer for silent session snapshot refreshes backed by
+ * [ClientCoreActor]'s single-writer generation/coalescing state machine.
  */
-internal class SilentSnapshotGate {
+internal class SilentSnapshotGate(
+    private val actor: ClientCoreActor = ClientCoreActor(),
+) {
     private val lock = Any()
-    private var generation = 0L
-    private var inFlight = false
-    private var pending = false
     private var activeJob: Job? = null
+    private var activeJobGen: Long = -1L
 
     fun cancelAndReset() {
         val toCancel = synchronized(lock) {
-            generation += 1
-            inFlight = false
-            pending = false
-            val job = activeJob
-            activeJob = null
-            job
+            actor.silentSnapshotCancelAndReset()
+            activeJobGen = -1L
+            activeJob.also { activeJob = null }
         }
         toCancel?.cancel()
     }
@@ -30,15 +27,12 @@ internal class SilentSnapshotGate {
     private fun makeOnFinally(myGen: Long, finalized: AtomicBoolean): () -> Boolean = {
         if (finalized.compareAndSet(false, true)) {
             synchronized(lock) {
-                if (generation != myGen) {
-                    false
-                } else {
-                    val rerun = pending
-                    pending = false
-                    inFlight = false
+                val rerun = actor.silentSnapshotComplete(myGen)
+                if (activeJobGen == myGen) {
                     activeJob = null
-                    rerun
+                    activeJobGen = -1L
                 }
+                rerun
             }
         } else {
             false
@@ -53,8 +47,9 @@ internal class SilentSnapshotGate {
     ): Boolean = synchronized(lock) {
         if (finalized.get()) {
             false
-        } else if (generation == myGen && inFlight && isStillCurrent()) {
+        } else if (actor.silentSnapshotIsActive(myGen) && isStillCurrent()) {
             activeJob = launched
+            activeJobGen = myGen
             false
         } else {
             true
@@ -68,13 +63,9 @@ internal class SilentSnapshotGate {
     ): Boolean {
         val myGen = synchronized(lock) {
             if (!isStillCurrent()) return false
-            if (inFlight) {
-                pending = true
-                return false
-            }
-            inFlight = true
-            pending = false
-            generation
+            val decision = actor.silentSnapshotTryBegin()
+            if (!decision.shouldRun) return false
+            decision.generation
         }
         val finalized = AtomicBoolean(false)
         val onFinally = makeOnFinally(myGen, finalized)

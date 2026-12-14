@@ -8,7 +8,10 @@ use super::fleet_menu_models::{
     CoreRemoteSessionMetaResult, CoreRepoHostLocation, CoreUnifiedLaunchRepo, CoreUnifiedSession,
 };
 use crate::RedstartError;
-use crate::http_client::{core_http_get_json, core_http_post_json_checked, percent_encode};
+use crate::http_client::{
+    MAX_JSON_RESPONSE_BYTES, block_on_http, core_http_get_json, core_http_post_json_checked,
+    percent_encode, request_bytes_async,
+};
 use crate::workspace_api_models::{CoreDirectoryEntry, CoreDirectoryList};
 use crate::workspace_api_parse::{
     opt_bool, opt_i32, opt_i64, opt_non_blank, opt_str_or, parse_string_list,
@@ -406,13 +409,12 @@ pub fn core_parse_remote_session_meta(
     CoreRemoteSessionMetaResult { pinned, archived }
 }
 
-/// Updates pin/archive metadata on a remote fleet host via `POST /api/fleet/sessions/meta`.
-#[uniffi::export]
-pub fn core_update_remote_session_meta(
-    ws_url: &str,
+/// Async `POST /api/fleet/sessions/meta` used by `ClientCoreActor`'s per-key FIFO runner.
+pub(crate) async fn update_remote_session_meta_async(
+    ws_url: String,
     token: Option<String>,
-    host_id: &str,
-    session_id: &str,
+    host_id: String,
+    session_id: String,
     pinned: Option<bool>,
     archived: Option<bool>,
 ) -> Result<CoreRemoteSessionMetaResult, RedstartError> {
@@ -440,17 +442,46 @@ pub fn core_update_remote_session_meta(
             obj.insert("archived".to_owned(), Value::Bool(a));
         }
     }
-    let raw = core_http_post_json_checked(
+    let bytes = request_bytes_async(
         ws_url,
         token,
-        "/api/fleet/sessions/meta",
-        &payload.to_string(),
+        reqwest::Method::POST,
+        "/api/fleet/sessions/meta".to_owned(),
+        String::new(),
+        Some(payload.to_string()),
         FLEET_READ_TIMEOUT_MS,
-    )?;
+        Some(MAX_JSON_RESPONSE_BYTES),
+        true,
+    )
+    .await
+    .map_err(RedstartError::from)?;
+    let raw = String::from_utf8(bytes).map_err(|_| RedstartError::RequestFailed {
+        reason: "Invalid UTF-8 response".to_owned(),
+    })?;
     if !serde_json::from_str::<Value>(&raw).is_ok_and(|v| v.is_object()) {
         return Err(RedstartError::RequestFailed {
             reason: "Invalid session metadata response".to_owned(),
         });
     }
     Ok(core_parse_remote_session_meta(&raw, pinned, archived))
+}
+
+/// Updates pin/archive metadata on a remote fleet host via `POST /api/fleet/sessions/meta`.
+#[uniffi::export]
+pub fn core_update_remote_session_meta(
+    ws_url: &str,
+    token: Option<String>,
+    host_id: &str,
+    session_id: &str,
+    pinned: Option<bool>,
+    archived: Option<bool>,
+) -> Result<CoreRemoteSessionMetaResult, RedstartError> {
+    block_on_http(update_remote_session_meta_async(
+        ws_url.to_owned(),
+        token,
+        host_id.to_owned(),
+        session_id.to_owned(),
+        pinned,
+        archived,
+    ))
 }

@@ -11,6 +11,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uniffi.redstart_core.ClientCoreActor
+import uniffi.redstart_core.CorePendingConnectDispatch
+import uniffi.redstart_core.CorePendingPostConnectAction
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.SessionInfo
 import java.io.ByteArrayOutputStream
@@ -139,85 +142,46 @@ internal enum class PostConnectDispatch {
  * fork, and New Session requests so actions arriving during `connect()`'s session-open phase are
  * atomically drained on completion instead of racing or tearing down live connections.
  */
-internal class PendingConnectActionCoordinator {
-    private val lock = Any()
-    private var connectInFlight = false
-    private var connectEpoch = -1L
-    private var pendingAction: PendingPostConnectAction? = null
+private fun PendingPostConnectAction.toCore(): CorePendingPostConnectAction = when (this) {
+    is PendingPostConnectAction.SelectSession -> CorePendingPostConnectAction.SelectSession(sessionId)
+    is PendingPostConnectAction.StartNewSession -> CorePendingPostConnectAction.StartNewSession(cwd)
+    is PendingPostConnectAction.ForkSession -> CorePendingPostConnectAction.ForkSession(session)
+}
 
-    fun markConnectStarted(epoch: Long, clearPending: Boolean) {
-        synchronized(lock) {
-            if (epoch < connectEpoch) return
-            connectInFlight = true
-            connectEpoch = epoch
-            if (clearPending) pendingAction = null
-        }
-    }
+private fun CorePendingPostConnectAction.toUi(): PendingPostConnectAction = when (this) {
+    is CorePendingPostConnectAction.SelectSession -> PendingPostConnectAction.SelectSession(sessionId)
+    is CorePendingPostConnectAction.StartNewSession -> PendingPostConnectAction.StartNewSession(cwd)
+    is CorePendingPostConnectAction.ForkSession -> PendingPostConnectAction.ForkSession(session)
+}
 
-    fun isConnectInFlight(): Boolean = synchronized(lock) { connectInFlight }
+internal class PendingConnectActionCoordinator(
+    private val actor: ClientCoreActor = ClientCoreActor(),
+) {
+    fun markConnectStarted(epoch: Long, clearPending: Boolean) =
+        actor.connectGateMarkStarted(epoch, clearPending)
+
+    fun isConnectInFlight(): Boolean = actor.connectGateIsInFlight()
 
     fun deferOrRunIfConnected(
         canRunNow: Boolean,
         action: PendingPostConnectAction,
-    ): PostConnectDispatch = synchronized(lock) {
-        when {
-            connectInFlight -> {
-                pendingAction = action
-                PostConnectDispatch.DEFERRED_TO_CONNECT
-            }
-            !canRunNow -> {
-                pendingAction = action
-                PostConnectDispatch.START_CONNECT
-            }
-            else -> {
-                pendingAction = null
-                PostConnectDispatch.RUN_NOW
-            }
-        }
+    ): PostConnectDispatch = when (actor.connectGateDeferOrRun(canRunNow, action.toCore())) {
+        CorePendingConnectDispatch.RUN_NOW -> PostConnectDispatch.RUN_NOW
+        CorePendingConnectDispatch.DEFERRED_TO_CONNECT -> PostConnectDispatch.DEFERRED_TO_CONNECT
+        CorePendingConnectDispatch.START_CONNECT -> PostConnectDispatch.START_CONNECT
     }
 
-    fun takePendingBeforeSessionOpen(epoch: Long): PendingPostConnectAction? = synchronized(lock) {
-        if (connectEpoch != epoch) return null
-        val current = pendingAction
-        if (current is PendingPostConnectAction.SelectSession ||
-            current is PendingPostConnectAction.StartNewSession
-        ) {
-            pendingAction = null
-            current
-        } else {
-            null
-        }
-    }
+    fun takePendingBeforeSessionOpen(epoch: Long): PendingPostConnectAction? =
+        actor.connectGateTakePendingBeforeOpen(epoch)?.toUi()
 
-    fun finishConnectAndDrain(epoch: Long): PendingPostConnectAction? = synchronized(lock) {
-        if (connectEpoch != epoch) return null
-        connectInFlight = false
-        pendingAction.also { pendingAction = null }
-    }
+    fun finishConnectAndDrain(epoch: Long): PendingPostConnectAction? =
+        actor.connectGateFinishAndDrain(epoch)?.toUi()
 
-    fun finishConnectWithoutDrain(epoch: Long) {
-        synchronized(lock) {
-            if (connectEpoch == epoch) {
-                connectInFlight = false
-            }
-        }
-    }
+    fun finishConnectWithoutDrain(epoch: Long) = actor.connectGateFinishWithoutDrain(epoch)
 
-    fun clearPending() {
-        synchronized(lock) {
-            pendingAction = null
-        }
-    }
+    fun clearPending() = actor.connectGateClearPending()
 
-    fun resetForTeardown(newEpoch: Long) {
-        synchronized(lock) {
-            if (newEpoch > connectEpoch) {
-                connectEpoch = newEpoch
-            }
-            connectInFlight = false
-            pendingAction = null
-        }
-    }
+    fun resetForTeardown(newEpoch: Long) = actor.connectGateResetForTeardown(newEpoch)
 }
 
 /**

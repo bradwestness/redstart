@@ -1,3 +1,4 @@
+mod actor;
 mod api;
 mod diff_classify;
 mod domain;
@@ -22,6 +23,7 @@ mod workspace_api_models;
 mod workspace_api_parse;
 mod workspace_state_api;
 
+pub use actor::*;
 pub use api::*;
 pub use diff_classify::*;
 pub use domain::*;
@@ -48,16 +50,14 @@ pub use workspace_state_api::*;
 
 use futures_util::StreamExt;
 use redstart_protocol::{
-    CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, PairingUri, PromptAudio, PromptImage,
-    PromptResource, ServerCompatibilityReport, build_authenticate_request,
-    build_cancel_notification, build_close_session_request, build_compact_session_request,
-    build_elicitation_response, build_fork_session_request, build_initialize_request,
-    build_list_sessions_request, build_list_sessions_request_for_cwd, build_logout_request,
-    build_new_session_request_with_system_prompt, build_ping_request,
+    PairingUri, PromptAudio, PromptImage, PromptResource, ServerCompatibilityReport,
+    build_authenticate_request, build_cancel_notification, build_close_session_request,
+    build_compact_session_request, build_elicitation_response, build_fork_session_request,
+    build_initialize_request, build_list_sessions_request, build_list_sessions_request_for_cwd,
+    build_logout_request, build_new_session_request_with_system_prompt, build_ping_request,
     build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
-    build_set_model_request, evaluate_server_compatibility, format_rpc_error,
-    has_embedded_token_query, has_url_userinfo, parse_healthz_handshake, parse_server_handshake,
+    build_set_model_request, format_rpc_error, has_embedded_token_query, has_url_userinfo,
     parse_session_list,
 };
 use serde_json::Value;
@@ -89,32 +89,6 @@ uniffi::setup_scaffolding!();
 
 pub(crate) fn map_handshake_report(report: ServerCompatibilityReport) -> ServerHandshakeEventInfo {
     ServerHandshakeEventInfo::from(report)
-}
-
-/// Evaluates client ↔ server compatibility from an authenticated `GET /healthz` JSON payload.
-#[uniffi::export]
-#[must_use]
-pub fn evaluate_healthz_compatibility(healthz_json: &str) -> Option<ServerHandshakeEventInfo> {
-    let info = parse_healthz_handshake(healthz_json)?;
-    Some(map_handshake_report(evaluate_server_compatibility(
-        &info,
-        CLIENT_API_VERSION,
-        CLIENT_MIN_SERVER_API_VERSION,
-    )))
-}
-
-/// Evaluates client ↔ server compatibility from an ACP `initialize` response JSON payload.
-#[uniffi::export]
-#[must_use]
-pub fn evaluate_initialize_compatibility(
-    initialize_response_json: &str,
-) -> ServerHandshakeEventInfo {
-    let info = parse_server_handshake(initialize_response_json);
-    map_handshake_report(evaluate_server_compatibility(
-        &info,
-        CLIENT_API_VERSION,
-        CLIENT_MIN_SERVER_API_VERSION,
-    ))
 }
 
 /// Parses a `redstart://connect?...` QR or deep-link URI.

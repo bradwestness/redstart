@@ -135,8 +135,7 @@ class MultiHostRound3RegressionTest {
             val stateField = RedstartViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
             @Suppress("UNCHECKED_CAST")
             val vmState = stateField.get(vm) as MutableStateFlow<RedstartUiState>
-            val draftStoreField = RedstartViewModel::class.java.getDeclaredField("draftStore").apply { isAccessible = true }
-            val draftStore = draftStoreField.get(vm) as SessionDraftStore
+            val draftStore = vm.rt.draftStore
             val searchIndexField = RedstartViewModel::class.java.getDeclaredField("searchIndex").apply { isAccessible = true }
             val vmSearchIndex = searchIndexField.get(vm) as SessionSearchIndex
             val epochField = RedstartViewModel::class.java.getDeclaredField("connectionEpoch").apply { isAccessible = true }

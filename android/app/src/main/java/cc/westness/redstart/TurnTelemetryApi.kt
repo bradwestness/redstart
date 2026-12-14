@@ -36,34 +36,6 @@ data class TurnTelemetryUi(
     val sparklineTpsX10: List<Long> = emptyList(),
 )
 
-private fun CoreTurnTelemetry.toUi(): TurnTelemetryUi = TurnTelemetryUi(
-    id = id,
-    sessionId = sessionId,
-    turnIndex = turnIndex,
-    agentId = agentId,
-    modelId = modelId,
-    stopReason = stopReason,
-    startedAtMs = startedAtMs,
-    completedAtMs = completedAtMs,
-    ttftMs = ttftMs,
-    durationMs = durationMs,
-    thinkingMs = thinkingMs,
-    streamingMs = streamingMs,
-    toolMs = toolMs,
-    toolCount = toolCount,
-    inputTokens = inputTokens,
-    outputTokens = outputTokens,
-    thoughtTokens = thoughtTokens,
-    cachedReadTokens = cachedReadTokens,
-    cachedWriteTokens = cachedWriteTokens,
-    costAmount = costAmount,
-    costCurrency = costCurrency,
-    isEstimated = isEstimated,
-    activeTpsX10 = activeTpsX10,
-    e2eTpsX10 = e2eTpsX10,
-    sparklineTpsX10 = sparklineTpsX10,
-)
-
 /**
  * Thin UniFFI facade, formatter, and timeline merger for `/api/sessions/{session_id}/telemetry`.
  */

@@ -197,6 +197,7 @@ internal fun ViewModelRuntime.teardownActiveHostScopedResourcesLocked() {
     pendingPromptAfterConnect = null
     promptQueueStore.clear()
     cancelledPendingQueueIds.clear()
+    sessionRefresher.clearTelemetryCache()
 }
 
 internal fun ViewModelRuntime.teardownActiveHostEpochLocked(reason: String): RedstartClient? {
