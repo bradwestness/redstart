@@ -271,7 +271,7 @@ pub fn folder_name_from_cwd(cwd: Option<&str>) -> String {
     }
     clean
         .split(['/', '\\'])
-        .rfind(|part| !part.is_empty())
+        .rfind(|part| !part.trim().is_empty())
         .unwrap_or(clean)
         .to_owned()
 }

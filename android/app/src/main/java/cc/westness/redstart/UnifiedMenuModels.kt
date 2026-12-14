@@ -1,5 +1,17 @@
 package cc.westness.redstart
 
+import uniffi.redstart_core.CoreLaunchRepoLocationInput
+import uniffi.redstart_core.CoreUnifiedFilterState
+import uniffi.redstart_core.CoreUnifiedFilterTab
+import uniffi.redstart_core.CoreUnifiedMenuSessionInput
+import uniffi.redstart_core.coreFilterAndSortUnifiedSessions
+import uniffi.redstart_core.corePickRecommendedHostIndex
+import uniffi.redstart_core.coreUnifiedEmptyListMessage
+import uniffi.redstart_core.coreUnifiedFolderName
+import uniffi.redstart_core.coreUnifiedFormatDisplayTitle
+import uniffi.redstart_core.coreUnifiedFormatRowMetaLine
+import uniffi.redstart_core.coreUnifiedFormatShortAge
+
 enum class UnifiedFilterTab(val wireValue: String) {
     LIVE("live"),
     ALL("recent"),
@@ -143,7 +155,10 @@ internal data class UnifiedFilterState(
     val includeArchived: Boolean = false,
 ) {
     val advancedCount: Int
-        get() = listOfNotNull(hostId, agentId).size + if (includeArchived) 1 else 0
+        get() = listOfNotNull(
+            hostId?.takeIf { it.isNotBlank() },
+            agentId?.takeIf { it.isNotBlank() },
+        ).size + if (includeArchived) 1 else 0
 }
 
 internal data class UnifiedSessionPartition(
@@ -152,14 +167,44 @@ internal data class UnifiedSessionPartition(
     val recent: List<UnifiedSessionUi>,
 )
 
+private fun UnifiedFilterTab.toCore(): CoreUnifiedFilterTab = when (this) {
+    UnifiedFilterTab.LIVE -> CoreUnifiedFilterTab.LIVE
+    UnifiedFilterTab.ALL -> CoreUnifiedFilterTab.ALL
+    UnifiedFilterTab.PINNED -> CoreUnifiedFilterTab.PINNED
+}
+
+private fun UnifiedSessionUi.toCoreInput(): CoreUnifiedMenuSessionInput = CoreUnifiedMenuSessionInput(
+    hostId = hostId,
+    hostName = hostName,
+    isSelf = isSelf,
+    agentId = agentId,
+    agentLabel = agentLabel,
+    sessionId = sessionId,
+    title = title,
+    cwd = cwd,
+    updatedAt = updatedAt,
+    pinned = pinned,
+    archived = archived,
+    hasActiveTurn = !activeTurnLabel.isNullOrBlank(),
+    liveState = liveState,
+)
+
 internal object UnifiedMenuLogic {
-    fun sortSessions(sessions: List<UnifiedSessionUi>): List<UnifiedSessionUi> =
-        sessions.sortedWith(
-            compareByDescending<UnifiedSessionUi> { it.liveRank }
-                .thenByDescending { it.pinned }
-                .thenByDescending { it.updatedAt }
-                .thenBy { it.sessionId },
+    fun sortSessions(sessions: List<UnifiedSessionUi>): List<UnifiedSessionUi> {
+        if (sessions.size <= 1) return sessions
+        val order = coreFilterAndSortUnifiedSessions(
+            sessions = sessions.map(UnifiedSessionUi::toCoreInput),
+            filters = CoreUnifiedFilterState(
+                tab = CoreUnifiedFilterTab.ALL,
+                hostId = null,
+                agentId = null,
+                includeArchived = true,
+            ),
+            query = "",
+            searchSnippetSessionIds = emptyList(),
         )
+        return order.map { sessions[it.toInt()] }
+    }
 
     fun partitionLiveAndRecent(
         sessions: List<UnifiedSessionUi>,
@@ -173,14 +218,8 @@ internal object UnifiedMenuLogic {
         )
     }
 
-    fun emptyListMessage(searchQuery: String, activeTab: UnifiedFilterTab): String = when {
-        searchQuery.isNotBlank() && activeTab == UnifiedFilterTab.LIVE -> "No matching live sessions."
-        searchQuery.isNotBlank() && activeTab == UnifiedFilterTab.PINNED -> "No matching pinned sessions."
-        searchQuery.isNotBlank() -> "No matching sessions."
-        activeTab == UnifiedFilterTab.LIVE -> "No live sessions."
-        activeTab == UnifiedFilterTab.PINNED -> "No pinned sessions."
-        else -> "No sessions yet."
-    }
+    fun emptyListMessage(searchQuery: String, activeTab: UnifiedFilterTab): String =
+        coreUnifiedEmptyListMessage(searchQuery, activeTab.toCore())
 
     fun filterSessions(
         sessions: List<UnifiedSessionUi>,
@@ -188,28 +227,20 @@ internal object UnifiedMenuLogic {
         query: String,
         searchSnippets: Map<String, String> = emptyMap(),
     ): List<UnifiedSessionUi> {
-        val q = query.trim().lowercase()
-        val filtered = sessions.filter { item ->
-            val archivedOk = filters.includeArchived || !item.archived
-            val tabOk = when (filters.tab) {
-                UnifiedFilterTab.ALL -> true
-                UnifiedFilterTab.LIVE -> item.isLive
-                UnifiedFilterTab.PINNED -> item.pinned
-            }
-            val hostOk = filters.hostId == null || item.hostId == filters.hostId
-            val agentOk = filters.agentId == null || item.agentId == filters.agentId
-            val snippetMatch = q.isNotEmpty() && item.isSelf && !searchSnippets[item.sessionId].isNullOrBlank()
-            val queryOk = q.isEmpty() || snippetMatch || listOfNotNull(
-                item.title,
-                item.cwd,
-                item.hostName,
-                item.agentLabel,
-                item.agentId,
-                item.sessionId,
-            ).any { it.lowercase().contains(q) }
-            archivedOk && tabOk && hostOk && agentOk && queryOk
-        }
-        return sortSessions(filtered)
+        if (sessions.isEmpty()) return emptyList()
+        val snippetIds = searchSnippets.entries.mapNotNull { (k, v) -> k.takeIf { v.isNotBlank() } }
+        val order = coreFilterAndSortUnifiedSessions(
+            sessions = sessions.map(UnifiedSessionUi::toCoreInput),
+            filters = CoreUnifiedFilterState(
+                tab = filters.tab.toCore(),
+                hostId = filters.hostId,
+                agentId = filters.agentId,
+                includeArchived = filters.includeArchived,
+            ),
+            query = query,
+            searchSnippetSessionIds = snippetIds,
+        )
+        return order.map { sessions[it.toInt()] }
     }
 
     fun filterDrawerRemoteSearchHits(
@@ -229,51 +260,35 @@ internal object UnifiedMenuLogic {
     fun pickRecommendedHost(
         repo: UnifiedLaunchRepoUi,
         preferredAgentId: String?,
-    ): RepoHostLocationUi? = repo.locations.maxByOrNull { loc ->
-        val agentBonus = if (!preferredAgentId.isNullOrBlank() && preferredAgentId in loc.agents) 25 else 0
-        loc.score + agentBonus
+    ): RepoHostLocationUi? {
+        if (repo.locations.isEmpty()) return null
+        val idx = corePickRecommendedHostIndex(
+            locations = repo.locations.map { CoreLaunchRepoLocationInput(it.hostId, it.score, it.agents) },
+            preferredAgentId = preferredAgentId,
+        )?.toInt() ?: return null
+        return repo.locations.getOrNull(idx)
     }
 
-    fun folderName(cwd: String?): String {
-        val clean = cwd?.trim()?.trimEnd('/', '\\').orEmpty()
-        if (clean.isEmpty()) return ""
-        return clean.split('/', '\\').lastOrNull { it.isNotBlank() } ?: clean
-    }
+    fun folderName(cwd: String?): String = coreUnifiedFolderName(cwd)
 
     fun formatRowMetaLine(
         item: UnifiedSessionUi,
         showHostTag: Boolean,
         showAgentTag: Boolean,
-    ): String = buildList {
-        if (showAgentTag && item.agentLabel.isNotBlank()) add(item.agentLabel)
-        if (showHostTag && item.hostName.isNotBlank()) add(item.hostName)
-        folderName(item.cwd).takeIf { it.isNotBlank() }?.let(::add)
-        formatShortAge(item.updatedAt).takeIf { it.isNotBlank() }?.let(::add)
-    }.joinToString(" · ")
-
-    private val RawUuidRegex = Regex(
-        "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        RegexOption.IGNORE_CASE,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String = coreUnifiedFormatRowMetaLine(
+        agentLabel = item.agentLabel,
+        hostName = item.hostName,
+        cwd = item.cwd,
+        updatedAt = item.updatedAt,
+        nowMs = nowMs,
+        showHostTag = showHostTag,
+        showAgentTag = showAgentTag,
     )
 
-    fun formatDisplayTitle(title: String?, cwd: String?, sessionId: String): String {
-        val clean = title?.trim().orEmpty()
-        if (clean.isNotEmpty() && !RawUuidRegex.matches(clean)) return clean
-        val folder = folderName(cwd)
-        if (folder.isNotEmpty()) return folder
-        val sid = sessionId.trim()
-        if (sid.isNotEmpty() && !RawUuidRegex.matches(sid)) return sid
-        return "Untitled session"
-    }
+    fun formatDisplayTitle(title: String?, cwd: String?, sessionId: String): String =
+        coreUnifiedFormatDisplayTitle(title, cwd, sessionId)
 
-    fun formatShortAge(epochSecs: Long, nowMs: Long = System.currentTimeMillis()): String {
-        if (epochSecs <= 0L) return ""
-        val diff = ((nowMs / 1000L) - epochSecs).coerceAtLeast(0L)
-        return when {
-            diff < 60L -> "now"
-            diff < 3600L -> "${diff / 60L}m"
-            diff < 86_400L -> "${diff / 3600L}h"
-            else -> "${diff / 86_400L}d"
-        }
-    }
+    fun formatShortAge(epochSecs: Long, nowMs: Long = System.currentTimeMillis()): String =
+        coreUnifiedFormatShortAge(epochSecs, nowMs)
 }

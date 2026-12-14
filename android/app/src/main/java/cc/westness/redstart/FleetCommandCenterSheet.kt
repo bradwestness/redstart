@@ -177,11 +177,15 @@ internal fun DrawerRemoteSearchSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             val known = knownBySid[hit.sessionId]
-                            val displayTitle = UnifiedMenuLogic.formatDisplayTitle(
-                                title = hit.sessionTitle ?: known?.title,
-                                cwd = hit.cwd ?: known?.cwd,
-                                sessionId = hit.sessionId,
-                            )
+                            val rawTitle = hit.sessionTitle ?: known?.title
+                            val rawCwd = hit.cwd ?: known?.cwd
+                            val displayTitle = remember(rawTitle, rawCwd, hit.sessionId) {
+                                UnifiedMenuLogic.formatDisplayTitle(
+                                    title = rawTitle,
+                                    cwd = rawCwd,
+                                    sessionId = hit.sessionId,
+                                )
+                            }
                             FleetHostBadge(if (hit.fromLocalIndex) "${hit.hostName} · Cached" else hit.hostName)
                             Text(
                                 text = displayTitle,

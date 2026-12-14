@@ -307,8 +307,11 @@ internal fun FleetSearchTabContent(
                             Text(if (hit.isSelf) " Open" else " Switch")
                         }
                     }
+                    val displayTitle = remember(hit.sessionTitle, hit.cwd, hit.sessionId) {
+                        UnifiedMenuLogic.formatDisplayTitle(hit.sessionTitle, hit.cwd, hit.sessionId)
+                    }
                     Text(
-                        text = UnifiedMenuLogic.formatDisplayTitle(hit.sessionTitle, hit.cwd, hit.sessionId),
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

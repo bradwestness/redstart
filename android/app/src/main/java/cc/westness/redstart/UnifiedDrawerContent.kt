@@ -354,6 +354,8 @@ private fun UnifiedHostErrorsBanner(errors: List<FleetSessionHostErrorUi>) {
     }
 }
 
+private const val META_AGE_BUCKET_MS = 60_000L
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 @Suppress("LongParameterList")
@@ -373,8 +375,26 @@ private fun UnifiedSessionRow(
     } else {
         Color.Transparent
     }
-    val title = UnifiedMenuLogic.formatDisplayTitle(item.title, item.cwd, item.sessionId)
-    val metaLine = UnifiedMenuLogic.formatRowMetaLine(item, showHostTag, showAgentTag)
+    val title = remember(item.title, item.cwd, item.sessionId) {
+        UnifiedMenuLogic.formatDisplayTitle(item.title, item.cwd, item.sessionId)
+    }
+    val minuteBucket = System.currentTimeMillis() / META_AGE_BUCKET_MS
+    val metaLine = remember(
+        item.agentLabel,
+        item.hostName,
+        item.cwd,
+        item.updatedAt,
+        showHostTag,
+        showAgentTag,
+        minuteBucket,
+    ) {
+        UnifiedMenuLogic.formatRowMetaLine(
+            item = item,
+            showHostTag = showHostTag,
+            showAgentTag = showAgentTag,
+            nowMs = minuteBucket * META_AGE_BUCKET_MS,
+        )
+    }
 
     Surface(
         color = bg,

@@ -44,7 +44,6 @@ object UserAttachments {
     private const val MAX_MIME_LEN = 96
     private const val MAX_VISIBLE_FILE_CHIPS = 4
     private val MULTI_IMAGE_RE = Regex("""^\[(\d+)\s+images attached]$""", RegexOption.IGNORE_CASE)
-    private val GENERIC_ATTACH_RE = Regex("""^\[(?:1 attachment|(\d+)\s+attachments)]$""", RegexOption.IGNORE_CASE)
     private val VOICE_CLIP_RE = Regex("""^\[Voice clip(?:\s+·\s+[^\]]+)?]$""")
 
     private fun sanitize(raw: String?, maxLen: Int): String? {
@@ -176,19 +175,6 @@ object UserAttachments {
         return emptyList()
     }
 
-    private fun isGenericAttachmentCountMarker(trimmed: String): Boolean {
-        val m = GENERIC_ATTACH_RE.matchEntire(trimmed) ?: return false
-        val num = m.groupValues[1]
-        return num.isEmpty() || (num.toIntOrNull() ?: 0) > 0
-    }
-
-    private fun isAttachmentTrailerLine(trimmed: String): Boolean =
-        (trimmed.startsWith("[Attached ") && trimmed.endsWith("]")) ||
-            (trimmed.startsWith("[Attached:") && trimmed.endsWith("]")) ||
-            parseImageCountMarker(trimmed) > 0 ||
-            isGenericAttachmentCountMarker(trimmed) ||
-            VOICE_CLIP_RE.matches(trimmed)
-
     fun inferLegacyFromBody(body: String): List<UserAttachmentUi> {
         if (body.isBlank()) return emptyList()
         val lines = body.replace("\r\n", "\n").trimEnd('\n').split('\n')
@@ -215,21 +201,8 @@ object UserAttachments {
         }
     }
 
-    fun stripAttachmentTrailers(body: String): String {
-        if (body.isEmpty()) return ""
-        val lines = body.replace("\r\n", "\n").trimEnd('\n').split('\n')
-        var end = lines.size
-        while (end > 0 && isAttachmentTrailerLine(lines[end - 1].trim())) {
-            end -= 1
-        }
-        if (end == 0) return ""
-        val joined = lines.subList(0, end).joinToString("\n").trim()
-        return if (joined.endsWith("[Image attached]")) {
-            joined.removeSuffix("[Image attached]").trim()
-        } else {
-            joined
-        }
-    }
+    fun stripAttachmentTrailers(body: String): String =
+        uniffi.redstart_core.coreStripAttachmentTrailers(body)
 
     fun mergeAttachments(
         existing: List<UserAttachmentUi>,

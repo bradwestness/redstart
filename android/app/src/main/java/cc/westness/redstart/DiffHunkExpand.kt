@@ -29,6 +29,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.CoreDiffExpandDirection
+import uniffi.redstart_core.coreBuildInitialBottomExpand
+import uniffi.redstart_core.coreBuildInitialHunkGaps
+import uniffi.redstart_core.coreComputeGapFetchRange
 
 internal const val DIFF_EXPAND_STEP = 20
 
@@ -135,96 +139,25 @@ internal data class BottomExpandState(
     val reachedEnd: Boolean = false,
 )
 
-private fun effectiveHunkStart(start: Int, count: Int?): Int =
-    if (count == 0) start + 1 else start
-
-private fun computeGapForHunk(
-    row: StructuredDiffRow,
-    prevOldEnd: Int,
-    prevNewEnd: Int,
-    seenHunk: Boolean,
-    useOldSide: Boolean,
-): HunkGapState? {
-    val hOld = row.hunkOldStart ?: return null
-    val hNew = row.hunkNewStart ?: return null
-    val effOldStart = effectiveHunkStart(hOld, row.hunkOldCount)
-    val effNewStart = effectiveHunkStart(hNew, row.hunkNewCount)
-    val targetStart = if (useOldSide) effOldStart else effNewStart
-    val prevEnd = if (useOldSide) prevOldEnd else prevNewEnd
-    val gapStart = if (!seenHunk) 1 else prevEnd + 1
-    val gapEnd = targetStart - 1
-    if (gapEnd < gapStart || gapStart < 1) return null
-    return HunkGapState(
-        gapStart = gapStart,
-        gapEnd = gapEnd,
-        delta = effOldStart - effNewStart,
-        isFirstHunk = !seenHunk,
-    )
-}
-
-private class BottomHunkAccumulator {
-    var hasStandardHunk = false
-    var lastOld = 0
-    var lastNew = 0
-    var oldRem = 0
-    var newRem = 0
-
-    fun recordHunk(row: StructuredDiffRow) {
-        val hOld = row.hunkOldStart
-        val hNew = row.hunkNewStart
-        if (hOld == null || hNew == null) {
-            oldRem = 0
-            newRem = 0
-            return
-        }
-        hasStandardHunk = true
-        oldRem = row.hunkOldCount ?: 0
-        newRem = row.hunkNewCount ?: 0
-        if (row.hunkOldCount == 0) lastOld = maxOf(lastOld, hOld)
-        if (row.hunkNewCount == 0) lastNew = maxOf(lastNew, hNew)
-    }
-
-    fun recordRow(row: StructuredDiffRow) {
-        when (row.kind) {
-            StructuredDiffRowKind.HUNK -> recordHunk(row)
-            StructuredDiffRowKind.ADD -> {
-                oldRem = oldRem.coerceAtLeast(0)
-                if (newRem > 0) newRem--
-                row.newLine?.let { lastNew = it }
-            }
-            StructuredDiffRowKind.DEL -> {
-                if (oldRem > 0) oldRem--
-                row.oldLine?.let { lastOld = it }
-            }
-            StructuredDiffRowKind.CONTEXT -> {
-                if (oldRem > 0) oldRem--
-                if (newRem > 0) newRem--
-                row.oldLine?.let { lastOld = it }
-                row.newLine?.let { lastNew = it }
-            }
-            StructuredDiffRowKind.META -> Unit
-        }
-    }
+private fun DiffExpandDirection.toCore(): CoreDiffExpandDirection = when (this) {
+    DiffExpandDirection.UP -> CoreDiffExpandDirection.UP
+    DiffExpandDirection.DOWN -> CoreDiffExpandDirection.DOWN
+    DiffExpandDirection.ALL -> CoreDiffExpandDirection.ALL
 }
 
 internal fun buildInitialHunkGaps(
     rows: List<StructuredDiffRow>,
     useOldSide: Boolean,
 ): Map<Int, HunkGapState> {
+    if (rows.isEmpty()) return emptyMap()
     val gaps = LinkedHashMap<Int, HunkGapState>()
-    var prevOldEnd = 0
-    var prevNewEnd = 0
-    var seenHunk = false
-    rows.forEachIndexed { idx, row ->
-        if (row.kind == StructuredDiffRowKind.HUNK) {
-            computeGapForHunk(row, prevOldEnd, prevNewEnd, seenHunk, useOldSide)?.let { gaps[idx] = it }
-            if (row.hunkOldCount == 0) row.hunkOldStart?.let { prevOldEnd = maxOf(prevOldEnd, it) }
-            if (row.hunkNewCount == 0) row.hunkNewStart?.let { prevNewEnd = maxOf(prevNewEnd, it) }
-            seenHunk = true
-        } else {
-            row.oldLine?.let { prevOldEnd = it }
-            row.newLine?.let { prevNewEnd = it }
-        }
+    for (g in coreBuildInitialHunkGaps(rows.map(StructuredDiffRow::toCore), useOldSide)) {
+        gaps[g.hunkRowIndex] = HunkGapState(
+            gapStart = g.gapStart,
+            gapEnd = g.gapEnd,
+            delta = g.delta,
+            isFirstHunk = g.isFirstHunk,
+        )
     }
     return gaps
 }
@@ -233,11 +166,9 @@ internal fun buildInitialBottomExpand(
     rows: List<StructuredDiffRow>,
     useOldSide: Boolean,
 ): BottomExpandState? {
-    val acc = BottomHunkAccumulator()
-    rows.forEach(acc::recordRow)
-    if (!acc.hasStandardHunk || acc.oldRem > 0 || acc.newRem > 0) return null
-    val afterLine = if (useOldSide) acc.lastOld else acc.lastNew
-    return if (afterLine < 0) null else BottomExpandState(afterLine = afterLine, delta = acc.lastOld - acc.lastNew)
+    if (rows.isEmpty()) return null
+    val init = coreBuildInitialBottomExpand(rows.map(StructuredDiffRow::toCore), useOldSide) ?: return null
+    return BottomExpandState(afterLine = init.afterLine, delta = init.delta)
 }
 
 internal class DiffExpandController(
@@ -322,14 +253,8 @@ internal class DiffExpandController(
     }
 }
 
-internal fun computeGapFetchRange(gap: HunkGapState, dir: DiffExpandDirection): IntRange? {
-    if (gap.remainingCount <= 0) return null
-    return when (dir) {
-        DiffExpandDirection.ALL -> gap.gapStart..minOf(gap.gapEnd, gap.gapStart + 79)
-        DiffExpandDirection.DOWN -> gap.gapStart..minOf(gap.gapEnd, gap.gapStart + DIFF_EXPAND_STEP - 1)
-        DiffExpandDirection.UP -> maxOf(gap.gapStart, gap.gapEnd - DIFF_EXPAND_STEP + 1)..gap.gapEnd
-    }
-}
+internal fun computeGapFetchRange(gap: HunkGapState, dir: DiffExpandDirection): IntRange? =
+    coreComputeGapFetchRange(gap.gapStart, gap.gapEnd, dir.toCore())?.let { it.startLine..it.endLine }
 
 internal fun sliceToContextRows(
     slice: DiffContextSliceUi,

@@ -189,11 +189,13 @@ fun ChatMessageCard(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                val (displayText, resolvedAttachments) = UserAttachments.resolveForDisplay(
-                    body = item.body,
-                    attachments = item.attachments,
-                    legacyImageCount = item.imageCount,
-                )
+                val (displayText, resolvedAttachments) = remember(item.body, item.attachments, item.imageCount) {
+                    UserAttachments.resolveForDisplay(
+                        body = item.body,
+                        attachments = item.attachments,
+                        legacyImageCount = item.imageCount,
+                    )
+                }
                 if (displayText.isNotBlank()) {
                     Text(
                         text = displayText,

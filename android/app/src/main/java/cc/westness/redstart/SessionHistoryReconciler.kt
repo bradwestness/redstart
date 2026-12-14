@@ -8,6 +8,7 @@ import uniffi.redstart_core.coreIsTerminalPlanStatus
 import uniffi.redstart_core.coreIsTerminalToolStatus
 import uniffi.redstart_core.coreIsTransientBusyError
 import uniffi.redstart_core.coreParsePlanJson
+import uniffi.redstart_core.coreParseSessionHistory
 import uniffi.redstart_core.coreReconcilePlanSteps
 
 /**
@@ -225,46 +226,36 @@ object SessionHistoryReconciler {
         )
     }
 
-    private fun JSONObject.optCleanString(key: String): String? =
-        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+    fun parseSessionHistoryJson(obj: JSONObject, sessionId: String): SessionHistoryUi =
+        parseSessionHistoryJson(obj.toString(), sessionId)
 
-    private fun parsePersistedEvent(item: JSONObject, index: Int): PersistedEventUi? {
-        val kind = item.optCleanString("kind") ?: return null
-        return PersistedEventUi(
-            itemKey = item.optCleanString("item_key") ?: "$kind-$index",
-            kind = kind,
-            toolCallId = item.optCleanString("tool_call_id"),
-            title = item.optCleanString("title"),
-            toolKind = item.optCleanString("tool_kind"),
-            status = item.optCleanString("status"),
-            thought = if (item.isNull("thought")) "" else item.optString("thought", ""),
-            body = if (item.isNull("body")) "" else item.optString("body", ""),
-            rawJson = item.optCleanString("raw_json"),
-        )
-    }
-
-    fun parseSessionHistoryJson(obj: JSONObject, sessionId: String): SessionHistoryUi {
-        val arr = obj.optJSONArray("items")
-        val items = buildList {
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { parsePersistedEvent(it, i) }?.let(::add)
-                }
-            }
-        }
-        val activeTurn = obj.optJSONObject("active_turn")?.let {
-            ActiveTurnUi(
-                agentId = "",
-                sessionId = it.optCleanString("session_id") ?: sessionId,
-                label = it.optCleanString("label") ?: "Working…",
-                startedAt = it.optLong("started_at", 0L),
-            )
-        }
+    fun parseSessionHistoryJson(rawJson: String, sessionId: String): SessionHistoryUi {
+        val parsed = coreParseSessionHistory(rawJson, sessionId)
+            ?: return SessionHistoryUi(sessionId = sessionId, items = emptyList(), planJson = null, activeTurn = null)
         return SessionHistoryUi(
-            sessionId = obj.optCleanString("session_id") ?: sessionId,
-            items = items,
-            planJson = obj.optCleanString("plan_json"),
-            activeTurn = activeTurn,
+            sessionId = parsed.sessionId,
+            items = parsed.items.map {
+                PersistedEventUi(
+                    itemKey = it.itemKey,
+                    kind = it.kind,
+                    toolCallId = it.toolCallId,
+                    title = it.title,
+                    toolKind = it.toolKind,
+                    status = it.status,
+                    thought = it.thought,
+                    body = it.body,
+                    rawJson = it.rawJson,
+                )
+            },
+            planJson = parsed.planJson,
+            activeTurn = parsed.activeTurn?.let {
+                ActiveTurnUi(
+                    agentId = it.agentId,
+                    sessionId = it.sessionId,
+                    label = it.label,
+                    startedAt = it.startedAt,
+                )
+            },
         )
     }
 
