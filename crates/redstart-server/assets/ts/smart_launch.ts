@@ -2,9 +2,11 @@
 import { apiGet, apiPost } from '@rs/api';
 import { $, escapeHtml, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
 import {
+  bindNewSessionChipRails,
   loadDirSuggestions,
   renderDirBrowserNotice,
   renderRecentDirectories,
+  syncChipRail,
 } from '@rs/dir_browser';
 import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { appHooks, showTransientNotice, state } from '@rs/state';
@@ -258,15 +260,17 @@ function syncDialogForSelectedHost(): void {
   }
 }
 
-function renderSmartLauncherControls(): void {
+function renderSmartLauncherControls(scrollActiveIntoView = false): void {
+  bindNewSessionChipRails();
   const targets = cachedTargets;
   const reposWrap = $('rs-smart-repos-wrap');
   const reposEl = $('rs-smart-repos');
   if (reposWrap && reposEl) {
+    const prevReposScroll = reposEl.scrollLeft || 0;
     const repos = targets?.repos ?? [];
     reposWrap.hidden = repos.length === 0;
     reposEl.innerHTML = '';
-    for (const repo of repos.slice(0, 10)) {
+    for (const repo of repos.slice(0, 16)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'rs-chip' + (selectedRepoKey === repo.key ? ' active' : '');
@@ -295,6 +299,8 @@ function renderSmartLauncherControls(): void {
       };
       reposEl.appendChild(b);
     }
+    reposEl.scrollLeft = prevReposScroll;
+    syncChipRail(reposEl, { scrollActiveIntoView });
   }
 
   const host = getSelectedHost();
@@ -324,6 +330,7 @@ function renderSmartLauncherControls(): void {
   const agentsWrap = $('rs-smart-agents-wrap');
   const agentsEl = $('rs-smart-agents');
   if (agentsWrap && agentsEl) {
+    const prevAgentsScroll = agentsEl.scrollLeft || 0;
     agentsWrap.hidden = agents.length <= 1;
     agentsEl.innerHTML = '';
     for (const a of agents) {
@@ -337,11 +344,14 @@ function renderSmartLauncherControls(): void {
       };
       agentsEl.appendChild(b);
     }
+    agentsEl.scrollLeft = prevAgentsScroll;
+    syncChipRail(agentsEl, { scrollActiveIntoView });
   }
 
   const hostsWrap = $('rs-smart-hosts-wrap');
   const hostsEl = $('rs-smart-hosts');
   if (hostsWrap && hostsEl) {
+    const prevHostsScroll = hostsEl.scrollLeft || 0;
     const showHosts = Boolean(targets && targets.hosts.length > 1);
     hostsWrap.hidden = !showHosts;
     hostsEl.innerHTML = '';
@@ -371,6 +381,8 @@ function renderSmartLauncherControls(): void {
         hostsEl.appendChild(b);
       }
     }
+    hostsEl.scrollLeft = prevHostsScroll;
+    syncChipRail(hostsEl, { scrollActiveIntoView });
   }
   syncDialogForSelectedHost();
 }
@@ -379,7 +391,7 @@ export function prepareSmartLaunchOnOpen(): void {
   selectedRepoKey = null;
   selectedAgentId = state.activeAgentId;
   selectedHostId = cachedTargets?.self_host_id ?? null;
-  renderSmartLauncherControls();
+  renderSmartLauncherControls(true);
   const seq = ++fetchSeq;
   void apiGet<unknown>('/api/fleet/launch-targets')
     .then((raw) => {
@@ -399,7 +411,7 @@ export function prepareSmartLaunchOnOpen(): void {
         }));
       }
       if (!selectedHostId) selectedHostId = parsed.self_host_id;
-      renderSmartLauncherControls();
+      renderSmartLauncherControls(true);
     })
     .catch(() => {
       // Keep local directory picker active on transient fleet fetch failures.

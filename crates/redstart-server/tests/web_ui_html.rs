@@ -203,6 +203,12 @@ fn rendered_web_ui_stage3_unified_primary_menu_and_footer_dock() {
         "#rs-smart-repos",
         "#rs-smart-agents",
         "#rs-smart-hosts",
+        "#rs-new-session-dialog .rs-chips-rail #rs-smart-repos",
+        "#rs-new-session-dialog .rs-chips-rail #rs-smart-agents",
+        "#rs-new-session-dialog .rs-chips-rail #rs-smart-hosts",
+        "#rs-new-session-dialog .rs-chips-rail #rs-recent-cwds",
+        "#rs-new-session-dialog .rs-chips-scroll-btn.is-prev svg",
+        "#rs-new-session-dialog .rs-chips-scroll-btn.is-next svg",
         "#rs-prefs-dialog #rs-side-pair-btn",
         "#rs-prefs-dialog #rs-about-btn",
     ] {
