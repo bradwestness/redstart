@@ -17,12 +17,15 @@ use crate::agent_interactive::{
     extract_client_response_id_json,
 };
 use crate::agent_prompt_wait::ActiveTurnInfo;
+use crate::agent_protocol_actor::AgentProtocolView;
+#[cfg(test)]
+use crate::agent_session_snapshot::StdoutDispatchResult;
 use crate::agent_session_snapshot::{
-    StdoutDispatchResult, dispatch_world_effects, stamp_catalog_rev_on_effects,
+    PendingChildReset, dispatch_world_effects, stamp_catalog_rev_on_effects,
 };
-use crate::agent_session_world::{
-    AgentSessionSnapshot, AgentSessionWorld, SessionWorldEffect, StdoutWorldOutcome,
-};
+#[cfg(test)]
+use crate::agent_session_world::StdoutWorldOutcome;
+use crate::agent_session_world::{AgentSessionSnapshot, AgentSessionWorld, SessionWorldEffect};
 use crate::agent_turn_coord::ActiveTurnTracker;
 use crate::catalog_rev::CatalogRevClock;
 use crate::indexer_queue::IndexerSlot;
@@ -36,6 +39,7 @@ pub(crate) struct AgentSessionActor {
     snapshot_tx: watch::Sender<Arc<AgentSessionSnapshot>>,
     child_gen_tx: watch::Sender<u64>,
     idle_notify: Arc<Notify>,
+    init_settled: Arc<Notify>,
     indexer_tx: IndexerSlot,
     attention: HostAttentionSink,
 }
@@ -58,6 +62,7 @@ impl AgentSessionActor {
             snapshot_tx,
             child_gen_tx,
             idle_notify: Arc::new(Notify::new()),
+            init_settled: Arc::new(Notify::new()),
             indexer_tx,
             attention: HostAttentionSink::default(),
         }
@@ -82,9 +87,7 @@ impl AgentSessionActor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Runs a mutation against [`AgentSessionWorld`], publishing an atomic `watch` snapshot
-    /// BEFORE advancing `catalog_rev` while holding the single leaf lock so readers that observe
-    /// `catalog_rev >= R` are guaranteed to observe the published snapshot.
+    /// Runs a mutation against [`AgentSessionWorld`], publishing `watch` before advancing `catalog_rev`.
     pub(crate) fn mutate<R>(&self, f: impl FnOnce(&mut AgentSessionWorld) -> (R, bool)) -> R {
         let mut world = self.lock_world();
         let (res, changed) = f(&mut world);
@@ -95,9 +98,7 @@ impl AgentSessionActor {
         res
     }
 
-    /// Runs a mutation returning explicit [`SessionWorldEffect`]s, publishing `watch` first,
-    /// then bumping `catalog_rev` and stamping it onto any `BroadcastCatalogChanged` effects
-    /// before releasing the world lock.
+    /// Runs a mutation returning explicit [`SessionWorldEffect`]s, publishing `watch` before `catalog_rev`.
     pub(crate) fn mutate_with_effects<R>(
         &self,
         f: impl FnOnce(&mut AgentSessionWorld) -> (R, bool, Vec<SessionWorldEffect>),
@@ -120,6 +121,15 @@ impl AgentSessionActor {
     #[must_use]
     pub(crate) fn idle_notify(&self) -> &Arc<Notify> {
         &self.idle_notify
+    }
+
+    #[must_use]
+    pub(crate) fn init_settled(&self) -> &Arc<Notify> {
+        &self.init_settled
+    }
+
+    pub(crate) fn notify_init_settled(&self) {
+        self.init_settled.notify_waiters();
     }
 
     /// Executes indexer, attention, catalog-push, and idle-waiter effects strictly outside the
@@ -167,41 +177,32 @@ impl AgentSessionActor {
         self.mutate(|w| ((), w.set_running(running)));
     }
 
-    /// Atomically resets per-child state (`turns`, `loads`, `live_empty`, `interactive`,
-    /// `pending`), bumps `child_gen` and `rev`, publishes a fresh snapshot, and dispatches
-    /// `ChildExited` / attention / idle notifications strictly outside the lock.
-    pub(crate) fn reset_for_new_child(&self) -> u64 {
+    /// Phase 1 of child reset: atomically resets session & protocol world and bumps `child_gen`,
+    /// deferring waiter wakeups until `CanonicalSessionTracker` is synced to `next_gen`.
+    pub(crate) fn begin_reset_for_new_child(&self) -> (u64, PendingChildReset) {
         let now = Instant::now();
-        let (next_gen, effects) = self.mutate_with_effects(|w| {
-            let (g, effs) = w.reset_for_new_child(now);
+        let ((next_gen, protocol), effects) = self.mutate_with_effects(|w| {
+            let (g, effs, proto) = w.reset_for_new_child(now);
             self.child_gen_tx.send_replace(g);
-            (g, true, effs)
+            ((g, proto), true, effs)
         });
-        let _ = self.apply_effects(effects);
-        next_gen
+        (next_gen, PendingChildReset { effects, protocol })
+    }
+
+    /// Phase 2 of child reset: drops RPC waiters, wakes `init_settled`, and dispatches effects.
+    pub(crate) fn finish_reset_for_new_child(&self, pending: PendingChildReset) {
+        drop(pending.protocol.dropped_rpc_waiters);
+        if pending.protocol.notify_init {
+            self.notify_init_settled();
+        }
+        let _ = self.apply_effects(pending.effects);
     }
 
     #[cfg(test)]
-    pub(crate) fn reset_turns_only(&self) {
-        let now = Instant::now();
-        let effects = self.mutate(|w| {
-            let mut interrupted = w.turns.reset();
-            for turn in w.interactive.open_background_turns_at(now) {
-                if !interrupted.contains(&turn.session_id) {
-                    interrupted.push(turn.session_id);
-                }
-            }
-            let mut effs = Vec::new();
-            if !interrupted.is_empty() {
-                effs.push(SessionWorldEffect::EmitChildExited {
-                    session_ids: interrupted,
-                });
-            }
-            effs.push(SessionWorldEffect::NotifyIdle);
-            w.bump_rev();
-            (effs, true)
-        });
-        let _ = self.apply_effects(effects);
+    pub(crate) fn reset_for_new_child(&self) -> u64 {
+        let (next_gen, pending) = self.begin_reset_for_new_child();
+        self.finish_reset_for_new_child(pending);
+        next_gen
     }
 
     // --- Inbound / outbound ACP frame transitions ---
@@ -245,14 +246,14 @@ impl AgentSessionActor {
         .unwrap_or(0)
     }
 
-    /// Atomically verifies `expected_gen` (both `child_gen` and `turns.reset_gen`), observes
-    /// `line`, and runs `commit(line)` under the single world lock before applying effects.
+    /// Atomically verifies `expected_gen` (`child_gen` & `turns.reset_gen`), observes `line`,
+    /// and runs `commit(line)` under the world lock, returning the committed `stdin_seq`.
     pub(crate) fn observe_stdin_if_gen_and_commit(
         &self,
         expected_gen: u64,
         line: String,
         commit: impl FnOnce(String),
-    ) -> bool {
+    ) -> Option<u64> {
         self.commit_stdin_if(line, commit, |w, l, now| {
             if w.child_gen() != expected_gen || w.turns.reset_gen() != expected_gen {
                 return (false, false, Vec::new());
@@ -260,7 +261,6 @@ impl AgentSessionActor {
             let (changed, effs) = w.observe_stdin_line(l, now);
             (true, changed, effs)
         })
-        .is_some()
     }
 
     /// Atomically verifies `session_id` has no active turn, records `session/load` across
@@ -278,9 +278,8 @@ impl AgentSessionActor {
         })
     }
 
-    /// Atomically observes one outbound ACP stdout frame across turns, loads, live-empty,
-    /// interactive membership, pending prompts, and auto-close, then executes side effects
-    /// outside the lock.
+    /// Test helper observing one outbound ACP stdout frame across session/turn lifecycle state.
+    #[cfg(test)]
     pub(crate) fn observe_stdout_line(
         &self,
         line: &str,
@@ -295,11 +294,10 @@ impl AgentSessionActor {
                 out.effects,
             )
         });
-        let created_user_sessions = self.apply_effects(effects);
+        let _ = self.apply_effects(effects);
         StdoutDispatchResult {
             finished_session_id,
             loading_session_id,
-            created_user_sessions,
         }
     }
 
@@ -367,6 +365,11 @@ impl AgentSessionActor {
     #[must_use]
     pub(crate) fn auto_close(&self) -> AutoCloseView<'_> {
         AutoCloseView::new(self)
+    }
+
+    #[must_use]
+    pub(crate) fn protocol(&self) -> AgentProtocolView<'_> {
+        AgentProtocolView::new(self)
     }
 
     // --- Interactive membership, background tools & pending prompts ---

@@ -5,79 +5,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
-use tokio::sync::{oneshot, watch};
-use tokio::time::Instant;
+use tokio::sync::watch;
 use tracing::warn;
 
-use crate::agent_frame_security::{frame_has_json_escapes, has_jsonrpc_method};
 use crate::agent_load_tracker::MAX_RPC_SESSION_ID_BYTES;
 
 const MAX_PREEMPT_ENTRIES: usize = 256;
-const MAX_PENDING_RPCS: usize = 512;
 pub(crate) const CANCEL_SWEEP_RETRY_WINDOW: Duration = Duration::from_millis(2500);
 pub(crate) const BUSY_ERROR_RETRY_WINDOW: Duration = Duration::from_secs(5);
-
-type PendingRpcEntry = (Instant, oneshot::Sender<Value>);
-
-/// Lossless oneshot registry for internal host JSON-RPC calls (`qprompt-*`, `rs-prompt-*`,
-/// `qinit-*`, `qload-*`, etc.) resolved directly inside `stdout_task` so broadcast lag can NEVER
-/// drop an internal RPC reply.
-#[derive(Clone, Default)]
-pub(crate) struct PendingRpcMap {
-    inner: Arc<Mutex<HashMap<String, PendingRpcEntry>>>,
-}
-
-impl PendingRpcMap {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PendingRpcEntry>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub(crate) fn register(&self, req_id: &str) -> oneshot::Receiver<Value> {
-        let (tx, rx) = oneshot::channel();
-        let mut guard = self.lock();
-        if guard.len() >= MAX_PENDING_RPCS {
-            guard.retain(|_, (_, sender)| !sender.is_closed());
-            if guard.len() >= MAX_PENDING_RPCS
-                && let Some(oldest) = guard
-                    .iter()
-                    .min_by_key(|(_, (inserted_at, _))| *inserted_at)
-                    .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
-        }
-        guard.insert(req_id.to_owned(), (Instant::now(), tx));
-        rx
-    }
-
-    pub(crate) fn remove(&self, req_id: &str) {
-        self.lock().remove(req_id);
-    }
-
-    pub(crate) fn try_resolve(&self, line: &str) {
-        if self.lock().is_empty() || (!line.contains("\"id\"") && !frame_has_json_escapes(line)) {
-            return;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-        if has_jsonrpc_method(&val) {
-            return;
-        }
-        let Some(id_str) = val.get("id").and_then(Value::as_str) else {
-            return;
-        };
-        if let Some((_, sender)) = self.lock().remove(id_str) {
-            let _ = sender.send(val);
-        }
-    }
-
-    pub(crate) fn reset(&self) {
-        self.lock().clear();
-    }
-}
 
 /// Distinguishes why a session's preemption generation was bumped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,7 +361,9 @@ pub(crate) fn extract_param_session_id(value: &Value) -> Option<&str> {
 
 #[must_use]
 pub(crate) fn extract_cancel_session_id(line: &str) -> Option<String> {
-    if !line.contains("\"session/cancel\"") {
+    if !crate::agent_frame_security::frame_has_json_escapes(line)
+        && !line.contains("\"session/cancel\"")
+    {
         return None;
     }
     let v = serde_json::from_str::<Value>(line).ok()?;

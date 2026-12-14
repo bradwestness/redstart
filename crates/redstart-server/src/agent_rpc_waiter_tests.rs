@@ -1,4 +1,7 @@
+use tokio::sync::oneshot;
+
 use super::*;
+use crate::agent_protocol_world::{MAX_PENDING_RPCS, PendingRpcWorldState};
 
 #[test]
 fn preempt_tracker_is_monotonic_across_pruning_and_pins_subscribers() {
@@ -34,20 +37,19 @@ fn preempt_tracker_is_monotonic_across_pruning_and_pins_subscribers() {
 
 #[test]
 fn pending_rpc_map_prunes_closed_waiters_and_enforces_bound() {
-    let map = PendingRpcMap::default();
+    let mut map = PendingRpcWorldState::default();
+    let now = tokio::time::Instant::now();
     for i in 0..600 {
-        let rx = map.register(&format!("closed-{i}"));
+        let (rx, _evicted) = map.register(&format!("closed-{i}"), now);
         drop(rx);
     }
-    let mut live_rx = map.register("live-1");
-    let len = map
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .len();
-    assert!(len <= MAX_PENDING_RPCS);
+    let (mut live_rx, _evicted) = map.register("live-1", now);
+    assert!(map.len() <= MAX_PENDING_RPCS);
 
-    map.try_resolve(r#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#);
+    let (tx, val) = map
+        .take_matching_line(r#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#)
+        .expect("live waiter should match");
+    let _ = tx.send(val);
     let resolved = live_rx.try_recv().expect("live waiter should resolve");
     assert_eq!(resolved["result"]["ok"], true);
 }

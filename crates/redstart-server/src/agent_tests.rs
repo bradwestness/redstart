@@ -5,7 +5,7 @@ use serde_json::json;
 
 #[test]
 fn caches_initialize_result_and_rewrites_request_id() {
-    let cache = InitCache::default();
+    let mut cache = crate::agent_protocol_world::InitWorldState::default();
 
     // First initialize is forwarded (returns None) and tracked as pending.
     let req1 = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#;
@@ -13,7 +13,7 @@ fn caches_initialize_result_and_rewrites_request_id() {
 
     // Agent responds with result for id 1.
     let resp1 = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"strict-agent","version":"0.1.0"}}}"#;
-    cache.observe_stdout_line(resp1);
+    assert!(cache.observe_stdout_line(resp1));
 
     // Second initialize with a different id (including string id) is answered from cache.
     let req2 = r#"{"jsonrpc":"2.0","id":"reconnect-42","method":"initialize","params":{"protocolVersion":1}}"#;
@@ -179,14 +179,10 @@ fn make_test_supervisor_state() -> (
     sessions.set_running(true);
     let state = SupervisorState {
         agent_id: Some("omp".to_owned()),
-        auto_auth_done_gen: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
         stdin_tx,
         stdout_tx,
         sessions,
-        init_cache: InitCache::default(),
         canonical: CanonicalSessionTracker::new("omp", None),
-        replay_ring: EventRingBuffer::default(),
-        pending_rpcs: PendingRpcMap::default(),
         preempt: SessionPreemptTracker::default(),
         indexer_tx,
     };

@@ -27,6 +27,8 @@ pub mod agent_phase3;
 pub mod agent_prompt_queue_ext;
 pub mod agent_prompt_retry;
 pub mod agent_prompt_wait;
+pub(crate) mod agent_protocol_actor;
+pub(crate) mod agent_protocol_world;
 pub mod agent_quota;
 pub mod agent_quota_cache;
 pub mod agent_quota_codex;

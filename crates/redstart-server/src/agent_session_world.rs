@@ -17,6 +17,7 @@ use crate::agent_frame_security::frame_has_json_escapes;
 use crate::agent_interactive::{CreatedSessionEvent, InteractiveKind, PendingInteractiveState};
 use crate::agent_interactive_state::InteractiveState;
 use crate::agent_live_empty::LiveEmptyState;
+use crate::agent_protocol_world::{AgentProtocolWorld, ProtocolResetOutcome};
 pub use crate::agent_session_snapshot::AgentSessionSnapshot;
 pub(crate) use crate::agent_session_snapshot::{
     SessionWorldEffect, StdoutWorldOutcome, build_session_snapshot, push_bg_tool_catalog_effect,
@@ -39,6 +40,7 @@ pub(crate) struct AgentSessionWorld {
     pub(crate) interactive: InteractiveState,
     pub(crate) pending: PendingInteractiveState,
     pub(crate) turns: TurnWorldState,
+    pub(crate) protocol: AgentProtocolWorld,
 }
 
 impl AgentSessionWorld {
@@ -88,9 +90,13 @@ impl AgentSessionWorld {
     }
 
     /// Atomically resets per-child state (`turns`, `loads`, `live_empty`, `interactive`,
-    /// `pending`), bumps `child_gen` and `rev`, and returns `(next_gen, effects)` including
-    /// `EmitChildExited` for both foreground turns and detached background tools.
-    pub(crate) fn reset_for_new_child(&mut self, now: Instant) -> (u64, Vec<SessionWorldEffect>) {
+    /// `pending`, `protocol`), bumps `child_gen` and `rev`, and returns `(next_gen, effects,
+    /// protocol_reset)` including `EmitChildExited` for both foreground turns and detached
+    /// background tools.
+    pub(crate) fn reset_for_new_child(
+        &mut self,
+        now: Instant,
+    ) -> (u64, Vec<SessionWorldEffect>, ProtocolResetOutcome) {
         let mut interrupted = self.turns.reset();
         for turn in self.interactive.open_background_turns_at(now) {
             if !interrupted.contains(&turn.session_id) {
@@ -101,6 +107,7 @@ impl AgentSessionWorld {
         self.bump_rev();
         self.live_empty.reset();
         self.interactive.reset();
+        let protocol_reset = self.protocol.reset_for_child();
         let mut effects = Vec::new();
         if !interrupted.is_empty() {
             effects.push(SessionWorldEffect::EmitChildExited {
@@ -117,7 +124,7 @@ impl AgentSessionWorld {
             session: None,
         });
         effects.push(SessionWorldEffect::NotifyIdle);
-        (self.child_gen, effects)
+        (self.child_gen, effects, protocol_reset)
     }
 
     fn record_pending(
@@ -265,6 +272,7 @@ impl AgentSessionWorld {
 
     /// Atomically observes one outbound ACP stdout JSON-RPC frame across `turns`, `loads`,
     /// `live_empty`, `interactive`, `pending`, and `auto_close` in a single transaction.
+    #[cfg(test)]
     pub(crate) fn observe_stdout_line(
         &mut self,
         line: &str,
@@ -274,10 +282,20 @@ impl AgentSessionWorld {
         let Ok(val) = serde_json::from_str::<Value>(line) else {
             return StdoutWorldOutcome::default();
         };
+        self.observe_stdout_value(&val, is_loading_hint, now)
+    }
+
+    /// Pre-parsed variant of [`Self::observe_stdout_line`] used by single-lock stdout dispatch.
+    pub(crate) fn observe_stdout_value(
+        &mut self,
+        val: &Value,
+        is_loading_hint: bool,
+        now: Instant,
+    ) -> StdoutWorldOutcome {
         let mut effects = Vec::new();
         let turn_out = self
             .turns
-            .observe_stdout_value(&val, TokioInstant::from_std(now));
+            .observe_stdout_value(val, TokioInstant::from_std(now));
         if let Some(sid) = &turn_out.finished_sid {
             if let Some(finish) = turn_out.finished_info {
                 effects.push(SessionWorldEffect::EmitTurnFinished {
@@ -295,7 +313,7 @@ impl AgentSessionWorld {
         }
 
         let is_loading = is_loading_hint || turn_out.loading_sid.is_some();
-        let empty_changed = self.live_empty.observe_stdout_value(&val);
+        let empty_changed = self.live_empty.observe_stdout_value(val);
         let mut changed = empty_changed || turn_out.snapshot_changed;
 
         let created = if let Some(method) = val
@@ -303,12 +321,12 @@ impl AgentSessionWorld {
             .and_then(Value::as_str)
             .filter(|m| !m.trim().is_empty())
         {
-            if self.observe_stdout_method(method, &val, is_loading, now, &mut effects) {
+            if self.observe_stdout_method(method, val, is_loading, now, &mut effects) {
                 changed = true;
             }
             None
         } else if let Some(resp_id) = val.get("id") {
-            let outcome = self.interactive.observe_stdout_response(resp_id, &val);
+            let outcome = self.interactive.observe_stdout_response(resp_id, val);
             if outcome.membership_changed {
                 changed = true;
             }

@@ -103,13 +103,19 @@ pub(crate) struct StdoutWorldOutcome {
     pub(crate) effects: Vec<SessionWorldEffect>,
 }
 
-/// Summary returned to `SupervisorState::deliver_stdout_frame` after
-/// [`crate::agent_session_actor::AgentSessionActor::observe_stdout_line`] executes effects.
+/// Deferred out-of-lock notifications and RPC waiter drops produced by
+/// [`crate::agent_session_actor::AgentSessionActor::begin_reset_for_new_child`].
+pub(crate) struct PendingChildReset {
+    pub(crate) effects: Vec<SessionWorldEffect>,
+    pub(crate) protocol: crate::agent_protocol_world::ProtocolResetOutcome,
+}
+
+/// Summary returned by test helper [`crate::agent_session_actor::AgentSessionActor::observe_stdout_line`].
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct StdoutDispatchResult {
     pub(crate) finished_session_id: Option<String>,
     pub(crate) loading_session_id: Option<String>,
-    pub(crate) created_user_sessions: Vec<(String, Option<String>)>,
 }
 
 /// Builds an immutable point-in-time [`AgentSessionSnapshot`] from the world's sub-states.

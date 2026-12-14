@@ -10,7 +10,6 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{Map, Value, json};
 
 use crate::agent_canonical_dispatch::CanonicalStdoutAction;
-use crate::agent_rpc_waiter::PendingRpcMap;
 use crate::agent_tool_norm::{
     MAX_SYNTHESIZED_TEXT_BYTES, has_streamable_tool_meta, has_text_or_diff_content,
     make_text_content_item, push_content_item, truncate_utf8_bytes,
@@ -170,9 +169,9 @@ impl CancelledAsyncSteer {
         }
     }
 
-    pub(crate) fn settle(self, pending_rpcs: &PendingRpcMap, broadcast: impl FnOnce(String)) {
+    pub(crate) fn settle(self, resolve_rpc: impl FnOnce(&str), broadcast: impl FnOnce(String)) {
         if let Some(reply) = build_cancelled_steer_reply(&self.req_id) {
-            pending_rpcs.try_resolve(&reply);
+            resolve_rpc(&reply);
             broadcast(reply);
         }
         if let Some(guard) = self.steer_guard {
