@@ -11,6 +11,7 @@ import {
   restoreFailedComposerDraft,
 } from '@rs/attachments';
 import { $, escapeHtml, getBasePrefix, getErrorMessage, isRecord, lucideSvg } from '@rs/dom';
+import { getSessionStoreState } from '@rs/session_store';
 import {
   clearSessionActiveTurn,
   renderPlanBar,
@@ -315,14 +316,16 @@ export async function sendQueuedPromptNow(sid: string | null, id: string): Promi
   }
   if (!String(id).startsWith('pending-')) {
     if (sid) state.localPromptSessions.delete(sid);
-    const wsSeqBefore = state.wsLiveEventSeq || 0;
-    const activeSeqBefore = state.activeTurnsSeq || 0;
+    const snapBefore = getSessionStoreState();
+    const wsRevBefore = snapBefore.wsLiveEventRev;
+    const activeRevBefore = snapBefore.activeTurnsRev;
     try {
       await apiPost(`/api/queue/${encodeURIComponent(id)}/send-now`, {});
+      const snapAfter = getSessionStoreState();
       if (
         state.sessionId === sid &&
-        (state.wsLiveEventSeq || 0) === wsSeqBefore &&
-        (state.activeTurnsSeq || 0) === activeSeqBefore
+        snapAfter.wsLiveEventRev === wsRevBefore &&
+        snapAfter.activeTurnsRev === activeRevBefore
       ) {
         setSessionActiveTurn(sid, 'Steering…', state.activeAgentId);
         setLiveActivity('Steering…');

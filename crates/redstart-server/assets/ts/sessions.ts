@@ -4,6 +4,7 @@ import { acceptCatalogResponseRev, parseCatalogRev, resetCatalogRevs } from '@rs
 import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
 import * as interactive from '@rs/interactive_state';
 import { scheduleActiveTurnsPoll, updateAgentChipActivity } from '@rs/plan';
+import * as ss from '@rs/session_store';
 import {
   appHooks,
   hasDraftForAgent,
@@ -80,7 +81,7 @@ export function respondPermission(
     item.resolved,
   );
   if (!permSid || permSid === state.sessionId) {
-    state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+    ss.dispatchSessionAction({ type: 'ws_live_event' });
   }
   if (permSid) {
     const existingPerms = state.pendingPermissions.get(permSid);
@@ -114,9 +115,11 @@ export function setSessionFilter(filterName: string): void {
   renderSessions();
 }
 let delegatedSessionLists = new WeakSet<HTMLElement>();
+let pendingForceUnifiedScope: string | null = null;
 export function resetSessionsUiForTest(): void {
   delegatedSessionLists = new WeakSet<HTMLElement>();
-  latestRefreshInFlight = null;
+  pendingForceUnifiedScope = null;
+  ss.sessionEffects.cancel(ss.EFFECT_SLOTS.CATALOG_REFRESH);
   resetCatalogRevs();
 }
 
@@ -428,7 +431,7 @@ export function applySessionCatalog(
   }
   if (
     Array.isArray(catalog.active_turns) &&
-    (activeSeqBefore === undefined || (state.activeTurnsSeq || 0) === activeSeqBefore)
+    (activeSeqBefore === undefined || ss.getSessionStoreState().activeTurnsRev === activeSeqBefore)
   ) {
     syncCatalogActiveTurns(catalog.active_turns, agentId);
   }
@@ -457,36 +460,31 @@ export function applySessionCatalog(
   return true;
 }
 
-let latestRefreshInFlight: {
-  seq: number;
-  ws: WebSocket | null;
-  agentId: string | null;
-  promise: Promise<boolean>;
-} | null = null;
-
 export function refreshSessions(forceUnified = false): Promise<boolean> {
   const ws = state.ws;
   const agentId = state.activeAgentId;
-  const reqSeq = ++state.refreshSessionsSeq;
-  const activeSeqBefore = state.activeTurnsSeq || 0;
+  const scopeKey = `${ss.getWsScopeId(ws)}:${agentId ?? ''}`;
+  const effectiveForce = forceUnified || pendingForceUnifiedScope === scopeKey;
+  pendingForceUnifiedScope = effectiveForce ? scopeKey : null;
+  const activeRevBefore = ss.getSessionStoreState().activeTurnsRev;
   const qAgent = agentId ? `?agent=${encodeURIComponent(agentId)}` : '';
-  const run = (async (): Promise<boolean> => {
-    const catalog = await apiGet<SessionCatalogPayload>(`/api/sessions${qAgent}`).catch(() => null);
-    if (state.ws !== ws || state.activeAgentId !== agentId) return false;
-    if (reqSeq !== state.refreshSessionsSeq) {
-      const newer = latestRefreshInFlight;
-      if (newer && newer.seq > reqSeq && newer.ws === ws && newer.agentId === agentId) {
-        return await newer.promise;
-      }
-      return false;
-    }
-    if (!applySessionCatalog(catalog, agentId, activeSeqBefore)) return false;
-    void wt.refreshWorktrees();
-    void unifiedMenu.refreshUnifiedSessions(forceUnified ? { force: true } : undefined);
-    return true;
-  })();
-  latestRefreshInFlight = { seq: reqSeq, ws, agentId, promise: run };
-  return run;
+  return ss.sessionEffects.runLatestAwaitScope(
+    ss.EFFECT_SLOTS.CATALOG_REFRESH,
+    scopeKey,
+    false,
+    async (ctx): Promise<boolean> => {
+      const catalog = await apiGet<SessionCatalogPayload>(
+        `/api/sessions${qAgent}`,
+        { signal: ctx.signal },
+      ).catch(() => null);
+      if (!ctx.isCurrent() || state.ws !== ws || state.activeAgentId !== agentId) return false;
+      if (pendingForceUnifiedScope === scopeKey) pendingForceUnifiedScope = null;
+      if (!applySessionCatalog(catalog, agentId, activeRevBefore)) return false;
+      void wt.refreshWorktrees();
+      void unifiedMenu.refreshUnifiedSessions(effectiveForce ? { force: true } : undefined);
+      return true;
+    },
+  );
 }
 Object.assign(appHooks, {
   renderSessions,

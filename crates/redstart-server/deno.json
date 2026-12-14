@@ -9,6 +9,9 @@
   "imports": {
     "@rs/types": "./assets/ts/types.ts",
     "@rs/dom": "./assets/ts/dom.ts",
+    "@rs/store": "./assets/ts/store.ts",
+    "@rs/effect_slots": "./assets/ts/effect_slots.ts",
+    "@rs/session_store": "./assets/ts/session_store.ts",
     "@rs/state": "./assets/ts/state.ts",
     "@rs/api": "./assets/ts/api.ts",
     "@rs/catalog_rev": "./assets/ts/catalog_rev.ts",

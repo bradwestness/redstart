@@ -9,6 +9,7 @@ import { renderSlashPopup } from '@rs/mentions';
 import * as phase3 from '@rs/phase3';
 import * as plan from '@rs/plan';
 import * as queue from '@rs/queue';
+import { dispatchSessionAction } from '@rs/session_store';
 import { refreshSessions, upsertLocalSession } from '@rs/sessions';
 import {
   appHooks,
@@ -272,7 +273,9 @@ function handlePhoneAction(params: Record<string, unknown>): void {
     else if (targetSid) state.promptQueues.delete(targetSid);
   } else if (action === 'queued_dispatched') {
     const targetSid = str(params.sessionId) || null;
-    if (!targetSid || targetSid === state.sessionId) state.wsLiveEventSeq += 1;
+    if (!targetSid || targetSid === state.sessionId) {
+      dispatchSessionAction({ type: 'ws_live_event' });
+    }
     queue.handleQueuedDispatchedAction(params);
   } else if (action === 'steer_failed') {
     queue.handleSteerFailedAction(params);
@@ -326,7 +329,7 @@ function handlePermissionRequest(msg: Record<string, unknown>): void {
     { kind: 'attention' },
   );
   if (!permSid || permSid === state.sessionId) {
-    state.wsLiveEventSeq += 1;
+    dispatchSessionAction({ type: 'ws_live_event' });
     const targetItems = activeItems();
     if (
       !targetItems.some((i) =>
@@ -391,7 +394,7 @@ function handleSessionUpdate(sid: string, u: Record<string, unknown>): void {
   const bgCache = isBg ? (state.sessionCache.get(sid) ?? null) : null;
   const items = isBg ? (bgCache?.items ?? null) : activeItems();
   const contentText = isRecord(u.content) ? str(u.content.text) : '';
-  if (!isBg) state.wsLiveEventSeq += 1;
+  if (!isBg) dispatchSessionAction({ type: 'ws_live_event' });
   if (kind === 'user_message_chunk' && items) {
     const res = applyUserChunkToTimeline(items, u.content, true);
     if (res === 'ignored') return;

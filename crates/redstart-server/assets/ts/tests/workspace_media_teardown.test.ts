@@ -2,6 +2,7 @@
 import { $ } from '@rs/dom';
 import { selectSession } from '@rs/history';
 import { patchMarkdownBlocksInPlace } from '@rs/markdown_patch';
+import { dispatchSessionAction } from '@rs/session_store';
 import { type AppHooks, state } from '@rs/state';
 import { renderTimeline } from '@rs/timeline';
 import { clearWorkspaceMediaCaches } from '@rs/workspace_media';
@@ -185,7 +186,7 @@ Deno.test(
       assert.strictEqual(innerHtmlSetOrder[1], 'set_innerHTML');
       assertVideoStopped(tlVideoCounts);
 
-      state.loadSeq += 1;
+      dispatchSessionAction({ type: 'session_transition_started' });
       resolveOpen?.(null);
       await selPromise;
 

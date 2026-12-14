@@ -10,6 +10,7 @@ import { trySubmitPendingElicitationFromComposer } from '@rs/phase3_composer';
 import * as plan from '@rs/plan';
 import { applyPrefsUI, syncComposerActionButton } from '@rs/prefs';
 import { drainPromptQueue, enqueuePrompt } from '@rs/queue';
+import { dispatchSessionAction } from '@rs/session_store';
 import { refreshSessions, upsertLocalSession } from '@rs/sessions';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { markSessionActiveStart, notifyTurnReady } from '@rs/tab_status';
@@ -183,7 +184,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
   plan.renderPlanBar();
   (state.isReplaying && Array.isArray(state.replayBuffer) ? state.replayBuffer : state.items)
     .push(optimisticItem);
-  state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+  dispatchSessionAction({ type: 'ws_live_event' });
   plan.updateJumpLatestBtn();
   upsertLocalSession(sid, { cwd: promptCwd }, true);
   state.localPromptSessions.set(sid, token);

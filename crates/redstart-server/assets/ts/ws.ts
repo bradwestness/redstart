@@ -9,17 +9,19 @@ import { renderSlashPopup } from '@rs/mentions';
 import { applyAuthCapabilitiesFromInit, renderPrefsAuthSection } from '@rs/phase3';
 import * as plan from '@rs/plan';
 import { syncServerSelfUpdateUi } from '@rs/server_update';
+import {
+  dispatchSessionAction,
+  EFFECT_SLOTS,
+  getSessionStoreState,
+  sessionEffects,
+} from '@rs/session_store';
 import { refreshSessions, renderSessions } from '@rs/sessions';
 import * as st from '@rs/state';
 import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
 import type { SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
-import {
-  invalidateUnifiedRefresh,
-  refreshUnifiedSessions,
-  syncTopbarHostAgent,
-} from '@rs/unified_menu';
+import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';
 import * as hs from '@rs/ws_handshake';
 import { handleWsMessage } from '@rs/ws_messages';
 
@@ -47,10 +49,11 @@ const closeWsQuietly = (ws: WebSocket | null): void => {
 const resetConnectionTransientState = (rpcReason: string): void => {
   rejectPendingRpcs(rpcReason);
   state.loadingSessions.clear();
+  state.openSessionPromise = null;
   hs.resetReplayState();
   state.resolvedInteractiveIds.clear();
   resetCatalogRevs();
-  invalidateUnifiedRefresh();
+  sessionEffects.cancelAll();
   closeWsQuietly(state.ws);
 };
 const openAgentSocket = (agentId: string | null): WebSocket => {
@@ -111,8 +114,9 @@ export function handleWsClosed(ws: WebSocket): void {
     clearTimeout(state.activeTurnsTimer);
     state.activeTurnsTimer = null;
   }
-  state.activeTurnsSeq = (state.activeTurnsSeq || 0) + 1;
-  state.activeTurnsSynced = false;
+  sessionEffects.cancel(EFFECT_SLOTS.ACTIVE_TURNS);
+  sessionEffects.cancel(EFFECT_SLOTS.SILENT_SNAPSHOT);
+  dispatchSessionAction({ type: 'active_turns_disconnected' });
   state.activeTurns.clear();
   plan.updateAgentChipActivity();
   rejectPendingRpcs('Disconnected');
@@ -134,8 +138,7 @@ export function connectAgent(
   plan.saveCurrentDraft();
   plan.saveSessionCache();
   appHooks.ttsStop();
-  state.silentSnapshotPending = false;
-  const connectLoadSeq = ++state.loadSeq;
+  const connectLoadGen = dispatchSessionAction({ type: 'agent_connect_started' }).loadGen;
   state.reconnectSendPromise = null;
   state.reconnectSendTarget = null;
   resetConnectionTransientState('Connection switched');
@@ -156,7 +159,6 @@ export function connectAgent(
     usage: null,
     agentTier: null,
     usagePopoverOpen: false,
-    activeTurnsSynced: false,
   });
   state.expandedDetails.clear();
   state.expandedTopLevelDetails.clear();
@@ -215,7 +217,7 @@ export function connectAgent(
       const deepLinkSid = (!urlAgent || urlAgent === agentId) ? readDeepLinkSessionId() : '';
       const immediateTarget = targetSession ??
         (deepLinkSid ? { sessionId: deepLinkSid } : null);
-      if (state.loadSeq === connectLoadSeq && immediateTarget) {
+      if (getSessionStoreState().loadGen === connectLoadGen && immediateTarget) {
         pendingConnectTarget = null;
         stripDeepLinkUrlParams();
         await Promise.all([
@@ -235,7 +237,7 @@ export function connectAgent(
         const [, catalogOk] = await Promise.all([plan.syncActiveTurns(), refreshSessions()]);
         void refreshUnifiedSessions({ force: true });
         if (state.ws !== ws) return;
-        if (state.loadSeq === connectLoadSeq) {
+        if (getSessionStoreState().loadGen === connectLoadGen) {
           pendingConnectTarget = null;
           stripDeepLinkUrlParams();
           const preferred = st.pickPreferredSession(agentId);
@@ -245,8 +247,8 @@ export function connectAgent(
             replaceLoadingTitle('Sessions unavailable');
             renderTimeline();
           } else if (
-            !await startNewSession() && state.ws === ws && state.loadSeq === connectLoadSeq &&
-            !state.sessionId
+            !await startNewSession() && state.ws === ws &&
+            getSessionStoreState().loadGen === connectLoadGen && !state.sessionId
           ) {
             replaceLoadingTitle('New session');
             renderTimeline();
@@ -258,7 +260,7 @@ export function connectAgent(
     } catch (e) {
       if (state.ws !== ws) return;
       closeWsQuietly(ws);
-      if (state.loadSeq === connectLoadSeq) renderTimeline();
+      if (getSessionStoreState().loadGen === connectLoadGen) renderTimeline();
       setConnStatus(`Error: ${getErrorMessage(e)}`, false);
     }
   };
@@ -308,6 +310,12 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
       }
       resolve(ok);
     };
+    if (state.activeTurnsTimer !== null) {
+      clearTimeout(state.activeTurnsTimer);
+      state.activeTurnsTimer = null;
+    }
+    state.activeTurns.clear();
+    dispatchSessionAction({ type: 'active_turns_disconnected' });
     resetConnectionTransientState('Reconnecting');
     const ws = openAgentSocket(targetAgent);
     ws.onclose = () => {

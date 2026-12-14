@@ -12,6 +12,7 @@ import {
   removeQueuedPrompt,
   sendQueuedPromptNow,
 } from '@rs/queue';
+import { dispatchSessionAction, getSessionStoreState } from '@rs/session_store';
 import { mergeStreamingTextOverlap } from '@rs/snapshot_merge';
 import { state } from '@rs/state';
 import { prefs } from '@rs/tts';
@@ -227,7 +228,7 @@ Deno.test('P4-1: enqueuePrompt rollback, edit/remove HTTP errors & full record r
                 const snP = sendQueuedPromptNow('S1', 'srv-4');
                 assert.strictEqual(state.localPromptSessions.has('S1'), false);
                 handleQueuedDispatchedAction({ sessionId: 'S1', text: 'Next' });
-                state.wsLiveEventSeq += 1;
+                dispatchSessionAction({ type: 'ws_live_event' });
                 assert.strictEqual(state.activityLabel, 'Thinking…');
                 sendNowGate.resolve({ status: 'accepted' });
                 await snP;
@@ -332,10 +333,10 @@ Deno.test('P4-2: silent snapshot preserves live optimistic turn, closed-WS selec
               rpcImpl = () => promptGate.promise;
 
               const snapP = refreshCurrentSessionSnapshotSilently();
-              const seqBefore = state.wsLiveEventSeq;
+              const seqBefore = getSessionStoreState().wsLiveEventRev;
               const promptP = dispatchPrompt({ text: 'Turn 2 optimistic' });
               await flushAsync();
-              assert.ok(state.wsLiveEventSeq > seqBefore);
+              assert.ok(getSessionStoreState().wsLiveEventRev > seqBefore);
               assert.strictEqual(state.items.length, 2);
               assert.strictEqual(state.planSteps.length, 0);
 

@@ -1,6 +1,7 @@
 /** ACP elicitation lifecycle, push queue updates, slash commands, and session compaction. */
 import { rpcCall } from '@rs/api';
 import { getErrorMessage, isRecord } from '@rs/dom';
+import { dispatchSessionAction } from '@rs/session_store';
 import {
   buildElicitationCardNode as buildCardNode,
   type ElicitationAction,
@@ -222,7 +223,7 @@ export function handleElicitationMessage(msg: unknown): boolean {
     const heading = title ? `Input needed · ${title}` : 'Redstart · Input requested';
     notifyBrowserAttention(heading, tracked.message, sid, { kind: 'attention' });
     if (!sid || sid === state.sessionId) {
-      state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+      dispatchSessionAction({ type: 'ws_live_event' });
       const targetItems = targetTimeline();
       if (!hasOpenElicitation(targetItems, tracked.requestId)) targetItems.push(tracked);
       if (!state.isReplaying) setLiveActivity('Waiting for input…');
@@ -251,7 +252,7 @@ export function handleElicitationMessage(msg: unknown): boolean {
         clearSessionNeedsInput(sid);
       }
     }
-    if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+    if (!sid || sid === state.sessionId) dispatchSessionAction({ type: 'ws_live_event' });
     const changed = markInteractiveItemsResolvedForSession(
       sid,
       (it) => it.type === 'elicitation' && it.elicitationId === targetId,
@@ -301,7 +302,7 @@ export function respondElicitation(
     (it) => it.type === 'elicitation' && it.requestId === item.requestId,
     item.resolved,
   );
-  if (!sid || sid === state.sessionId) state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+  if (!sid || sid === state.sessionId) dispatchSessionAction({ type: 'ws_live_event' });
   resumeWaitingActivityIfIdle(sid);
   appHooks.syncComposerActionButton();
   syncTabStatus();

@@ -1,4 +1,5 @@
 /** Interactive permission / elicitation resolution tracking and session scoping. */
+import { dispatchSessionAction } from '@rs/session_store';
 import { appHooks, state } from '@rs/state';
 import type { PendingInteractiveIdSnapshot, TimelineItem } from '@rs/types';
 
@@ -216,7 +217,7 @@ export function cancelPendingInteractiveForSession(sid: string | null | undefine
   if (bg) markList(bg.items);
   appHooks.clearSessionNeedsInput(sid);
   if (changed && sid === state.sessionId) {
-    state.wsLiveEventSeq = (state.wsLiveEventSeq || 0) + 1;
+    dispatchSessionAction({ type: 'ws_live_event' });
     appHooks.syncComposerActionButton();
     appHooks.syncTabStatus();
     if (!state.isReplaying) appHooks.renderTimeline();
