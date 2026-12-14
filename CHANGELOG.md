@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Added
 - **Private Shell PTY Network-Interruption Resilience (`redstart-protocol`, `redstart-server`, `redstart-core`, Web UI & Android):**
   - Extended the encrypted `/ws/pty` wire protocol ([pty_frames.rs](crates/redstart-protocol/src/pty_frames.rs), [pty_crypto.rs](crates/redstart-protocol/src/pty_crypto.rs), [pty_crypto.ts](crates/redstart-server/assets/ts/pty_crypto.ts)) with AEAD-protected `PtyFrame::SessionToken` (`0x06`, zeroized on drop) and `PtyFrame::Close` (`0x07`) frames plus strictly additive `resume_session_id`/`resume_token` handshake fields (`PtyClientHello`) and `resumed`/`grace_secs` replies (`PtyServerHello`).
@@ -842,7 +844,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/bradwestness/redstart/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bradwestness/redstart/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/bradwestness/redstart/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/bradwestness/redstart/compare/v0.6.4...v0.6.5
