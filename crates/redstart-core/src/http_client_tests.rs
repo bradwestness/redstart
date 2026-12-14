@@ -53,9 +53,9 @@ fn shared_client_uses_bundled_webpki_roots_not_the_android_platform_verifier() {
         "bundled Mozilla root store must be populated"
     );
     crate::ensure_rustls_provider();
-    Client::builder()
+    reqwest::Client::builder()
         .tls_backend_preconfigured(config)
         .build()
         .expect("client builds from preconfigured bundled-root TLS config");
-    let _ = &*SHARED_HTTP_CLIENT;
+    let _ = shared_http_client();
 }

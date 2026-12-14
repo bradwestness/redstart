@@ -1,11 +1,23 @@
 package cc.westness.redstart
 
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.charset.StandardCharsets
+import uniffi.redstart_core.CoreAttentionActionOutcome
+import uniffi.redstart_core.CoreAttentionCounts
+import uniffi.redstart_core.CoreAttentionElicitation
+import uniffi.redstart_core.CoreAttentionInbox
+import uniffi.redstart_core.CoreAttentionInterruptedRun
+import uniffi.redstart_core.CoreAttentionItem
+import uniffi.redstart_core.CoreAttentionParkedWait
+import uniffi.redstart_core.CoreAttentionPermission
+import uniffi.redstart_core.CoreParkedWaitActionRequest
+import uniffi.redstart_core.coreAttentionMarkAllRead
+import uniffi.redstart_core.coreAttentionMarkSessionRead
+import uniffi.redstart_core.coreAttentionResolveInterruptedRun
+import uniffi.redstart_core.coreAttentionResolveParkedWait
+import uniffi.redstart_core.coreAttentionRespondElicitation
+import uniffi.redstart_core.coreAttentionRespondPermission
+import uniffi.redstart_core.coreFetchAttentionInbox
+import uniffi.redstart_core.coreParseAttentionInbox
 
 enum class AttentionKind(val wireValue: String) {
     PERMISSION("permission"),
@@ -134,20 +146,103 @@ data class AttentionInboxSnapshot(
     }
 }
 
+private fun CoreAttentionActionOutcome.toUi(): AttentionActionOutcome = when (this) {
+    CoreAttentionActionOutcome.RESOLVED -> AttentionActionOutcome.RESOLVED
+    CoreAttentionActionOutcome.ALREADY_RESOLVED -> AttentionActionOutcome.ALREADY_RESOLVED
+    CoreAttentionActionOutcome.FAILED -> AttentionActionOutcome.FAILED
+}
+
+private fun CoreAttentionCounts.toUi(): AttentionCountsUi = AttentionCountsUi(
+    total = total,
+    permissions = permissions,
+    elicitations = elicitations,
+    interruptedRuns = interruptedRuns,
+    parkedWaits = parkedWaits,
+    waitingHuman = waitingHuman,
+    unreadTurns = unreadTurns,
+)
+
+private fun CoreAttentionPermission.toUi(): AttentionPermissionUi = AttentionPermissionUi(
+    requestIdJson = requestIdJson,
+    title = title,
+    options = options.map { AttentionPermissionOptionUi(it.optionId, it.name, it.kind) },
+    hasQuestions = hasQuestions,
+)
+
+private fun CoreAttentionElicitation.toUi(): AttentionElicitationUi = AttentionElicitationUi(
+    requestIdJson = requestIdJson,
+    elicitationId = elicitationId,
+    mode = mode,
+    message = message,
+    url = url,
+    fieldsCount = fieldsCount,
+    requiredFieldsCount = requiredFieldsCount,
+)
+
+private fun CoreAttentionInterruptedRun.toUi(): AttentionInterruptedRunUi = AttentionInterruptedRunUi(
+    runId = runId,
+    lastToolTitle = lastToolTitle,
+    lastPlanStep = lastPlanStep,
+    diffSummary = diffSummary,
+    hasCheckpoint = hasCheckpoint,
+    checkpointRef = checkpointRef,
+    interruptReason = interruptReason,
+    recoveryPolicy = recoveryPolicy,
+    worktreePath = worktreePath,
+    attemptCount = attemptCount,
+)
+
+private fun CoreAttentionParkedWait.toUi(): AttentionParkedWaitUi = AttentionParkedWaitUi(
+    waitId = waitId,
+    runId = runId,
+    waitKind = waitKind,
+    title = title,
+    prompt = prompt,
+    inputKind = inputKind,
+    options = options,
+    topic = topic,
+    wakeAtMs = wakeAtMs,
+    hibernated = hibernated,
+)
+
+internal fun CoreAttentionItem.toUi(): AttentionItemUi = AttentionItemUi(
+    id = id,
+    kind = AttentionKind.fromWire(kind),
+    priority = priority,
+    agentId = agentId,
+    agentLabel = agentLabel,
+    sessionId = sessionId,
+    sessionTitle = sessionTitle,
+    cwd = cwd,
+    scheduleName = scheduleName,
+    summary = summary,
+    status = status,
+    createdAtMs = createdAtMs,
+    permission = permission?.toUi(),
+    elicitation = elicitation?.toUi(),
+    interruptedRun = interruptedRun?.toUi(),
+    parkedWait = parkedWait?.toUi(),
+)
+
+private fun CoreAttentionInbox.toUi(): AttentionInboxSnapshot = AttentionInboxSnapshot(
+    counts = counts.toUi(),
+    items = items.map(CoreAttentionItem::toUi),
+)
+
+internal fun ParkedWaitActionRequest.toCore(): CoreParkedWaitActionRequest =
+    CoreParkedWaitActionRequest(
+        action = action,
+        approved = approved,
+        text = text,
+        selectedOption = selectedOption,
+    )
+
 /**
- * Pure JSON parser & HTTP client for the cross-agent Needs Attention Inbox endpoints
- * (`/api/attention*`).
+ * Thin UniFFI facade over `redstart-core`'s Needs Attention Inbox (`/api/attention*`) client.
  */
 object AttentionInboxApi {
-    private const val MAX_ITEMS = 64
-    private const val MAX_ACTION_RESPONSE_BYTES = 16 * 1024
-    private const val CONNECT_TIMEOUT_MS = 3500
-    private const val READ_TIMEOUT_MS = 4500
-
-    fun fetchInbox(wsUrl: String, token: String?): AttentionInboxSnapshot? {
-        val obj = WorkspaceClient.getJson(wsUrl, token, "/api/attention", "") ?: return null
-        return parseInboxJson(obj)
-    }
+    fun fetchInbox(wsUrl: String, token: String?): AttentionInboxSnapshot? =
+        coreFetchAttentionInbox(wsUrl, token)?.toUi()
 
     fun respondPermission(
         wsUrl: String,
@@ -157,16 +252,15 @@ object AttentionInboxApi {
         requestIdJson: String,
         optionId: String?,
         cancelled: Boolean,
-    ): AttentionActionOutcome {
-        val body = JSONObject().apply {
-            put("agent_id", agentId)
-            put("session_id", sessionId)
-            put("request_id_json", requestIdJson)
-            if (optionId != null && !cancelled) put("option_id", optionId)
-            put("cancelled", cancelled)
-        }
-        return postActionOutcome(wsUrl, token, "/api/attention/permission", body.toString())
-    }
+    ): AttentionActionOutcome = coreAttentionRespondPermission(
+        wsUrl = wsUrl,
+        token = token,
+        agentId = agentId,
+        sessionId = sessionId,
+        requestIdJson = requestIdJson,
+        optionId = optionId,
+        cancelled = cancelled,
+    ).toUi()
 
     fun respondElicitation(
         wsUrl: String,
@@ -175,157 +269,37 @@ object AttentionInboxApi {
         sessionId: String,
         requestIdJson: String,
         action: String,
-    ): AttentionActionOutcome {
-        val body = JSONObject().apply {
-            put("agent_id", agentId)
-            put("session_id", sessionId)
-            put("request_id_json", requestIdJson)
-            put("action", action)
-        }
-        return postActionOutcome(wsUrl, token, "/api/attention/elicitation", body.toString())
-    }
+    ): AttentionActionOutcome = coreAttentionRespondElicitation(
+        wsUrl = wsUrl,
+        token = token,
+        agentId = agentId,
+        sessionId = sessionId,
+        requestIdJson = requestIdJson,
+        action = action,
+    ).toUi()
 
-    fun markSessionRead(wsUrl: String, token: String?, sessionId: String): Boolean {
-        val encoded = ServerUrlResolver.encodePathSegment(sessionId)
-        return postActionOutcome(wsUrl, token, "/api/attention/$encoded/read", "{}") ==
-            AttentionActionOutcome.RESOLVED
-    }
+    fun markSessionRead(wsUrl: String, token: String?, sessionId: String): Boolean =
+        coreAttentionMarkSessionRead(wsUrl, token, sessionId)
 
     fun markAllRead(wsUrl: String, token: String?): Boolean =
-        postActionOutcome(wsUrl, token, "/api/attention/mark-all-read", "{}") ==
-            AttentionActionOutcome.RESOLVED
+        coreAttentionMarkAllRead(wsUrl, token)
 
     fun resolveInterruptedRun(
         wsUrl: String,
         token: String?,
         runId: String,
         action: String,
-    ): AttentionActionOutcome {
-        val cleanAction = action.trim().lowercase()
-        if (cleanAction !in setOf("resume", "rewind-retry", "cancel")) {
-            return AttentionActionOutcome.FAILED
-        }
-        val encoded = ServerUrlResolver.encodePathSegment(runId.trim())
-        if (encoded.isEmpty()) return AttentionActionOutcome.FAILED
-        return postActionOutcome(wsUrl, token, "/api/runs/$encoded/$cleanAction", "{}")
-    }
+    ): AttentionActionOutcome = coreAttentionResolveInterruptedRun(wsUrl, token, runId, action).toUi()
 
     fun resolveParkedWait(
         wsUrl: String,
         token: String?,
         waitId: String,
         request: ParkedWaitActionRequest,
-    ): AttentionActionOutcome {
-        val cleanAction = request.action.trim().lowercase()
-        if (cleanAction !in setOf("respond", "wake", "cancel")) {
-            return AttentionActionOutcome.FAILED
-        }
-        val encoded = ServerUrlResolver.encodePathSegment(waitId.trim())
-        if (encoded.isEmpty()) return AttentionActionOutcome.FAILED
-        val body = if (cleanAction == "respond") {
-            JSONObject().apply {
-                request.approved?.let { put("approved", it) }
-                request.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
-                request.selectedOption?.takeIf { it.isNotBlank() }?.let { put("selected_option", it) }
-            }.toString()
-        } else {
-            "{}"
-        }
-        return postActionOutcome(wsUrl, token, "/api/runs/waits/$encoded/$cleanAction", body)
-    }
+    ): AttentionActionOutcome = coreAttentionResolveParkedWait(wsUrl, token, waitId, request.toCore()).toUi()
 
-    private fun postActionOutcome(
-        wsUrl: String,
-        token: String?,
-        endpoint: String,
-        bodyJson: String,
-    ): AttentionActionOutcome {
-        val candidates = ServerUrlResolver.candidateHttpEndpoints(wsUrl, endpoint)
-        val payloadBytes = bodyJson.toByteArray(StandardCharsets.UTF_8)
-        for (urlStr in candidates) {
-            val status = executeBoundedPost(urlStr, token, payloadBytes) ?: continue
-            if (status in 200..299) return AttentionActionOutcome.RESOLVED
-            if (status == HttpURLConnection.HTTP_CONFLICT) return AttentionActionOutcome.ALREADY_RESOLVED
-            if (status == HttpURLConnection.HTTP_NOT_FOUND ||
-                status == HttpURLConnection.HTTP_BAD_METHOD
-            ) {
-                continue
-            }
-            return AttentionActionOutcome.FAILED
-        }
-        return AttentionActionOutcome.FAILED
-    }
-
-    private fun executeBoundedPost(urlStr: String, token: String?, payloadBytes: ByteArray): Int? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                doOutput = true
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-            }
-            conn.outputStream.use { it.write(payloadBytes) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            if (code in 200..299 && stream != null) {
-                val respText = readBoundedUtf8(stream, MAX_ACTION_RESPONSE_BYTES)
-                val ok = runCatching { JSONObject(respText).optBoolean("ok", true) }.getOrDefault(true)
-                if (!ok) return HttpURLConnection.HTTP_INTERNAL_ERROR
-            } else {
-                stream?.close()
-            }
-            code
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
-        stream.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(1024)
-            var remaining = maxBytes
-            while (remaining > 0) {
-                val n = input.read(buf, 0, minOf(buf.size, remaining))
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                remaining -= n
-            }
-            return out.toString(StandardCharsets.UTF_8.name())
-        }
-    }
-
-    fun parseInboxJson(obj: JSONObject): AttentionInboxSnapshot {
-        val rawItems = obj.optJSONArray("items") ?: JSONArray()
-        val limit = rawItems.length().coerceAtMost(MAX_ITEMS)
-        val parsed = ArrayList<AttentionItemUi>(limit)
-        for (i in 0 until limit) {
-            val itemObj = rawItems.optJSONObject(i) ?: continue
-            parseItemJson(itemObj)?.let(parsed::add)
-        }
-        val countsObj = obj.optJSONObject("counts")
-        val counts = if (countsObj != null) {
-            AttentionCountsUi(
-                total = countsObj.optInt("total", parsed.size).coerceAtLeast(0),
-                permissions = countsObj.optInt("permissions", 0).coerceAtLeast(0),
-                elicitations = countsObj.optInt("elicitations", 0).coerceAtLeast(0),
-                interruptedRuns = countsObj.optInt("interrupted_runs", 0).coerceAtLeast(0),
-                parkedWaits = countsObj.optInt("parked_waits", 0).coerceAtLeast(0),
-                waitingHuman = countsObj.optInt("waiting_human", 0).coerceAtLeast(0),
-                unreadTurns = countsObj.optInt("unread_turns", 0).coerceAtLeast(0),
-            )
-        } else {
-            recomputeCounts(parsed)
-        }
-        return AttentionInboxSnapshot(counts = counts, items = parsed)
-    }
+    fun parseInboxJson(obj: JSONObject): AttentionInboxSnapshot =
+        coreParseAttentionInbox(obj.toString())?.toUi() ?: AttentionInboxSnapshot.EMPTY
 
     fun recomputeCounts(items: List<AttentionItemUi>): AttentionCountsUi {
         var permissions = 0
@@ -364,133 +338,5 @@ object AttentionInboxApi {
             items.firstOrNull { it.sessionId != active }?.let { return it }
         }
         return items.firstOrNull()
-    }
-
-    private fun parseItemJson(obj: JSONObject): AttentionItemUi? {
-        val id = obj.optString("id").trim()
-        val sessionId = obj.optString("session_id").trim()
-        val agentId = obj.optString("agent_id").trim()
-        if (id.isEmpty() || sessionId.isEmpty() || agentId.isEmpty()) return null
-
-        val kind = AttentionKind.fromWire(obj.optString("kind"))
-        val priority = obj.optInt("priority", 3).coerceIn(1, 3)
-        val agentLabel = obj.optString("agent_label").trim().ifEmpty { agentId }
-        val sessionTitle = obj.optString("session_title").trim().ifEmpty { sessionId.take(12) }
-        val summary = obj.optString("summary").trim()
-        val cwd = obj.optNullableString("cwd")
-        val scheduleName = obj.optNullableString("schedule_name")
-        val status = obj.optNullableString("status")
-        val createdAtMs = obj.optLong("created_at_ms", 0L)
-
-        return AttentionItemUi(
-            id = id,
-            kind = kind,
-            priority = priority,
-            agentId = agentId,
-            agentLabel = agentLabel,
-            sessionId = sessionId,
-            sessionTitle = sessionTitle,
-            cwd = cwd,
-            scheduleName = scheduleName,
-            summary = summary,
-            status = status,
-            createdAtMs = createdAtMs,
-            permission = obj.optJSONObject("permission")?.let(::parsePermissionJson),
-            elicitation = obj.optJSONObject("elicitation")?.let(::parseElicitationJson),
-            interruptedRun = obj.optJSONObject("interrupted_run")?.let(::parseInterruptedRunJson),
-            parkedWait = obj.optJSONObject("parked_wait")?.let(::parseParkedWaitJson),
-        )
-    }
-
-    private fun parsePermissionJson(obj: JSONObject): AttentionPermissionUi? {
-        val reqId = obj.optString("request_id_json").trim()
-        if (reqId.isEmpty()) return null
-        val optsArr = obj.optJSONArray("options") ?: JSONArray()
-        val opts = ArrayList<AttentionPermissionOptionUi>(optsArr.length())
-        for (i in 0 until optsArr.length()) {
-            val optObj = optsArr.optJSONObject(i) ?: continue
-            val optId = optObj.optString("option_id").trim()
-            val name = optObj.optString("name").trim()
-            if (optId.isNotEmpty() && name.isNotEmpty()) {
-                opts.add(
-                    AttentionPermissionOptionUi(
-                        optionId = optId,
-                        name = name,
-                        kind = optObj.optString("kind").trim(),
-                    ),
-                )
-            }
-        }
-        return AttentionPermissionUi(
-            requestIdJson = reqId,
-            title = obj.optString("title").trim().ifEmpty { "Permission requested" },
-            options = opts,
-            hasQuestions = obj.optBoolean("has_questions", false),
-        )
-    }
-
-    private fun parseElicitationJson(obj: JSONObject): AttentionElicitationUi? {
-        val reqId = obj.optString("request_id_json").trim()
-        if (reqId.isEmpty()) return null
-        return AttentionElicitationUi(
-            requestIdJson = reqId,
-            elicitationId = obj.optNullableString("elicitation_id"),
-            mode = obj.optString("mode", "form").trim().ifEmpty { "form" },
-            message = obj.optString("message").trim().ifEmpty { "Agent needs your input" },
-            url = obj.optNullableString("url"),
-            fieldsCount = obj.optInt("fields_count", 0).coerceAtLeast(0),
-            requiredFieldsCount = obj.optInt("required_fields_count", 0).coerceAtLeast(0),
-        )
-    }
-
-    private fun parseInterruptedRunJson(obj: JSONObject): AttentionInterruptedRunUi? {
-        val runId = obj.optString("run_id").trim()
-        if (runId.isEmpty()) return null
-        return AttentionInterruptedRunUi(
-            runId = runId,
-            lastToolTitle = obj.optNullableString("last_tool_title"),
-            lastPlanStep = obj.optNullableString("last_plan_step"),
-            diffSummary = obj.optNullableString("diff_summary"),
-            hasCheckpoint = obj.optBoolean("has_checkpoint", false),
-            checkpointRef = obj.optNullableString("checkpoint_ref"),
-            interruptReason = obj.optNullableString("interrupt_reason"),
-            recoveryPolicy = obj.optString("recovery_policy", "ask").trim().ifEmpty { "ask" },
-            worktreePath = obj.optNullableString("worktree_path"),
-            attemptCount = obj.optInt("attempt_count", 1).coerceAtLeast(1),
-        )
-    }
-
-    private fun parseParkedWaitJson(obj: JSONObject): AttentionParkedWaitUi? {
-        val waitId = obj.optString("wait_id").trim()
-        val runId = obj.optString("run_id").trim()
-        if (waitId.isEmpty() || runId.isEmpty()) return null
-        val optsArr = obj.optJSONArray("options")
-        val opts = if (optsArr != null) {
-            List(optsArr.length()) { idx -> optsArr.optString(idx).trim() }.filter { it.isNotEmpty() }
-        } else {
-            emptyList()
-        }
-        val wakeAt = if (obj.has("wake_at_ms") && !obj.isNull("wake_at_ms")) {
-            obj.optLong("wake_at_ms").takeIf { it > 0L }
-        } else {
-            null
-        }
-        return AttentionParkedWaitUi(
-            waitId = waitId,
-            runId = runId,
-            waitKind = obj.optString("wait_kind", "human").trim().ifEmpty { "human" },
-            title = obj.optString("title").trim(),
-            prompt = obj.optString("prompt").trim(),
-            inputKind = obj.optNullableString("input_kind"),
-            options = opts,
-            topic = obj.optNullableString("topic"),
-            wakeAtMs = wakeAt,
-            hibernated = obj.optBoolean("hibernated", false),
-        )
-    }
-
-    private fun JSONObject.optNullableString(key: String): String? {
-        if (isNull(key)) return null
-        return optString(key).trim().takeIf { it.isNotEmpty() }
     }
 }

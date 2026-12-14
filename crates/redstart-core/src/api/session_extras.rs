@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION};
+use reqwest::header::ACCEPT;
 use serde_json::{Value, json};
 
 use super::session_extras_models::{
@@ -255,7 +255,7 @@ pub fn core_take_queued_prompt(
                 .timeout(Duration::from_millis(QUEUE_READ_TIMEOUT_MS))
                 .header(ACCEPT, "application/json");
             if let Some(tok) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+                req = req.bearer_auth(tok);
             }
             let Ok(resp) = req.send().await else {
                 saw_error = true;
