@@ -6,10 +6,10 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 ### Pre-1.0 Architecture: Single-Writer Actors & Shared Rust Core
 - **Track 1 — Agent Protocol Cache Reset Unification (`redstart-server`):** Fold remaining per-agent protocol caches (`init_cache`, `pending_rpcs`, `replay_ring`) under unified single-point child reset orchestration so `AgentSessionActor` and protocol state never diverge across restarts.
-- **Track 3B — Web UI Panel & Timeline Effect-Slot Migration (`redstart-server/assets/ts/`):** Migrate remaining panel pollers (`inspector.ts` / `changes_poll.ts`, `attention.ts`, `host_stats.ts`, `server_update.ts`) and `timeline.ts` scroll-pin state onto `EffectSlotManager` and the single-writer store.
 - **Track 4 — Mobile Shared Rust Core & Thin Android Shell (`redstart-core`, `android/`):** Move mobile HTTP/JSON clients, duplicated timeline/diff/markdown/menu reducers, and a single-writer `ClientCoreActor` into `crates/redstart-core` exported over UniFFI—leaving Android a thin Compose + OS-bridge shell and making a future iOS SwiftUI client inherit 100% of core logic on day 1.
 
 ### Platform & Capabilities
+- **Private Shell PTY Network-Interruption Resilience (`redstart-protocol`, `redstart-server`, `redstart-core`, Web UI & Android)** — Keep E2EE Private Shell PTY sessions alive across brief network drops, Wi-Fi ↔ cellular switches, and mobile screen locks via a detached grace-period `PtySessionRegistry` with a bounded RAM-only zeroized scrollback ring buffer and re-keyed `resume_token` reconnect (while explicit close still terminates immediately).
 - **Podman Containerfile, Quadlet & GHCR multi-arch OCI images** — Optional rootless Podman sandbox and prebuilt multi-arch OCI images on GHCR packaging `redstart-server` + agent CLIs so isolated workspace sandboxes can join your tailnet as first-class ephemeral Redstart hosts selectable right from the host switcher.
 
 ## Later

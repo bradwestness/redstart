@@ -1,6 +1,7 @@
 /** Keyed in-place timeline reconciler, item signature builder, and live activity indicator. */
 import { $, escapeHtml } from '@rs/dom';
 import { renderChangesPill } from '@rs/changes_pill';
+import * as ps from '@rs/panel_store';
 import { getSessionStoreState } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import { getSmoothedStreamBody, resetStreamSmoother } from '@rs/stream_smooth';
@@ -34,9 +35,6 @@ interface NoticePillElement extends HTMLElement {
   _rsNoticeTimer?: ReturnType<typeof setTimeout>;
 }
 let pendingScrollRaf: number | null = null;
-let scrollTrackTop = 0;
-let scrollTrackHeight = 0;
-let scrollUserUp = false;
 let timelineResizeObserver: ResizeObserver | null = null;
 
 function clearPendingScrollRaf(): void {
@@ -48,19 +46,24 @@ function clearPendingScrollRaf(): void {
 
 export function resetTimelineScrollTracking(el?: HTMLElement | null): void {
   const tl = el ?? $('rs-timeline');
-  scrollUserUp = false;
-  if (!tl) return;
-  scrollTrackTop = tl.scrollTop;
-  scrollTrackHeight = tl.scrollHeight;
+  ps.dispatchPanelAction({
+    type: 'timeline_scroll_reset',
+    trackTop: tl ? tl.scrollTop : 0,
+    trackHeight: tl ? tl.scrollHeight : 0,
+  });
 }
 
 export function syncTimelinePinnedBottom(force = false): void {
   const tl = $('rs-timeline');
-  if (!tl || (!force && (!state.isPinnedToBottom || scrollUserUp))) return;
+  const scroll = ps.getPanelStoreState().timelineScroll;
+  if (!tl || (!force && (!state.isPinnedToBottom || scroll.userUp))) return;
   state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
   tl.scrollTop = tl.scrollHeight;
-  scrollTrackTop = tl.scrollTop;
-  scrollTrackHeight = tl.scrollHeight;
+  ps.dispatchPanelAction({
+    type: 'timeline_scroll_synced',
+    trackTop: tl.scrollTop,
+    trackHeight: tl.scrollHeight,
+  });
 }
 
 function getSeenTimelineKeys(): Set<string> {
@@ -315,12 +318,15 @@ export function renderTimeline(forceReset = false): void {
   }
   if (state.isPinnedToBottom) {
     if (forceReset) {
-      scrollUserUp = false;
       state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
     }
     el.scrollTop = el.scrollHeight;
-    scrollTrackTop = el.scrollTop;
-    scrollTrackHeight = el.scrollHeight;
+    ps.dispatchPanelAction({
+      type: 'timeline_scroll_synced',
+      trackTop: el.scrollTop,
+      trackHeight: el.scrollHeight,
+      clearUserUp: forceReset,
+    });
     if (
       forceReset &&
       !state.isGenerating &&
@@ -335,7 +341,7 @@ export function renderTimeline(forceReset = false): void {
         if (
           !state.isPinnedToBottom ||
           state.isGenerating ||
-          scrollUserUp ||
+          ps.getPanelStoreState().timelineScroll.userUp ||
           state.sessionId !== snapSid ||
           getSessionStoreState().loadGen !== snapLoadGen
         ) {
@@ -346,8 +352,11 @@ export function renderTimeline(forceReset = false): void {
     }
   } else {
     restoreTimelineAnchor(el, anchor, prevScrollTop);
-    scrollTrackTop = el.scrollTop;
-    scrollTrackHeight = el.scrollHeight;
+    ps.dispatchPanelAction({
+      type: 'timeline_scroll_synced',
+      trackTop: el.scrollTop,
+      trackHeight: el.scrollHeight,
+    });
   }
   appHooks.updateJumpLatestBtn();
   renderChangesPill();
@@ -425,60 +434,49 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
   }
   resetTimelineScrollTracking(tl);
   const markUserScrollUp = (): void => {
-    scrollUserUp = true;
+    ps.dispatchPanelAction({ type: 'timeline_user_scroll_up' });
     state.autoScrollingUntil = 0;
     clearPendingScrollRaf();
   };
   tl.addEventListener('wheel', (ev: Event) => {
     const dy = (ev as WheelEvent).deltaY;
     if (dy < 0) markUserScrollUp();
-    else if (dy > 0) scrollUserUp = false;
+    else if (dy > 0) ps.dispatchPanelAction({ type: 'timeline_user_wheel_down' });
   }, { passive: true });
   tl.addEventListener('touchstart', markUserScrollUp, { passive: true });
   tl.addEventListener('load', () => {
-    if (state.isPinnedToBottom && !scrollUserUp) syncTimelinePinnedBottom();
+    if (state.isPinnedToBottom && !ps.getPanelStoreState().timelineScroll.userUp) {
+      syncTimelinePinnedBottom();
+    }
   }, true);
   if (typeof ResizeObserver === 'function') {
     timelineResizeObserver?.disconnect();
     timelineResizeObserver = new ResizeObserver(() => {
-      if (state.isPinnedToBottom && !scrollUserUp) syncTimelinePinnedBottom();
+      if (state.isPinnedToBottom && !ps.getPanelStoreState().timelineScroll.userUp) {
+        syncTimelinePinnedBottom();
+      }
     });
     timelineResizeObserver.observe(tl);
   }
   tl.addEventListener('scroll', () => {
-    const curTop = tl.scrollTop;
-    const curHeight = tl.scrollHeight;
-    const scrolledUp = curTop < scrollTrackTop;
-    const contentGrew = curHeight > scrollTrackHeight;
-    const near = curHeight - curTop - tl.clientHeight <= 48;
-    const inAutoWindow = Date.now() < state.autoScrollingUntil;
-    if (scrolledUp && !near && state.isPinnedToBottom && (scrollUserUp || !inAutoWindow)) {
-      scrollTrackTop = curTop;
-      scrollTrackHeight = curHeight;
-      scrollUserUp = false;
-      state.autoScrollingUntil = 0;
-      clearPendingScrollRaf();
-      state.isPinnedToBottom = false;
-      onUpdateJumpLatest();
-      return;
-    }
-    if (inAutoWindow) {
-      scrollTrackTop = curTop;
-      scrollTrackHeight = curHeight;
-      return;
-    }
-    const grewWhilePinned = contentGrew && curTop >= scrollTrackTop && !scrollUserUp;
-    scrollTrackTop = curTop;
-    scrollTrackHeight = curHeight;
-    if (state.isPinnedToBottom && !near && grewWhilePinned) {
+    const decision = ps.evaluateTimelineScrollStep(ps.getPanelStoreState().timelineScroll, {
+      curTop: tl.scrollTop,
+      curHeight: tl.scrollHeight,
+      clientHeight: tl.clientHeight,
+      isPinnedToBottom: state.isPinnedToBottom,
+      autoScrollingUntil: state.autoScrollingUntil,
+      nowMs: Date.now(),
+    });
+    ps.dispatchPanelAction({ type: 'timeline_scroll_applied', next: decision.nextScroll });
+    if (decision.clearAutoWindow) state.autoScrollingUntil = 0;
+    if (decision.clearPendingRaf) clearPendingScrollRaf();
+    if (decision.repinBottom) {
       syncTimelinePinnedBottom(true);
       return;
     }
-    if (near) scrollUserUp = false;
-    if (near === state.isPinnedToBottom) return;
-    state.isPinnedToBottom = near;
-    if (near) state.unseenUpdates = 0;
-    onUpdateJumpLatest();
+    state.isPinnedToBottom = decision.nextPinned;
+    if (decision.clearUnseen) state.unseenUpdates = 0;
+    if (decision.notifyJumpLatest) onUpdateJumpLatest();
   }, { passive: true });
 }
 

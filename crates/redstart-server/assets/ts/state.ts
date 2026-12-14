@@ -1,6 +1,7 @@
 /** Strongly-typed global Web UI state store and cross-module callback registry. */
 import { $, getDefaultCwd, getShellEl, isRecord } from '@rs/dom';
 import { applyOpenWorkspaceInspectorClasses } from '@rs/panel_resizers';
+import { resetPanelStore } from '@rs/panel_store';
 import { resetSessionStore } from '@rs/session_store';
 import type {
   AuthRequiredTimelineItem,
@@ -287,6 +288,7 @@ export function resetState(): void {
   if (state.activeTurnsTimer !== null) clearTimeout(state.activeTurnsTimer);
   Object.assign(state, createInitialState());
   resetSessionStore();
+  resetPanelStore();
 }
 
 export function hasDraftForAgent(

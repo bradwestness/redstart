@@ -1,8 +1,17 @@
 /** In-place redstart-server self-update check, apply, restart polling, and UI controls. */
 import { authHeaders } from '@rs/api';
 import { $, getBasePrefix, getErrorMessage, isRecord } from '@rs/dom';
+import {
+  type AvailableServerUpdate,
+  dispatchPanelAction,
+  getPanelStoreState,
+  PANEL_EFFECT_SLOTS,
+  panelEffects,
+} from '@rs/panel_store';
 import { appHooks, state } from '@rs/state';
 import { hasServerCapability } from '@rs/ws_handshake';
+
+export type { AvailableServerUpdate };
 
 export const DEFAULT_SERVER_UPDATE_STATUS = 'In-place updates are enabled on this host.';
 
@@ -20,20 +29,9 @@ async function readJsonRecord(res: Response): Promise<Record<string, unknown>> {
   return isRecord(raw) ? raw : {};
 }
 
-export interface AvailableServerUpdate {
-  latestVersion: string;
-  currentVersion: string;
-}
-
 const BG_CHECK_DELAY_MS = 2_400;
-let availableUpdateInfo: AvailableServerUpdate | null = null;
 let bgCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let restartPollTimer: ReturnType<typeof setTimeout> | null = null;
-let restartPollGen = 0;
-let lastBgCheckedVersion = '';
-let activeBgCheckToken = 0;
-let nextBgCheckToken = 0;
-let updateOpSeq = 0;
 
 function clearBgCheckTimer(): void {
   if (bgCheckTimer !== null) {
@@ -43,7 +41,8 @@ function clearBgCheckTimer(): void {
 }
 
 function clearRestartPollTimer(): void {
-  restartPollGen += 1;
+  dispatchPanelAction({ type: 'server_update_restart_bumped' });
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_RESTART);
   if (restartPollTimer !== null) {
     clearTimeout(restartPollTimer);
     restartPollTimer = null;
@@ -56,28 +55,26 @@ export function getAvailableServerUpdate(): AvailableServerUpdate | null {
   ) {
     return null;
   }
-  return availableUpdateInfo;
+  return getPanelStoreState().serverUpdate.availableUpdateInfo;
 }
 
 export function setAvailableServerUpdateForTest(info: AvailableServerUpdate | null): void {
-  availableUpdateInfo = info;
+  dispatchPanelAction({ type: 'server_update_available_set', info });
   state.serverUpdateAvailable = Boolean(info);
 }
 
 export function resetServerUpdateForTest(): void {
   clearBgCheckTimer();
   clearRestartPollTimer();
-  availableUpdateInfo = null;
-  lastBgCheckedVersion = '';
-  activeBgCheckToken = 0;
-  updateOpSeq += 1;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG);
+  dispatchPanelAction({ type: 'server_update_reset' });
 }
 
 function resetStaleUpdateStatus(): void {
   clearBgCheckTimer();
-  updateOpSeq += 1;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG);
   state.serverUpdateAvailable = false;
-  availableUpdateInfo = null;
+  dispatchPanelAction({ type: 'server_update_available_set', info: null });
   setServerUpdateBusy(false, DEFAULT_SERVER_UPDATE_STATUS);
   appHooks.syncActiveNudge();
 }
@@ -115,11 +112,11 @@ export function setServerUpdateBusy(busy: boolean, message?: string): void {
 export async function checkForServerUpdate(opts?: { force?: boolean }): Promise<void> {
   if (state.serverUpdateBusy) return;
   clearBgCheckTimer();
-  updateOpSeq += 1;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG);
   const startHadHandshake = Boolean(state.serverHandshake);
   const startVersion = currentHandshakeServerVersion();
   state.serverUpdateAvailable = false;
-  availableUpdateInfo = null;
+  dispatchPanelAction({ type: 'server_update_available_set', info: null });
   appHooks.syncActiveNudge();
   setServerUpdateBusy(true, 'Checking GitHub Releases…');
   try {
@@ -149,10 +146,13 @@ export async function checkForServerUpdate(opts?: { force?: boolean }): Promise<
     }
     if (data.update_available && data.asset_available !== false && latestVer) {
       state.serverUpdateAvailable = true;
-      availableUpdateInfo = {
-        latestVersion: latestVer,
-        currentVersion: curVer || startVersion,
-      };
+      dispatchPanelAction({
+        type: 'server_update_available_set',
+        info: {
+          latestVersion: latestVer,
+          currentVersion: curVer || startVersion,
+        },
+      });
       setServerUpdateBusy(false, `Update available: v${latestVer} (running v${curVer}).`);
       appHooks.evaluateNudgesSoon(600);
     } else if (latestVer && data.asset_available === false) {
@@ -172,56 +172,63 @@ export async function checkForServerUpdate(opts?: { force?: boolean }): Promise<
 
 /** Silent cached release check used to power contextual server-update nudges without UI noise. */
 export async function checkForServerUpdateInBackground(): Promise<void> {
-  if (state.serverUpdateBusy || activeBgCheckToken !== 0 || !hasServerCapability('self_update')) {
+  if (
+    state.serverUpdateBusy ||
+    panelEffects.isInFlight(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG) ||
+    !hasServerCapability('self_update')
+  ) {
     return;
   }
   const startVersion = currentHandshakeServerVersion();
-  if (!startVersion || lastBgCheckedVersion === startVersion) return;
-  const startOpSeq = updateOpSeq;
-  const bgToken = ++nextBgCheckToken;
-  lastBgCheckedVersion = startVersion;
-  activeBgCheckToken = bgToken;
-  try {
-    const res = await fetch(`${getBasePrefix()}/api/server/update/check`, {
-      headers: authHeaders(),
-    });
-    if (state.serverUpdateBusy || startOpSeq !== updateOpSeq) return;
-    if (!res.ok) return;
-    const data = await readJsonRecord(res);
-    if (state.serverUpdateBusy || startOpSeq !== updateOpSeq) return;
-    const curVer = strField(data, 'current_version').trim();
-    const latestVer = strField(data, 'latest_version').trim();
-    if (isServerUpdateHandshakeStale(true, startVersion, curVer)) return;
-    if (
-      data.eligible !== false && data.update_available && data.asset_available !== false &&
-      latestVer
-    ) {
-      state.serverUpdateAvailable = true;
-      availableUpdateInfo = {
-        latestVersion: latestVer,
-        currentVersion: curVer || startVersion,
-      };
-      setServerUpdateBusy(
-        false,
-        `Update available: v${latestVer} (running v${curVer || startVersion}).`,
-      );
-      appHooks.evaluateNudgesSoon(600);
-    } else {
-      state.serverUpdateAvailable = false;
-      availableUpdateInfo = null;
-      appHooks.syncActiveNudge();
-    }
-  } catch {
-    // Silent background check: ignore transient network/offline failures.
-  } finally {
-    if (activeBgCheckToken === bgToken) activeBgCheckToken = 0;
+  if (!startVersion || getPanelStoreState().serverUpdate.lastBgCheckedVersion === startVersion) {
+    return;
   }
+  dispatchPanelAction({ type: 'server_update_bg_checked_set', version: startVersion });
+  await panelEffects.runLatest(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG, async (ctx) => {
+    try {
+      const res = await fetch(`${getBasePrefix()}/api/server/update/check`, {
+        headers: authHeaders(),
+        signal: ctx.signal,
+      });
+      if (!ctx.isCurrent() || state.serverUpdateBusy) return;
+      if (!res.ok) return;
+      const data = await readJsonRecord(res);
+      if (!ctx.isCurrent() || state.serverUpdateBusy) return;
+      const curVer = strField(data, 'current_version').trim();
+      const latestVer = strField(data, 'latest_version').trim();
+      if (isServerUpdateHandshakeStale(true, startVersion, curVer)) return;
+      if (
+        data.eligible !== false && data.update_available && data.asset_available !== false &&
+        latestVer
+      ) {
+        state.serverUpdateAvailable = true;
+        dispatchPanelAction({
+          type: 'server_update_available_set',
+          info: {
+            latestVersion: latestVer,
+            currentVersion: curVer || startVersion,
+          },
+        });
+        setServerUpdateBusy(
+          false,
+          `Update available: v${latestVer} (running v${curVer || startVersion}).`,
+        );
+        appHooks.evaluateNudgesSoon(600);
+      } else {
+        state.serverUpdateAvailable = false;
+        dispatchPanelAction({ type: 'server_update_available_set', info: null });
+        appHooks.syncActiveNudge();
+      }
+    } catch {
+      // Silent background check: ignore transient network/offline/abort failures.
+    }
+  });
 }
 
 export function scheduleBackgroundServerUpdateCheck(delayMs = BG_CHECK_DELAY_MS): void {
   if (!hasServerCapability('self_update')) return;
   const curVer = currentHandshakeServerVersion();
-  if (!curVer || lastBgCheckedVersion === curVer) return;
+  if (!curVer || getPanelStoreState().serverUpdate.lastBgCheckedVersion === curVer) return;
   if (bgCheckTimer !== null) clearTimeout(bgCheckTimer);
   bgCheckTimer = setTimeout(() => {
     bgCheckTimer = null;
@@ -236,45 +243,67 @@ export function waitForServerRestartAndReload(
   onTimeout?: () => void,
 ): void {
   clearRestartPollTimer();
-  const myGen = restartPollGen;
+  const myGen = getPanelStoreState().serverUpdate.restartPollGen;
   let sawDown = false;
   let attempts = 0;
   const poll = async (): Promise<void> => {
-    if (myGen !== restartPollGen) return;
+    if (myGen !== getPanelStoreState().serverUpdate.restartPollGen) return;
     attempts += 1;
-    try {
-      const sig = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(4000)
-        : undefined;
-      const res = await fetch(`${getBasePrefix()}/healthz`, {
-        headers: authHeaders(),
-        cache: 'no-store',
-        signal: sig,
-      });
-      if (myGen !== restartPollGen) return;
-      if (res.ok) {
-        const body = await readJsonRecord(res);
-        const serverVer = strField(body, 'server_version');
-        const versionChanged = Boolean(
-          (targetVersion && serverVer === targetVersion && targetVersion !== fromVersion) ||
-            (fromVersion && serverVer && serverVer !== fromVersion),
-        );
-        if (sawDown || versionChanged) {
-          clearRestartPollTimer();
-          const msg = serverVer
-            ? `Server is back online on v${serverVer} — reloading…`
-            : 'Server is back online — reloading…';
-          setServerUpdateBusy(true, msg);
-          onStatus?.(msg);
-          return globalThis.location.reload();
+    let reloaded = false;
+    await panelEffects.runLatest(PANEL_EFFECT_SLOTS.SERVER_UPDATE_RESTART, async (ctx) => {
+      let localCtrl: AbortController | null = null;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      const forwardAbort = (): void => localCtrl?.abort();
+      try {
+        let sig: AbortSignal = ctx.signal;
+        const hasTimeout = typeof AbortSignal !== 'undefined' &&
+          typeof AbortSignal.timeout === 'function';
+        if (hasTimeout && typeof AbortSignal.any === 'function') {
+          sig = AbortSignal.any([ctx.signal, AbortSignal.timeout(4000)]);
+        } else if (hasTimeout && typeof AbortController !== 'undefined') {
+          localCtrl = new AbortController();
+          if (ctx.signal.aborted) localCtrl.abort();
+          else ctx.signal.addEventListener('abort', forwardAbort, { once: true });
+          timeoutId = setTimeout(() => localCtrl?.abort(), 4000);
+          sig = localCtrl.signal;
         }
-      } else {
-        sawDown = true;
+        const res = await fetch(`${getBasePrefix()}/healthz`, {
+          headers: authHeaders(),
+          cache: 'no-store',
+          signal: sig,
+        });
+        if (!ctx.isCurrent() || myGen !== getPanelStoreState().serverUpdate.restartPollGen) return;
+        if (res.ok) {
+          const body = await readJsonRecord(res);
+          if (!ctx.isCurrent() || myGen !== getPanelStoreState().serverUpdate.restartPollGen) {
+            return;
+          }
+          const serverVer = strField(body, 'server_version');
+          const versionChanged = Boolean(
+            (targetVersion && serverVer === targetVersion && targetVersion !== fromVersion) ||
+              (fromVersion && serverVer && serverVer !== fromVersion),
+          );
+          if (sawDown || versionChanged) {
+            clearRestartPollTimer();
+            const msg = serverVer
+              ? `Server is back online on v${serverVer} — reloading…`
+              : 'Server is back online — reloading…';
+            setServerUpdateBusy(true, msg);
+            onStatus?.(msg);
+            reloaded = true;
+            globalThis.location.reload();
+          }
+        } else {
+          sawDown = true;
+        }
+      } catch {
+        if (ctx.isCurrent()) sawDown = true;
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        if (localCtrl) ctx.signal.removeEventListener('abort', forwardAbort);
       }
-    } catch {
-      sawDown = true;
-    }
-    if (myGen !== restartPollGen) return;
+    });
+    if (reloaded || myGen !== getPanelStoreState().serverUpdate.restartPollGen) return;
     if (attempts >= 45) {
       clearRestartPollTimer();
       state.serverUpdateAvailable = false;
@@ -293,7 +322,7 @@ export function waitForServerRestartAndReload(
 export async function triggerServerSelfUpdate(onStatus?: (msg: string) => void): Promise<void> {
   if (state.serverUpdateBusy) return;
   clearBgCheckTimer();
-  updateOpSeq += 1;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG);
   if (!hasServerCapability('self_update')) {
     state.serverUpdateAvailable = false;
     const msg = 'Self-update is not enabled on this host.';
@@ -302,8 +331,8 @@ export async function triggerServerSelfUpdate(onStatus?: (msg: string) => void):
     return;
   }
   const startVersion = currentHandshakeServerVersion();
-  const expectedTarget = availableUpdateInfo?.latestVersion || '';
-  availableUpdateInfo = null;
+  const expectedTarget = getPanelStoreState().serverUpdate.availableUpdateInfo?.latestVersion || '';
+  dispatchPanelAction({ type: 'server_update_available_set', info: null });
   appHooks.syncActiveNudge();
   const startMsg = 'Downloading & verifying latest redstart-server…';
   setServerUpdateBusy(true, startMsg);
@@ -362,9 +391,9 @@ export function syncServerSelfUpdateUi(): void {
   const applyBtn = $<BoundButtonElement>('rs-server-update-apply-btn');
   if (!enabled) {
     clearBgCheckTimer();
-    updateOpSeq += 1;
+    panelEffects.cancel(PANEL_EFFECT_SLOTS.SERVER_UPDATE_BG);
     state.serverUpdateAvailable = false;
-    availableUpdateInfo = null;
+    dispatchPanelAction({ type: 'server_update_available_set', info: null });
     appHooks.syncActiveNudge();
     if (box) box.hidden = true;
     if (applyBtn) applyBtn.hidden = true;
@@ -373,7 +402,7 @@ export function syncServerSelfUpdateUi(): void {
     return;
   }
   if (!state.serverUpdateAvailable) {
-    availableUpdateInfo = null;
+    dispatchPanelAction({ type: 'server_update_available_set', info: null });
     appHooks.syncActiveNudge();
   }
   if (!box) return;

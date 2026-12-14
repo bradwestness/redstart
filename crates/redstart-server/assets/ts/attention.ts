@@ -1,5 +1,6 @@
 /** Unified cross-agent Needs Attention Inbox UI wiring (HTMX partial refresh, popover, jump). */
 import { $, getBasePrefix, getDefaultCwd } from '@rs/dom';
+import * as ps from '@rs/panel_store';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { setCrossAgentAttentionCounts } from '@rs/tab_status';
 import type { SessionRecord } from '@rs/types';
@@ -33,16 +34,9 @@ interface QueuedAttentionPost {
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRefreshAt = 0;
-let popoverOpen = false;
 let attentionBound = false;
-let inFlightGetCount = 0;
-let inFlightMarkReadCount = 0;
-let inFlightHtmxMutationCount = 0;
-let activePostCount = 0;
-let activePostFailed = false;
 const pendingPostQueue: QueuedAttentionPost[] = [];
-let deferredRefreshPending = false;
-let lastSwapHadFeedback = false;
+const att = () => ps.getPanelStoreState().attention;
 
 function isAttentionMutationDetail(detail: HtmxRequestDetail | undefined): boolean {
   if (!detail) return false;
@@ -165,38 +159,41 @@ export function syncAttentionSummaryFromDom(): void {
   }
   const feedback = (summaryEl?.dataset.feedback || '').trim();
   if (feedback && summaryEl) {
-    lastSwapHadFeedback = true;
+    ps.dispatchPanelAction({ type: 'attention_feedback_set', hasFeedback: true });
     summaryEl.dataset.feedbackConsumed = '1';
     delete summaryEl.dataset.feedback;
-    if (!popoverOpen) {
+    if (!att().popoverOpen) {
       showTransientNotice(feedback, 4500);
     }
   } else if (summaryEl?.dataset.feedbackConsumed !== '1') {
-    lastSwapHadFeedback = false;
+    ps.dispatchPanelAction({ type: 'attention_feedback_set', hasFeedback: false });
   }
 }
 
 function hasInFlightAttentionMutation(): boolean {
+  const cur = att();
   return (
-    inFlightMarkReadCount > 0 ||
-    inFlightHtmxMutationCount > 0 ||
-    activePostCount > 0 ||
+    cur.inFlightMarkReadCount > 0 ||
+    cur.inFlightHtmxMutationCount > 0 ||
+    cur.activePostCount > 0 ||
     pendingPostQueue.length > 0
   );
 }
 
 function maybeFlushDeferredAttentionRefresh(): void {
-  if (hasInFlightAttentionMutation() || inFlightGetCount > 0 || !deferredRefreshPending) {
+  const cur = att();
+  if (hasInFlightAttentionMutation() || cur.inFlightGetCount > 0 || !cur.deferredRefreshPending) {
     return;
   }
-  const keepFeedback = lastSwapHadFeedback && popoverOpen;
-  deferredRefreshPending = false;
-  lastSwapHadFeedback = false;
+  const keepFeedback = cur.lastSwapHadFeedback && cur.popoverOpen;
+  ps.dispatchPanelAction({ type: 'attention_deferred_refresh_set', pending: false });
+  ps.dispatchPanelAction({ type: 'attention_feedback_set', hasFeedback: false });
   if (!keepFeedback) refreshAttentionInbox(true);
 }
 
 function drainAttentionPostQueue(): void {
-  if (activePostCount > 0 || inFlightGetCount > 0 || pendingPostQueue.length === 0) {
+  const cur = att();
+  if (cur.activePostCount > 0 || cur.inFlightGetCount > 0 || pendingPostQueue.length === 0) {
     return;
   }
   const host = $('rs-attention-host');
@@ -208,17 +205,14 @@ function drainAttentionPostQueue(): void {
   }
   const next = pendingPostQueue.shift();
   if (!next) return;
-  activePostCount += 1;
-  activePostFailed = false;
-  lastSwapHadFeedback = false;
+  ps.dispatchPanelAction({ type: 'attention_post_started' });
   const finishPost = (): void => {
-    const failed = activePostFailed;
-    activePostFailed = false;
-    activePostCount = Math.max(0, activePostCount - 1);
+    const failed = att().activePostFailed;
+    ps.dispatchPanelAction({ type: 'attention_post_finished' });
     if (failed) {
       reenableSubmitButtons(next.disabledButtons);
       showTransientNotice('Could not complete attention action. Please retry.', 4500);
-      deferredRefreshPending = true;
+      ps.dispatchPanelAction({ type: 'attention_deferred_refresh_set', pending: true });
     }
     if (pendingPostQueue.length > 0) {
       drainAttentionPostQueue();
@@ -236,18 +230,18 @@ function drainAttentionPostQueue(): void {
       }),
     )
       .catch(() => {
-        activePostFailed = true;
+        ps.dispatchPanelAction({ type: 'attention_post_failed' });
       })
       .finally(finishPost);
   } catch {
-    activePostFailed = true;
+    ps.dispatchPanelAction({ type: 'attention_post_failed' });
     finishPost();
   }
 }
 
 export function refreshAttentionInbox(force = false): void {
-  if (hasInFlightAttentionMutation() || inFlightGetCount > 0) {
-    deferredRefreshPending = true;
+  if (hasInFlightAttentionMutation() || att().inFlightGetCount > 0) {
+    ps.dispatchPanelAction({ type: 'attention_deferred_refresh_set', pending: true });
     return;
   }
   const host = $('rs-attention-host');
@@ -255,15 +249,15 @@ export function refreshAttentionInbox(force = false): void {
   if (!host || !htmx) return;
   const run = (): void => {
     refreshTimer = null;
-    if (hasInFlightAttentionMutation() || inFlightGetCount > 0) {
-      deferredRefreshPending = true;
+    if (hasInFlightAttentionMutation() || att().inFlightGetCount > 0) {
+      ps.dispatchPanelAction({ type: 'attention_deferred_refresh_set', pending: true });
       return;
     }
     lastRefreshAt = Date.now();
     const url = buildAttentionPartialUrl(state.sessionId);
-    inFlightGetCount += 1;
+    ps.dispatchPanelAction({ type: 'attention_get_started' });
     const finishGet = (): void => {
-      inFlightGetCount = Math.max(0, inFlightGetCount - 1);
+      ps.dispatchPanelAction({ type: 'attention_get_finished' });
       if (pendingPostQueue.length > 0) {
         drainAttentionPostQueue();
         return;
@@ -296,7 +290,7 @@ export function refreshAttentionInbox(force = false): void {
 export function setAttentionPopoverOpen(open: boolean): void {
   const pop = $('rs-attention-popover');
   const btn = $('rs-inbox-btn');
-  popoverOpen = open;
+  ps.dispatchPanelAction({ type: 'attention_popover_set', open });
   if (pop) pop.hidden = !open;
   if (btn) btn.setAttribute('aria-expanded', String(open));
   if (open) {
@@ -314,7 +308,7 @@ export function setAttentionPopoverOpen(open: boolean): void {
 }
 
 export function isAttentionPopoverOpen(): boolean {
-  return popoverOpen;
+  return att().popoverOpen;
 }
 
 export function markSessionReadAndRefresh(sessionId: string | null): void {
@@ -323,16 +317,14 @@ export function markSessionReadAndRefresh(sessionId: string | null): void {
     refreshAttentionInbox();
     return;
   }
-  inFlightMarkReadCount += 1;
+  ps.dispatchPanelAction({ type: 'attention_mark_read_started' });
   void appHooks.apiPost(`/api/attention/${encodeURIComponent(sid)}/read`, {})
     .catch(() => {})
     .finally(() => {
-      inFlightMarkReadCount = Math.max(0, inFlightMarkReadCount - 1);
+      ps.dispatchPanelAction({ type: 'attention_mark_read_finished' });
       if (!hasInFlightAttentionMutation()) {
-        deferredRefreshPending = false;
+        ps.dispatchPanelAction({ type: 'attention_deferred_refresh_set', pending: false });
         refreshAttentionInbox(true);
-      } else if (deferredRefreshPending) {
-        deferredRefreshPending = true;
       }
     });
 }
@@ -372,7 +364,7 @@ export function bindAttentionEvents(): void {
   if (inboxBtn) {
     inboxBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      setAttentionPopoverOpen(!popoverOpen);
+      setAttentionPopoverOpen(!att().popoverOpen);
     });
   }
 
@@ -383,7 +375,7 @@ export function bindAttentionEvents(): void {
     const toggleEl = target.closest<HTMLElement>('[data-attention-toggle]');
     if (toggleEl) {
       ev.stopPropagation();
-      setAttentionPopoverOpen(!popoverOpen);
+      setAttentionPopoverOpen(!att().popoverOpen);
       return;
     }
 
@@ -394,7 +386,7 @@ export function bindAttentionEvents(): void {
       return;
     }
 
-    if (popoverOpen) {
+    if (att().popoverOpen) {
       const pop = $('rs-attention-popover');
       const btn = $('rs-inbox-btn');
       if (pop && !pop.contains(target) && (!btn || !btn.contains(target))) {
@@ -404,7 +396,7 @@ export function bindAttentionEvents(): void {
   });
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && popoverOpen) setAttentionPopoverOpen(false);
+    if (ev.key === 'Escape' && att().popoverOpen) setAttentionPopoverOpen(false);
   });
 
   document.addEventListener(
@@ -436,8 +428,7 @@ export function bindAttentionEvents(): void {
   document.body?.addEventListener('htmx:beforeRequest', (ev: Event) => {
     const detail = (ev as CustomEvent<HtmxRequestDetail>).detail;
     if (!isAttentionMutationDetail(detail)) return;
-    inFlightHtmxMutationCount += 1;
-    lastSwapHadFeedback = false;
+    ps.dispatchPanelAction({ type: 'attention_htmx_mutation_started' });
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -447,15 +438,19 @@ export function bindAttentionEvents(): void {
   document.body?.addEventListener('htmx:afterRequest', (ev: Event) => {
     const detail = (ev as CustomEvent<HtmxRequestDetail>).detail;
     if (!isAttentionMutationDetail(detail)) return;
-    if (detail?.failed === true || detail?.successful === false) activePostFailed = true;
-    inFlightHtmxMutationCount = Math.max(0, inFlightHtmxMutationCount - 1);
+    ps.dispatchPanelAction({
+      type: 'attention_htmx_mutation_finished',
+      failed: detail?.failed === true || detail?.successful === false,
+    });
     maybeFlushDeferredAttentionRefresh();
   });
 
   for (const errEv of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
     document.body?.addEventListener(errEv, (ev: Event) => {
       const detail = (ev as CustomEvent<HtmxRequestDetail>).detail;
-      if (isAttentionMutationDetail(detail)) activePostFailed = true;
+      if (isAttentionMutationDetail(detail)) {
+        ps.dispatchPanelAction({ type: 'attention_post_failed' });
+      }
     });
   }
 
@@ -473,16 +468,9 @@ export function resetAttentionForTest(): void {
   if (refreshTimer !== null) clearTimeout(refreshTimer);
   refreshTimer = null;
   lastRefreshAt = 0;
-  popoverOpen = false;
   attentionBound = false;
-  inFlightGetCount = 0;
-  inFlightMarkReadCount = 0;
-  inFlightHtmxMutationCount = 0;
-  activePostCount = 0;
-  activePostFailed = false;
   pendingPostQueue.length = 0;
-  deferredRefreshPending = false;
-  lastSwapHadFeedback = false;
+  ps.dispatchPanelAction({ type: 'attention_reset' });
 }
 
 appHooks.refreshAttentionInbox = refreshAttentionInbox;

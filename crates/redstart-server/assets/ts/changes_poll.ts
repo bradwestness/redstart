@@ -4,6 +4,7 @@ import type { ChangesInputFocusSnapshot } from '@rs/changes_panel';
 import { $, getBasePrefix, getShellEl } from '@rs/dom';
 import { isGitActionInFlight } from '@rs/git_actions';
 import { isGitActionDialogOpen } from '@rs/git_actions_dialogs';
+import { PANEL_EFFECT_SLOTS, panelEffects } from '@rs/panel_store';
 import { appHooks, state } from '@rs/state';
 
 export const CHANGES_POLL_ACTIVE_MS = 3_000;
@@ -11,9 +12,6 @@ export const CHANGES_POLL_IDLE_MS = 6_000;
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollIntervalMs = 0;
-let pollInFlight = false;
-let pollSeq = 0;
-let activeController: AbortController | null = null;
 let lastEtagCwd = '';
 let lastEtag: string | null = null;
 let syncChangesDomHandler:
@@ -36,10 +34,7 @@ export function setChangesPollBeforeApplyHandler(
 
 /** Aborts any in-flight conditional poll and invalidates its response without clearing the cached ETag. */
 export function cancelPendingChangesPoll(): void {
-  pollSeq += 1;
-  activeController?.abort();
-  activeController = null;
-  pollInFlight = false;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.CHANGES_POLL);
 }
 
 export function trackChangesEtag(cwd: string, etag: string | null | undefined): void {
@@ -130,7 +125,10 @@ function hasActiveHtmxXhr(panel: HTMLElement): boolean {
 export async function pollChangesOnce(): Promise<boolean> {
   if (!isChangesPanelVisible()) return false;
   const reqCwd = state.cwd;
-  if (!reqCwd || pollInFlight || isGitActionInFlight(reqCwd) || isGitActionDialogOpen()) {
+  if (
+    !reqCwd || panelEffects.isInFlight(PANEL_EFFECT_SLOTS.CHANGES_POLL) ||
+    isGitActionInFlight(reqCwd) || isGitActionDialogOpen()
+  ) {
     return false;
   }
   const panel = $('rs-inspector-panel-changes');
@@ -140,44 +138,39 @@ export async function pollChangesOnce(): Promise<boolean> {
     lastEtagCwd = reqCwd;
     lastEtag = null;
   }
-  const reqSeq = ++pollSeq;
-  pollInFlight = true;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  activeController = controller;
 
   const headers: Record<string, string> = { ...authHeaders() };
   if (lastEtag) headers['If-None-Match'] = lastEtag;
 
-  try {
-    const url = `${getBasePrefix()}/partials/git-changes?cwd=${encodeURIComponent(reqCwd)}`;
-    const res = await fetch(url, { headers, signal: controller?.signal });
-    if (reqSeq !== pollSeq || state.cwd !== reqCwd) return false;
-    const etag = res.headers?.get?.('ETag') ?? res.headers?.get?.('etag') ?? null;
-    if (res.status === 304) {
-      if (etag) trackChangesEtag(reqCwd, etag);
+  return await panelEffects.runLatest(PANEL_EFFECT_SLOTS.CHANGES_POLL, async (ctx) => {
+    try {
+      const url = `${getBasePrefix()}/partials/git-changes?cwd=${encodeURIComponent(reqCwd)}`;
+      const res = await fetch(url, { headers, signal: ctx.signal });
+      if (!ctx.isCurrent() || state.cwd !== reqCwd) return false;
+      const etag = res.headers?.get?.('ETag') ?? res.headers?.get?.('etag') ?? null;
+      if (res.status === 304) {
+        if (etag) trackChangesEtag(reqCwd, etag);
+        return false;
+      }
+      if (!res.ok) return false;
+      const html = await res.text();
+      if (
+        !ctx.isCurrent() ||
+        state.cwd !== reqCwd ||
+        !isChangesPanelVisible() ||
+        isGitActionInFlight(reqCwd) ||
+        isGitActionDialogOpen()
+      ) {
+        return false;
+      }
+      beforeApplyPolledChangesHandler?.(panel);
+      trackChangesEtag(reqCwd, etag);
+      applyPolledChangesHtml(panel, html);
+      return true;
+    } catch {
       return false;
     }
-    if (!res.ok) return false;
-    const html = await res.text();
-    if (
-      reqSeq !== pollSeq ||
-      state.cwd !== reqCwd ||
-      !isChangesPanelVisible() ||
-      isGitActionInFlight(reqCwd) ||
-      isGitActionDialogOpen()
-    ) {
-      return false;
-    }
-    beforeApplyPolledChangesHandler?.(panel);
-    trackChangesEtag(reqCwd, etag);
-    applyPolledChangesHtml(panel, html);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    if (activeController === controller) activeController = null;
-    if (reqSeq === pollSeq) pollInFlight = false;
-  }
+  });
 }
 
 export function bindChangesVisibilityListener(): void {
@@ -222,10 +215,7 @@ export function resetChangesPollForTest(): void {
     pollTimer = null;
   }
   pollIntervalMs = 0;
-  pollInFlight = false;
-  pollSeq = 0;
-  activeController?.abort();
-  activeController = null;
+  panelEffects.cancel(PANEL_EFFECT_SLOTS.CHANGES_POLL);
   lastEtagCwd = '';
   lastEtag = null;
 }
