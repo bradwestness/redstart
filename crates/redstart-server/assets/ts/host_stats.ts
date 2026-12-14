@@ -1,5 +1,6 @@
 /** Host telemetry inspector panel polling, time-window selection, and HTMX race guards. */
 import { $, getBasePrefix, getShellEl } from '@rs/dom';
+import { dispatchPanelAction, getPanelStoreState } from '@rs/panel_store';
 import { appHooks, state } from '@rs/state';
 
 export type HostWindow = '3m' | '15m' | '1h' | '24h';
@@ -35,9 +36,7 @@ export interface HtmxCustomEvent extends Event {
 
 let hostPollTimer: ReturnType<typeof setInterval> | null = null;
 let hostPollIntervalActiveMs = 0;
-let hostPollInFlight = false;
 let hostPollFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-let hostRequestSeq = 0;
 const boundVisibilityDocs = new WeakSet<Document>();
 
 const isHostWindow = (v: string | null | undefined): v is HostWindow =>
@@ -107,9 +106,8 @@ export function abortActiveHostXhr(panel: HtmxPanelElement | null | undefined): 
 
 export function abortInFlightHostPoll(): void {
   const hostPanel = $<HtmxPanelElement>('rs-inspector-panel-host');
-  const hadInFlight = hostPollInFlight;
-  hostRequestSeq += 1;
-  hostPollInFlight = false;
+  const hadInFlight = getPanelStoreState().host.inFlight;
+  dispatchPanelAction({ type: 'host_request_aborted' });
   clearHostFallbackTimer();
   state.inspectorPanelSigs.host = '';
   if (hadInFlight || hostPanel) abortActiveHostXhr(hostPanel);
@@ -128,7 +126,7 @@ export function syncHostLivePolling(skipImmediateRefresh = false): void {
           syncHostLivePolling();
           return;
         }
-        if (!hostPollInFlight) appHooks.loadHtmxPanel('host');
+        if (!getPanelStoreState().host.inFlight) appHooks.loadHtmxPanel('host');
       }, desiredMs);
     }
     if (!skipImmediateRefresh && wasStopped) appHooks.loadHtmxPanel('host', true);
@@ -160,18 +158,21 @@ export function selectHostWindow(nextWin: string | null | undefined): void {
 export function bindHostPanelEvents(body: HTMLElement): void {
   const finishIfCurrent = (ev: Event, nextSig?: string): void => {
     const detail = getHostDetail(ev);
-    if (!detail || (detail.xhr && detail.xhr._rsHostSeq !== hostRequestSeq)) return;
-    hostPollInFlight = false;
+    const curSeq = getPanelStoreState().host.requestSeq;
+    if (!detail || (detail.xhr && detail.xhr._rsHostSeq !== curSeq)) return;
+    dispatchPanelAction({ type: 'host_request_finished', seq: curSeq });
     clearHostFallbackTimer();
     if (nextSig !== undefined) state.inspectorPanelSigs.host = nextSig;
   };
   body.addEventListener('htmx:beforeRequest', (ev: Event) => {
     const detail = getHostDetail(ev);
-    if (detail?.xhr) detail.xhr._rsHostSeq = hostRequestSeq;
+    if (detail?.xhr) detail.xhr._rsHostSeq = getPanelStoreState().host.requestSeq;
   });
   body.addEventListener('htmx:beforeSwap', (ev: Event) => {
     const detail = getHostDetail(ev);
-    if (detail?.xhr && detail.xhr._rsHostSeq !== hostRequestSeq) detail.shouldSwap = false;
+    if (detail?.xhr && detail.xhr._rsHostSeq !== getPanelStoreState().host.requestSeq) {
+      detail.shouldSwap = false;
+    }
   });
   body.addEventListener('htmx:afterSwap', (ev: Event) => finishIfCurrent(ev, expectedHostSig()));
   const clearHostError = (ev: Event): void => finishIfCurrent(ev, '');
@@ -183,20 +184,18 @@ export function bindHostPanelEvents(body: HTMLElement): void {
 
 export function requestHostPanel(panel: HtmxPanelElement | null | undefined, force = false): void {
   const htmx = globalWithHtmx.htmx;
-  if (!panel || !htmx || (!force && hostPollInFlight)) return;
+  if (!panel || !htmx || (!force && getPanelStoreState().host.inFlight)) return;
   panel.setAttribute('hx-sync', 'this:replace');
-  hostRequestSeq += 1;
-  const reqSeq = hostRequestSeq;
+  const reqSeq = dispatchPanelAction({ type: 'host_request_started' }).host.requestSeq;
   abortActiveHostXhr(panel);
   const url = `${getBasePrefix()}/partials/host?cwd=${encodeURIComponent(state.cwd)}&theme=${
     encodeURIComponent(currentHostTheme())
   }&window=${encodeURIComponent(currentHostWindow())}`;
-  hostPollInFlight = true;
   clearHostFallbackTimer();
   hostPollFallbackTimer = setTimeout(() => {
     hostPollFallbackTimer = null;
-    if (reqSeq === hostRequestSeq) {
-      hostPollInFlight = false;
+    if (reqSeq === getPanelStoreState().host.requestSeq) {
+      dispatchPanelAction({ type: 'host_request_aborted' });
       state.inspectorPanelSigs.host = '';
       abortActiveHostXhr(panel);
     }
@@ -204,10 +203,10 @@ export function requestHostPanel(panel: HtmxPanelElement | null | undefined, for
   const req = htmx.ajax('GET', url, { source: panel, target: panel, swap: 'innerHTML' });
   if (req && typeof req.catch === 'function') {
     req.catch(() => {
-      if (reqSeq === hostRequestSeq) state.inspectorPanelSigs.host = '';
+      if (reqSeq === getPanelStoreState().host.requestSeq) state.inspectorPanelSigs.host = '';
     }).finally(() => {
-      if (reqSeq === hostRequestSeq) {
-        hostPollInFlight = false;
+      if (reqSeq === getPanelStoreState().host.requestSeq) {
+        dispatchPanelAction({ type: 'host_request_finished', seq: reqSeq });
         clearHostFallbackTimer();
       }
     });
@@ -219,7 +218,9 @@ export function bindHostVisibilityListener(): void {
   boundVisibilityDocs.add(document);
   document.addEventListener('visibilitychange', () => {
     syncHostLivePolling();
-    if (isHostPanelVisible() && !hostPollInFlight) appHooks.loadHtmxPanel('host', true);
+    if (isHostPanelVisible() && !getPanelStoreState().host.inFlight) {
+      appHooks.loadHtmxPanel('host', true);
+    }
   });
 }
 
@@ -229,9 +230,8 @@ export function resetHostStatsForTest(): void {
     hostPollTimer = null;
   }
   hostPollIntervalActiveMs = 0;
-  hostPollInFlight = false;
   clearHostFallbackTimer();
-  hostRequestSeq = 0;
+  dispatchPanelAction({ type: 'host_reset' });
 }
 
 appHooks.refreshHostPanelForTheme = refreshHostPanelForTheme;

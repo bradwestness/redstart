@@ -11,6 +11,7 @@
     "@rs/dom": "./assets/ts/dom.ts",
     "@rs/store": "./assets/ts/store.ts",
     "@rs/effect_slots": "./assets/ts/effect_slots.ts",
+    "@rs/panel_store": "./assets/ts/panel_store.ts",
     "@rs/session_store": "./assets/ts/session_store.ts",
     "@rs/state": "./assets/ts/state.ts",
     "@rs/api": "./assets/ts/api.ts",

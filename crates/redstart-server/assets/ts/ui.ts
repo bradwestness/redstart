@@ -24,6 +24,7 @@ import {
   isTabletOrMobileViewport,
   type PanelResizersController,
 } from '@rs/panel_resizers';
+import { dispatchPanelAction } from '@rs/panel_store';
 import * as plan from '@rs/plan';
 import { applyPrefsUI, bindPrefsEvents } from '@rs/prefs';
 import { bindPrivateShell, handlePtyPhoneBridgeAction } from '@rs/pty_terminal';
@@ -391,6 +392,7 @@ export function bindShellControls(shell: HTMLElement): () => void {
       autoScrollingUntil: Date.now() + 650,
       unseenUpdates: 0,
     });
+    dispatchPanelAction({ type: 'timeline_user_wheel_down' });
     plan.updateJumpLatestBtn();
     tl?.scrollTo({ top: tl.scrollHeight, behavior: 'smooth' });
   });

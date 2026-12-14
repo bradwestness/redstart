@@ -32,6 +32,7 @@ import {
   resetInspectorFilesForTest,
 } from '@rs/inspector_files';
 import { renderSlashPopup } from '@rs/mentions';
+import * as ps from '@rs/panel_store';
 import { appHooks, state } from '@rs/state';
 import { closeViewerDialog, previewAllChanges, previewCommit, previewDiff } from '@rs/viewer';
 
@@ -60,8 +61,6 @@ type InspectorHtmxEvent = Event & {
 
 const globalWithHtmx = globalThis as typeof globalThis & { htmx?: HtmxApi };
 let inspectorDelegated = false;
-const inspectorPanelSeq: Record<'changes' | 'history', number> = { changes: 0, history: 0 };
-let wsFilesSeq = 0;
 let lastInspectorCwd: string | null = null;
 let pendingChangesInputFocus: ChangesInputFocusSnapshot | null = null;
 
@@ -84,7 +83,7 @@ const panelTabForTarget = (t: HTMLElement | null | undefined): 'changes' | 'hist
 const isStalePanelXhr = (tab: 'changes' | 'history', xhr: PanelXhr | null | undefined): boolean =>
   Boolean(
     xhr &&
-      (xhr._rsPanelSeq !== inspectorPanelSeq[tab] ||
+      (xhr._rsPanelSeq !== ps.getPanelStoreState().inspectorSeq[tab] ||
         (xhr._rsPanelCwd !== undefined && xhr._rsPanelCwd !== state.cwd)),
   );
 
@@ -139,7 +138,7 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
       const tab = panelTabForTarget(d?.target);
       if (tab === 'changes') cancelPendingChangesPoll();
       if (tab && d?.xhr) {
-        d.xhr._rsPanelSeq = inspectorPanelSeq[tab];
+        d.xhr._rsPanelSeq = ps.getPanelStoreState().inspectorSeq[tab];
         d.xhr._rsPanelCwd = state.cwd;
       }
     });
@@ -199,7 +198,7 @@ export function syncGitStatusFromChangesDom(
   maybeRenderFilesPanel();
 }
 function invalidatePendingChangesHtmx(panel?: HTMLElement | null): void {
-  inspectorPanelSeq.changes += 1;
+  ps.dispatchPanelAction({ type: 'inspector_panel_bumped', tab: 'changes' });
   abortActiveInspectorPanelXhr(
     (panel ?? $<HtmxPanelElement>('rs-inspector-panel-changes')) as HtmxPanelElement | null,
   );
@@ -221,7 +220,7 @@ export function loadHtmxPanel(tab: InspectorTab | string, force = false): void {
     : `${getBasePrefix()}/partials/git-history?cwd=${cwdParam}${pathQ}`;
   panel.setAttribute('hx-sync', 'this:replace');
   if (tab === 'changes') cancelPendingChangesPoll();
-  inspectorPanelSeq[tab] += 1;
+  ps.dispatchPanelAction({ type: 'inspector_panel_bumped', tab });
   abortActiveInspectorPanelXhr(panel);
   state.inspectorPanelSigs[tab] = panelSig(tab);
   const req = htmx.ajax('GET', url, { source: panel, target: panel, swap: 'innerHTML' });
@@ -312,7 +311,6 @@ export async function refreshInspector(): Promise<void> {
   updateTopbarCwd();
   ensureInspectorPanels();
   const reqCwd = state.cwd;
-  const reqSeq = ++wsFilesSeq;
   // Always refresh git-changes via HTMX so #rs-branch-pill stays synced out-of-band.
   loadHtmxPanel('changes');
   if (state.inspectorTab === 'history' || state.inspectorTab === 'host') {
@@ -321,24 +319,28 @@ export async function refreshInspector(): Promise<void> {
     state.inspectorPanelSigs.history = '';
     state.inspectorPanelSigs.host = '';
   }
-  try {
-    const res = await apiGet<unknown>(`/workspace/files?cwd=${encodeURIComponent(reqCwd)}`)
-      .catch(() => ({ files: [] }));
-    if (reqSeq !== wsFilesSeq || state.cwd !== reqCwd) return;
-    if (state.wsFilesCwd !== reqCwd) {
-      state.wsFilesCwd = reqCwd;
-      state.wsExpandedDirs = new Set();
-    }
-    state.wsFiles = extractFilesArray(res) ?? [];
-    renderSlashPopup();
-    maybeRenderFilesPanel();
-  } catch { /* ignore transient inspector refresh errors */ }
+  await ps.panelEffects.runLatest(ps.PANEL_EFFECT_SLOTS.WS_FILES, async (ctx) => {
+    try {
+      const res = await apiGet<unknown>(
+        `/workspace/files?cwd=${encodeURIComponent(reqCwd)}`,
+        { signal: ctx.signal },
+      ).catch(() => ({ files: [] }));
+      if (!ctx.isCurrent() || state.cwd !== reqCwd) return;
+      if (state.wsFilesCwd !== reqCwd) {
+        state.wsFilesCwd = reqCwd;
+        state.wsExpandedDirs = new Set();
+      }
+      state.wsFiles = extractFilesArray(res) ?? [];
+      renderSlashPopup();
+      maybeRenderFilesPanel();
+    } catch { /* ignore transient inspector refresh errors */ }
+  });
 }
 
 export function resetInspectorForTest(): void {
   inspectorDelegated = false;
-  Object.assign(inspectorPanelSeq, { changes: 0, history: 0 });
-  wsFilesSeq = 0;
+  ps.panelEffects.cancel(ps.PANEL_EFFECT_SLOTS.WS_FILES);
+  ps.dispatchPanelAction({ type: 'inspector_reset' });
   lastInspectorCwd = null;
   pendingChangesInputFocus = null;
   resetChangesPanelState();
