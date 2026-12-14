@@ -2,8 +2,11 @@ package cc.westness.redstart
 
 import java.util.Locale
 import kotlin.math.roundToInt
-import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.redstart_core.CoreTurnTelemetry
+import uniffi.redstart_core.coreFetchTurnTelemetry
+import uniffi.redstart_core.coreParseTurnTelemetry
+import uniffi.redstart_core.coreParseTurnTelemetryRecord
 
 data class TurnTelemetryUi(
     val id: Long = 0L,
@@ -33,81 +36,50 @@ data class TurnTelemetryUi(
     val sparklineTpsX10: List<Long> = emptyList(),
 )
 
+private fun CoreTurnTelemetry.toUi(): TurnTelemetryUi = TurnTelemetryUi(
+    id = id,
+    sessionId = sessionId,
+    turnIndex = turnIndex,
+    agentId = agentId,
+    modelId = modelId,
+    stopReason = stopReason,
+    startedAtMs = startedAtMs,
+    completedAtMs = completedAtMs,
+    ttftMs = ttftMs,
+    durationMs = durationMs,
+    thinkingMs = thinkingMs,
+    streamingMs = streamingMs,
+    toolMs = toolMs,
+    toolCount = toolCount,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    thoughtTokens = thoughtTokens,
+    cachedReadTokens = cachedReadTokens,
+    cachedWriteTokens = cachedWriteTokens,
+    costAmount = costAmount,
+    costCurrency = costCurrency,
+    isEstimated = isEstimated,
+    activeTpsX10 = activeTpsX10,
+    e2eTpsX10 = e2eTpsX10,
+    sparklineTpsX10 = sparklineTpsX10,
+)
+
 /**
- * Pure JSON parser, formatter, timeline merger, and HTTP fetcher for
- * `/api/sessions/{session_id}/telemetry`.
+ * Thin UniFFI facade, formatter, and timeline merger for `/api/sessions/{session_id}/telemetry`.
  */
 object TurnTelemetryApi {
-    private const val MAX_SPARKLINE_POINTS = 24
-    private const val MAX_TURNS = 200
-
     fun fetchSessionTelemetry(
         wsUrl: String,
         token: String?,
         sessionId: String,
-    ): List<TurnTelemetryUi>? {
-        val cleanSid = sessionId.trim()
-        if (cleanSid.isEmpty()) return null
-        val encoded = ServerUrlResolver.encodePathSegment(cleanSid)
-        val obj = WorkspaceClient.getJson(wsUrl, token, "/api/sessions/$encoded/telemetry", "")
-            ?: return null
-        return parseSessionTelemetryJson(obj)
-    }
+    ): List<TurnTelemetryUi>? =
+        coreFetchTurnTelemetry(wsUrl, token, sessionId)?.map(CoreTurnTelemetry::toUi)
 
-    fun parseSessionTelemetryJson(obj: JSONObject): List<TurnTelemetryUi> {
-        val arr = obj.optJSONArray("turns") ?: return emptyList()
-        val out = ArrayList<TurnTelemetryUi>(arr.length().coerceAtMost(MAX_TURNS))
-        for (i in 0 until arr.length().coerceAtMost(MAX_TURNS)) {
-            val item = arr.optJSONObject(i) ?: continue
-            parseTurnTelemetryRecord(item)?.let(out::add)
-        }
-        return out
-    }
+    fun parseSessionTelemetryJson(obj: JSONObject): List<TurnTelemetryUi> =
+        coreParseTurnTelemetry(obj.toString())?.map(CoreTurnTelemetry::toUi).orEmpty()
 
-    fun parseTurnTelemetryRecord(obj: JSONObject): TurnTelemetryUi? {
-        val sessionId = obj.optString("session_id").trim()
-        if (sessionId.isEmpty()) return null
-        val durationMs = obj.optLong("duration_ms", -1L)
-        val outputTokens = obj.optLong("output_tokens", -1L)
-        if (durationMs < 0L || outputTokens < 0L) return null
-        return TurnTelemetryUi(
-            id = obj.optLong("id", 0L),
-            sessionId = sessionId,
-            turnIndex = obj.optInt("turn_index", 0),
-            agentId = obj.optNullableString("agent_id"),
-            modelId = obj.optNullableString("model_id"),
-            stopReason = obj.optNullableString("stop_reason"),
-            startedAtMs = obj.optLong("started_at_ms", 0L),
-            completedAtMs = obj.optLong("completed_at_ms", 0L),
-            ttftMs = obj.optNullableLong("ttft_ms"),
-            durationMs = durationMs.coerceAtLeast(1L),
-            thinkingMs = obj.optLong("thinking_ms", 0L).coerceAtLeast(0L),
-            streamingMs = obj.optLong("streaming_ms", 0L).coerceAtLeast(0L),
-            toolMs = obj.optLong("tool_ms", 0L).coerceAtLeast(0L),
-            toolCount = obj.optInt("tool_count", 0).coerceAtLeast(0),
-            inputTokens = obj.optNullableLong("input_tokens"),
-            outputTokens = outputTokens,
-            thoughtTokens = obj.optLong("thought_tokens", 0L).coerceAtLeast(0L),
-            cachedReadTokens = obj.optNullableLong("cached_read_tokens"),
-            cachedWriteTokens = obj.optNullableLong("cached_write_tokens"),
-            costAmount = obj.optNullableDouble("cost_amount"),
-            costCurrency = obj.optNullableString("cost_currency"),
-            isEstimated = obj.optBoolean("is_estimated", true),
-            activeTpsX10 = obj.optNullableLong("active_tps_x10"),
-            e2eTpsX10 = obj.optNullableLong("e2e_tps_x10"),
-            sparklineTpsX10 = parseSparkline(obj.optJSONArray("sparkline_tps_x10")),
-        )
-    }
-
-    private fun parseSparkline(arr: JSONArray?): List<Long> {
-        if (arr == null || arr.length() == 0) return emptyList()
-        val out = ArrayList<Long>(arr.length().coerceAtMost(MAX_SPARKLINE_POINTS))
-        for (i in 0 until arr.length().coerceAtMost(MAX_SPARKLINE_POINTS)) {
-            val v = arr.optLong(i, -1L)
-            if (v >= 0L) out.add(v)
-        }
-        return out
-    }
+    fun parseTurnTelemetryRecord(obj: JSONObject): TurnTelemetryUi? =
+        coreParseTurnTelemetryRecord(obj.toString())?.toUi()
 
     fun completedAssistantTurnIndices(
         items: List<TimelineItem>,
@@ -124,11 +96,6 @@ object TurnTelemetryApi {
         record: TurnTelemetryUi,
     ): List<TurnTelemetryUi> = TurnTelemetryAlignment.upsertLiveTurnTelemetry(existing, record)
 
-    /**
-     * Attaches persisted turn telemetry records onto the matching top-level assistant turns
-     * in `items`, anchoring on the rightmost already-matched slot to avoid tail-shifting or
-     * clobbering across partial caches and ahead-of-snapshot fetches.
-     */
     fun mergeTurnTelemetryIntoTimeline(
         items: List<TimelineItem>,
         turns: List<TurnTelemetryUi>,
@@ -201,22 +168,4 @@ object TurnTelemetryApi {
             outPart
         }
     }
-}
-
-private fun JSONObject.optNullableString(key: String): String? {
-    if (isNull(key)) return null
-    val raw = optString(key, "").trim()
-    return raw.ifEmpty { null }
-}
-
-private fun JSONObject.optNullableLong(key: String): Long? {
-    if (isNull(key) || !has(key)) return null
-    val v = optLong(key, Long.MIN_VALUE)
-    return if (v == Long.MIN_VALUE) null else v
-}
-
-private fun JSONObject.optNullableDouble(key: String): Double? {
-    if (isNull(key) || !has(key)) return null
-    val v = optDouble(key, Double.NaN)
-    return if (v.isFinite()) v else null
 }

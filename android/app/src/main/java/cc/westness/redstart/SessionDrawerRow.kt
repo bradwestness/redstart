@@ -26,7 +26,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
 import uniffi.redstart_core.SessionInfo
 
 /** ACP v2-aligned session topology and live ownership metadata returned by `GET /api/sessions`. */
@@ -40,23 +39,6 @@ data class SessionCatalogMetaUi(
 )
 
 private val LiveIndicatorGreen = Color(0xFF22C55E)
-
-internal fun parseSessionCatalogMeta(row: JSONObject): SessionCatalogMetaUi {
-    fun optStr(key: String): String? =
-        if (row.isNull(key)) null else row.optString(key).trim().takeIf { it.isNotEmpty() }
-
-    val updatedAt = row.optLong("updated_at", 0L).coerceAtLeast(0L)
-    val messageCount = if (row.isNull("message_count")) null else row.optLong("message_count", -1L).takeIf { it > 0L }
-    val revisionCount = if (row.isNull("revision_count")) null else row.optInt("revision_count", -1).takeIf { it > 0 }
-    return SessionCatalogMetaUi(
-        updatedAt = updatedAt,
-        sessionRole = optStr("session_role"),
-        parentSessionId = optStr("parent_session_id"),
-        liveState = optStr("live_state"),
-        messageCount = messageCount,
-        revisionCount = revisionCount,
-    )
-}
 
 internal fun formatRelativeSessionAge(
     updatedAtSecs: Long,

@@ -1,3 +1,4 @@
+mod api;
 mod diff_classify;
 mod http_client;
 mod inbound;
@@ -20,6 +21,7 @@ mod workspace_api_models;
 mod workspace_api_parse;
 mod workspace_state_api;
 
+pub use api::*;
 pub use diff_classify::*;
 pub use http_client::{
     candidate_http_endpoints, core_http_delete, core_http_get_bytes, core_http_get_json,
@@ -27,11 +29,7 @@ pub use http_client::{
 };
 pub use markdown_blocks::*;
 pub use markdown_inline_images::split_multiline_with_inline_images;
-pub use markdown_links::{
-    CoreParsedLinkDestination, is_safe_file_link_url, is_safe_web_link_url,
-    parse_angle_auto_link_url, parse_bare_http_url, parse_markdown_link_destination,
-    safe_auto_link_http_url,
-};
+pub use markdown_links::*;
 pub use pty_client::*;
 pub use pty_screen::*;
 use std::collections::HashMap;
