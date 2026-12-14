@@ -9,7 +9,7 @@ import uniffi.redstart_core.coreFindLiveTelemetryTarget
 import uniffi.redstart_core.coreMergeTurnTelemetryLists
 import uniffi.redstart_core.coreUpsertLiveTurnTelemetry
 
-private fun TurnTelemetryUi.toCore(): CoreTurnTelemetry = CoreTurnTelemetry(
+internal fun TurnTelemetryUi.toCore(): CoreTurnTelemetry = CoreTurnTelemetry(
     id = id,
     sessionId = sessionId,
     turnIndex = turnIndex,
@@ -37,7 +37,7 @@ private fun TurnTelemetryUi.toCore(): CoreTurnTelemetry = CoreTurnTelemetry(
     sparklineTpsX10 = sparklineTpsX10,
 )
 
-private fun CoreTurnTelemetry.toUi(): TurnTelemetryUi = TurnTelemetryUi(
+internal fun CoreTurnTelemetry.toUi(): TurnTelemetryUi = TurnTelemetryUi(
     id = id,
     sessionId = sessionId,
     turnIndex = turnIndex,

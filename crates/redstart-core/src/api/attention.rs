@@ -13,7 +13,7 @@ use super::attention_models::{
 use crate::http_client::{
     DEFAULT_READ_TIMEOUT_MS, MAX_CONTROL_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES, block_on_http,
     candidate_http_endpoints, encode_path_segment, get_json_with_cap, read_response_bounded_pub,
-    shared_http_client,
+    request_bytes_async, shared_http_client,
 };
 use crate::workspace_api_parse::{opt_bool, opt_i32, opt_i64, opt_str_or, opt_trimmed};
 
@@ -161,7 +161,7 @@ pub(crate) fn parse_attention_item_value(obj: &Value) -> Option<CoreAttentionIte
     })
 }
 
-fn recompute_counts(items: &[CoreAttentionItem]) -> CoreAttentionCounts {
+pub(crate) fn recompute_counts(items: &[CoreAttentionItem]) -> CoreAttentionCounts {
     let mut counts = CoreAttentionCounts {
         total: i32::try_from(items.len()).unwrap_or(i32::MAX),
         ..CoreAttentionCounts::default()
@@ -217,6 +217,28 @@ pub fn core_parse_attention_inbox(raw_json: &str) -> Option<CoreAttentionInbox> 
         },
     );
     Some(CoreAttentionInbox { counts, items })
+}
+
+/// Async fetch for actor-owned `GET /api/attention` effect slots.
+pub(crate) async fn fetch_attention_inbox_async(
+    ws_url: String,
+    token: Option<String>,
+) -> Option<CoreAttentionInbox> {
+    let bytes = request_bytes_async(
+        ws_url,
+        token,
+        reqwest::Method::GET,
+        "/api/attention".to_owned(),
+        String::new(),
+        None,
+        DEFAULT_READ_TIMEOUT_MS,
+        Some(MAX_JSON_RESPONSE_BYTES),
+        false,
+    )
+    .await
+    .ok()?;
+    let raw = String::from_utf8(bytes).ok()?;
+    core_parse_attention_inbox(&raw)
 }
 
 /// Fetches the Needs Attention Inbox via `GET /api/attention`.

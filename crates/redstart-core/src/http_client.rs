@@ -17,7 +17,9 @@ mod http_url;
 pub use http_runtime::CoreCancelToken;
 #[cfg(test)]
 pub(crate) use http_runtime::bundled_roots_tls_config;
-pub(crate) use http_runtime::{block_on_http, block_on_http_cancellable, shared_http_client};
+pub(crate) use http_runtime::{
+    block_on_http, block_on_http_cancellable, http_runtime_handle, shared_http_client,
+};
 pub use http_url::candidate_http_endpoints;
 pub(crate) use http_url::{
     encode_path_segment, has_forbidden_url_chars, is_valid_ws_url, percent_encode,
@@ -197,44 +199,60 @@ pub(crate) struct HttpRequestSpec<'a> {
     pub(crate) stop_on_non_404: bool,
 }
 
-pub(crate) fn request_bytes(spec: &HttpRequestSpec<'_>) -> Result<Vec<u8>, HttpRequestError> {
-    let candidates = candidate_http_endpoints(spec.ws_url, spec.endpoint);
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn request_bytes_async(
+    ws_url: String,
+    token: Option<String>,
+    method: Method,
+    endpoint: String,
+    query_string: String,
+    body: Option<String>,
+    read_timeout_ms: u64,
+    max_bytes: Option<usize>,
+    stop_on_non_404: bool,
+) -> Result<Vec<u8>, HttpRequestError> {
+    let candidates = candidate_http_endpoints(&ws_url, &endpoint);
     if candidates.is_empty() {
         return Err(HttpRequestError::Request("invalid server URL".to_owned()));
     }
-    let token = spec.token.map(ToOwned::to_owned);
-    let method = spec.method.clone();
-    let query_string = spec.query_string.to_owned();
-    let body = spec.body.map(ToOwned::to_owned);
-    let read_timeout_ms = spec.read_timeout_ms;
-    let max_bytes = spec.max_bytes;
-    let stop_on_non_404 = spec.stop_on_non_404;
-    block_on_http(async move {
-        let mut last_err = HttpRequestError::Request("Request failed".to_owned());
-        for base in candidates {
-            let full_url = if query_string.is_empty() {
-                base
-            } else {
-                format!("{base}?{query_string}")
-            };
-            match execute_single_request(
-                &full_url,
-                token.as_deref(),
-                method.clone(),
-                body.as_deref(),
-                read_timeout_ms,
-                max_bytes,
-                stop_on_non_404,
-            )
-            .await
-            {
-                AttemptOutcome::Ok(bytes) => return Ok(bytes),
-                AttemptOutcome::Stop(err) => return Err(err),
-                AttemptOutcome::RetryNext(err) => last_err = err,
-            }
+    let mut last_err = HttpRequestError::Request("Request failed".to_owned());
+    for base in candidates {
+        let full_url = if query_string.is_empty() {
+            base
+        } else {
+            format!("{base}?{query_string}")
+        };
+        match execute_single_request(
+            &full_url,
+            token.as_deref(),
+            method.clone(),
+            body.as_deref(),
+            read_timeout_ms,
+            max_bytes,
+            stop_on_non_404,
+        )
+        .await
+        {
+            AttemptOutcome::Ok(bytes) => return Ok(bytes),
+            AttemptOutcome::Stop(err) => return Err(err),
+            AttemptOutcome::RetryNext(err) => last_err = err,
         }
-        Err(last_err)
-    })
+    }
+    Err(last_err)
+}
+
+pub(crate) fn request_bytes(spec: &HttpRequestSpec<'_>) -> Result<Vec<u8>, HttpRequestError> {
+    block_on_http(request_bytes_async(
+        spec.ws_url.to_owned(),
+        spec.token.map(ToOwned::to_owned),
+        spec.method.clone(),
+        spec.endpoint.to_owned(),
+        spec.query_string.to_owned(),
+        spec.body.map(ToOwned::to_owned),
+        spec.read_timeout_ms,
+        spec.max_bytes,
+        spec.stop_on_non_404,
+    ))
 }
 
 pub(crate) fn get_json_with_cap(

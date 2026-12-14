@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import uniffi.redstart_core.ClientCoreActor
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.RedstartClient
 import java.util.Collections
@@ -39,14 +40,15 @@ internal class ViewModelRuntime(
     val attentionCoordinator: AttentionInboxCoordinator,
     val voiceCoordinator: VoiceSessionCoordinator,
     val bgIndexer: BackgroundSessionIndexer,
-    val replayBuffer: ReplayBufferCoordinator,
+    val replayBuffer: ReplayBufferCoordinator = ReplayBufferCoordinator(),
     val serverSelfUpdate: ServerSelfUpdateCoordinator,
     val fleet: FleetCoordinator,
     val worktrees: WorktreeCoordinator,
     val gitActions: GitActionsCoordinator,
     val promptQueueStore: PromptQueueStore,
-    val draftStore: SessionDraftStore,
+    val draftStore: SessionDraftStore = SessionDraftStore(),
     val sessionRefresher: SessionRefreshCoordinator<RedstartClient>,
+    val coreActor: ClientCoreActor = ClientCoreActor(),
     val nextLocalId: AtomicLong = AtomicLong(1L),
     val connectionEpoch: AtomicLong = AtomicLong(0L),
     val selectSessionGen: AtomicLong = AtomicLong(0L),

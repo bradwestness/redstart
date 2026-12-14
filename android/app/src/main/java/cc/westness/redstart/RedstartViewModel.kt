@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.redstart_core.ClientCoreActor
 import uniffi.redstart_core.RedstartClient
 import uniffi.redstart_core.PermissionOption
 import uniffi.redstart_core.SessionInfo
@@ -37,14 +38,15 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val _state = MutableStateFlow(initialUiState)
     val state: StateFlow<RedstartUiState> = _state.asStateFlow()
 
+    internal val coreActor = ClientCoreActor()
     private val connectionEpoch = AtomicLong(0L)
     private val selectSessionGen = AtomicLong(0L)
     private val turnGeneration = AtomicLong(0L)
     private val clientHolder = ClientConnectionHolder()
-    private val pendingConnectActions = PendingConnectActionCoordinator()
+    private val pendingConnectActions = PendingConnectActionCoordinator(coreActor)
     private val cleanupTracker = DetachedCleanupTracker(searchIndex)
     private val reconnectCoordinator = AutoReconnectCoordinator()
-    private val silentSnapshotGate = SilentSnapshotGate()
+    private val silentSnapshotGate = SilentSnapshotGate(coreActor)
     private val hostManager = HostManagerCoordinator(prefs, viewModelScope, _state, searchIndex, connectionEpoch::get)
     private val workspaceInspector = WorkspaceInspectorCoordinator(viewModelScope, _state, connectionEpoch::get, hostManager::updateHostMeta)
     internal val attentionCoordinator = AttentionInboxCoordinator(
@@ -53,6 +55,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         connectionEpoch = connectionEpoch,
         onJumpToAgentSession = { agentId, sessionId, cwd -> selectAgentAndSession(agentId, sessionId, cwd) },
         onActionError = { msg -> _state.update { it.withBanner(msg) } },
+        core = coreActor.attention(),
     )
     private val voiceCoordinator: VoiceSessionCoordinator = VoiceSessionCoordinator(
         application = application,
@@ -73,7 +76,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         ),
     )
     private val bgIndexer = BackgroundSessionIndexer(viewModelScope, searchIndex)
-    private val replayBuffer = ReplayBufferCoordinator()
     internal val serverSelfUpdate = ServerSelfUpdateCoordinator(viewModelScope, { _state.value }, { fn -> _state.update(fn) }) { s ->
         connect(s.url, s.cwd, s.token, s.hostName, preferredSessionId = s.sessionId, isAutoReconnect = true)
     }
@@ -102,7 +104,6 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         onRefresh = { epoch -> workspaceInspector.refreshWorkspace(expectedEpoch = epoch); worktrees.refreshAll(expectedEpoch = epoch) },
     )
     private val promptQueueStore = PromptQueueStore()
-    private val draftStore = SessionDraftStore()
     private val sessionRefresher: SessionRefreshCoordinator<RedstartClient> = SessionRefreshCoordinator(
         scope = viewModelScope,
         state = _state,
@@ -116,6 +117,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
             hasActiveLocalPromptFor = { sid -> rt.hasActiveLocalPromptFor(sid) },
             onTurnStateSynced = { was, now -> voiceCoordinator.onSyncedActiveTurnState(was, now); rt.stopTurnServiceIfIdle() },
         ),
+        coreActor = coreActor,
     )
 
     internal val rt: ViewModelRuntime = ViewModelRuntime(
@@ -138,14 +140,13 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         attentionCoordinator = attentionCoordinator,
         voiceCoordinator = voiceCoordinator,
         bgIndexer = bgIndexer,
-        replayBuffer = replayBuffer,
         serverSelfUpdate = serverSelfUpdate,
         fleet = fleet,
         worktrees = worktrees,
         gitActions = gitActions,
         promptQueueStore = promptQueueStore,
-        draftStore = draftStore,
         sessionRefresher = sessionRefresher,
+        coreActor = coreActor,
         connectionEpoch = connectionEpoch,
         selectSessionGen = selectSessionGen,
         turnGeneration = turnGeneration,
@@ -286,7 +287,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         bgIndexer.cancel()
         if (TurnActionBridge.unregisterHandlers(this)) rt.stopTurnService()
         if (activeClient != null) CoroutineScope(Dispatchers.IO).launch { runCatching { activeClient.disconnect() } }
-        voiceCoordinator.release()
+        voiceCoordinator.release(); coreActor.shutdown()
         cleanupTracker.closeIndexAfterPending()
         vpnMonitor.release(); lanDiscovery.release(); mediaButton.release(); voice.release()
         super.onCleared()

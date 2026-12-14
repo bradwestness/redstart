@@ -1,7 +1,8 @@
 package cc.westness.redstart
 
-import org.json.JSONObject
+import uniffi.redstart_core.ClientCoreActor
 import uniffi.redstart_core.SessionInfo
+import uniffi.redstart_core.coreParseCatalogSessionDelta
 
 internal data class CatalogPushDecision(
     val stale: Boolean,
@@ -24,134 +25,67 @@ internal data class CatalogSessionDeltaUi(
 )
 
 /**
- * Tracks strictly monotonic host `catalog_rev` watermarks across `/api/sessions`,
- * `/api/fleet/sessions`, `/open`, `/snapshot`, and `redstart/phone_action`
- * `session_catalog_changed` pushes so stale responses and duplicate/reordered pushes can never
- * overwrite fresher UI state.
+ * Thin UniFFI facade over [ClientCoreActor]'s single-writer monotonic `catalog_rev` watermark
+ * state machine and `serde_json` delta parser.
  */
 internal class CatalogRevTracker(
     private val currentEpoch: (() -> Long)? = null,
+    private val actor: ClientCoreActor = ClientCoreActor(),
 ) {
-    private val lock = Any()
-    private var activeEpoch: Long = 0L
-    private var appliedCatalogRev: Long = 0L
-    private var appliedFleetCatalogRev: Long = 0L
-    private var appliedSnapshotRev: Long = 0L
-    private var appliedSnapshotSessionId: String? = null
-    private var highestPushRev: Long = 0L
+    private fun liveEpoch(): Long? = currentEpoch?.invoke()
 
-    fun currentEpoch(): Long = synchronized(lock) { currentEpoch?.invoke() ?: activeEpoch }
+    fun currentEpoch(): Long = liveEpoch() ?: actor.catalogActiveEpoch()
 
-    private fun isEpochCurrentLocked(expectedEpoch: Long?): Boolean {
-        if (expectedEpoch == null) return true
-        if (expectedEpoch < activeEpoch) return false
-        val liveEpoch = currentEpoch?.invoke()
-        return liveEpoch == null || expectedEpoch == liveEpoch
-    }
+    fun reset(newEpoch: Long = 0L) = actor.catalogReset(newEpoch)
 
-    fun reset(newEpoch: Long = 0L) = synchronized(lock) {
-        activeEpoch = newEpoch
-        appliedCatalogRev = 0L
-        appliedFleetCatalogRev = 0L
-        appliedSnapshotRev = 0L
-        appliedSnapshotSessionId = null
-        highestPushRev = 0L
-    }
+    fun resetFleetRev() = actor.catalogResetFleetRev()
 
-    fun resetFleetRev() = synchronized(lock) {
-        appliedFleetCatalogRev = 0L
-    }
+    fun beginSnapshotSession(sessionId: String?, expectedEpoch: Long? = null) =
+        actor.catalogBeginSnapshotSession(sessionId, expectedEpoch, liveEpoch())
 
-    fun beginSnapshotSession(sessionId: String?, expectedEpoch: Long? = null): Unit = synchronized(lock) {
-        if (!isEpochCurrentLocked(expectedEpoch)) return
-        appliedSnapshotSessionId = sessionId
-        appliedSnapshotRev = 0L
-    }
+    fun acceptCatalogRev(incomingRev: Long, expectedEpoch: Long? = null): Boolean =
+        actor.catalogAcceptRev(incomingRev, expectedEpoch, liveEpoch())
 
-    fun acceptCatalogRev(incomingRev: Long, expectedEpoch: Long? = null): Boolean = synchronized(lock) {
-        if (!isEpochCurrentLocked(expectedEpoch)) return false
-        if (!shouldAcceptRev(incomingRev, appliedCatalogRev)) return false
-        if (incomingRev > appliedCatalogRev) appliedCatalogRev = incomingRev
-        true
-    }
-
-    fun acceptFleetRev(incomingRev: Long, expectedEpoch: Long? = null): Boolean = synchronized(lock) {
-        if (!isEpochCurrentLocked(expectedEpoch)) return false
-        if (!shouldAcceptRev(incomingRev, appliedFleetCatalogRev)) return false
-        if (incomingRev > appliedFleetCatalogRev) appliedFleetCatalogRev = incomingRev
-        true
-    }
+    fun acceptFleetRev(incomingRev: Long, expectedEpoch: Long? = null): Boolean =
+        actor.catalogAcceptFleetRev(incomingRev, expectedEpoch, liveEpoch())
 
     fun acceptSnapshotRev(
         sessionId: String,
         incomingRev: Long,
         expectedEpoch: Long? = null,
-    ): Boolean = synchronized(lock) {
-        if (!isEpochCurrentLocked(expectedEpoch)) return false
-        if (appliedSnapshotSessionId != sessionId) {
-            appliedSnapshotSessionId = sessionId
-            appliedSnapshotRev = 0L
-        }
-        if (!shouldAcceptRev(incomingRev, appliedSnapshotRev)) return false
-        if (incomingRev > appliedSnapshotRev) appliedSnapshotRev = incomingRev
-        true
-    }
+    ): Boolean = actor.catalogAcceptSnapshotRev(sessionId, incomingRev, expectedEpoch, liveEpoch())
 
     fun evaluatePush(
         rev: Long,
         reason: String,
         expectedEpoch: Long? = null,
-    ): CatalogPushDecision = synchronized(lock) {
-        if (!isEpochCurrentLocked(expectedEpoch) || (rev > 0L && rev <= highestPushRev)) {
-            return CatalogPushDecision(
-                stale = true,
-                shouldRefreshCatalog = false,
-                shouldRefreshFleet = false,
-                shouldSyncActiveTurns = false,
-                shouldRefreshAttention = false,
-            )
-        }
-        if (rev > highestPushRev) highestPushRev = rev
-        val isTurnLifecycle = reason in TURN_LIFECYCLE_REASONS
-        CatalogPushDecision(
-            stale = false,
-            shouldRefreshCatalog = rev == 0L || rev > appliedCatalogRev,
-            shouldRefreshFleet = rev == 0L || rev > appliedFleetCatalogRev,
-            shouldSyncActiveTurns = isTurnLifecycle,
-            shouldRefreshAttention = isTurnLifecycle,
+    ): CatalogPushDecision {
+        val d = actor.catalogEvaluatePush(rev, reason, expectedEpoch, liveEpoch())
+        return CatalogPushDecision(
+            stale = d.stale,
+            shouldRefreshCatalog = d.shouldRefreshCatalog,
+            shouldRefreshFleet = d.shouldRefreshFleet,
+            shouldSyncActiveTurns = d.shouldSyncActiveTurns,
+            shouldRefreshAttention = d.shouldRefreshAttention,
         )
     }
 
     companion object {
-        private val TURN_LIFECYCLE_REASONS = setOf("turn_started", "turn_finished", "child_reset")
-
         fun shouldAcceptRev(incomingRev: Long, appliedRev: Long): Boolean =
             incomingRev <= 0L || incomingRev >= appliedRev
 
-        private fun JSONObject.optCleanString(key: String): String? =
-            if (has(key) && !isNull(key)) optString(key).trim().ifEmpty { null } else null
-
-        private fun JSONObject.optNullableLong(key: String): Long? =
-            if (has(key) && !isNull(key)) optLong(key, 0L) else null
-
-        private fun JSONObject.optNullableBool(key: String): Boolean? =
-            if (has(key) && !isNull(key)) opt(key) as? Boolean else null
-
         fun parseSessionDelta(rawJson: String?): CatalogSessionDeltaUi? {
-            val trimmed = rawJson?.trim().orEmpty()
-            val obj = trimmed.takeIf { it.isNotEmpty() }?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val sid = obj?.optString("session_id", "")?.trim().orEmpty()
-            if (obj == null || sid.isEmpty()) return null
+            val d = coreParseCatalogSessionDelta(rawJson) ?: return null
             return CatalogSessionDeltaUi(
-                sessionId = sid,
-                title = obj.optCleanString("title"),
-                hasTitle = obj.has("title"),
-                cwd = obj.optCleanString("cwd"),
-                hasCwd = obj.has("cwd"),
-                updatedAt = obj.optNullableLong("updated_at"),
-                pinned = obj.optNullableBool("pinned"),
-                archived = obj.optNullableBool("archived"),
-                liveState = obj.optCleanString("live_state"),
+                sessionId = d.sessionId,
+                title = d.title,
+                hasTitle = d.hasTitle,
+                cwd = d.cwd,
+                hasCwd = d.hasCwd,
+                updatedAt = d.updatedAt,
+                pinned = d.pinned,
+                archived = d.archived,
+                liveState = d.liveState,
             )
         }
 

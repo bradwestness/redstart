@@ -224,9 +224,10 @@ internal fun CoreAttentionItem.toUi(): AttentionItemUi = AttentionItemUi(
     parkedWait = parkedWait?.toUi(),
 )
 
-private fun CoreAttentionInbox.toUi(): AttentionInboxSnapshot = AttentionInboxSnapshot(
+internal fun CoreAttentionInbox.toUi(hostId: String = ""): AttentionInboxSnapshot = AttentionInboxSnapshot(
     counts = counts.toUi(),
     items = items.map(CoreAttentionItem::toUi),
+    hostId = hostId,
 )
 
 internal fun ParkedWaitActionRequest.toCore(): CoreParkedWaitActionRequest =

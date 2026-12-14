@@ -47,11 +47,15 @@ pub(crate) fn shared_http_client() -> &'static Client {
     &SHARED_HTTP_CLIENT
 }
 
+pub(crate) fn http_runtime_handle() -> tokio::runtime::Handle {
+    HTTP_RUNTIME.handle().clone()
+}
+
 /// Cooperative cancellation handle for blocking `UniFFI` HTTP helpers.
 ///
 /// Calling [`CoreCancelToken::cancel`] wakes any in-flight HTTP future immediately and drops the
 /// underlying `reqwest` socket without waiting for the read timeout.
-#[derive(Default, uniffi::Object)]
+#[derive(Debug, Default, uniffi::Object)]
 pub struct CoreCancelToken {
     cancelled: AtomicBool,
     notify: Notify,

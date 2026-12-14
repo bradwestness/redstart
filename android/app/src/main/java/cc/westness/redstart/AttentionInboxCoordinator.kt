@@ -8,11 +8,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.redstart_core.CoreAttentionActor
+import uniffi.redstart_core.coreFetchAttentionInbox
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates host-scoped, sequence- and epoch-guarded refreshes and inline actions for the
  * unified Needs Attention Inbox across all agents and sessions on the active host.
+ *
+ * Host generation, refresh sequence fencing, and pending-read filtering are owned by Rust's
+ * single-writer [CoreAttentionActor].
  */
 internal class AttentionInboxCoordinator(
     private val scope: CoroutineScope,
@@ -20,59 +26,44 @@ internal class AttentionInboxCoordinator(
     private val connectionEpoch: AtomicLong,
     private val onJumpToAgentSession: (agentId: String, sessionId: String, cwd: String?) -> Unit,
     private val onActionError: (message: String) -> Unit,
+    private val core: CoreAttentionActor = CoreAttentionActor(),
 ) {
-    private val lock = Any()
-    private var hostGeneration = 0L
-    private var refreshSeq = 0L
+    private val jobsLock = Any()
     private var refreshJob: Job? = null
     private val mutationJobs = mutableSetOf<Job>()
-    private val pendingReadCounts = mutableMapOf<String, Int>()
 
-    private fun currentHostGen(): Long = synchronized(lock) { hostGeneration }
-
-    private fun currentRefreshSeq(): Long = synchronized(lock) { refreshSeq }
-
-    private fun addPendingReadsLocked(sids: Collection<String>) {
-        for (sid in sids) {
-            pendingReadCounts[sid] = (pendingReadCounts[sid] ?: 0) + 1
-        }
-    }
-
-    private fun releasePendingReads(expectedHostGen: Long, sids: Collection<String>) {
-        synchronized(lock) {
-            if (hostGeneration != expectedHostGen) return
-            for (sid in sids) {
-                val next = (pendingReadCounts[sid] ?: 0) - 1
-                if (next <= 0) pendingReadCounts.remove(sid) else pendingReadCounts[sid] = next
-            }
-        }
-    }
-
-    private fun snapshotPendingReadIds(expectedHostGen: Long): Set<String> = synchronized(lock) {
-        if (hostGeneration != expectedHostGen) emptySet() else pendingReadCounts.keys.toSet()
-    }
+    private fun currentHostGen(): Long = core.hostGen()
 
     private fun registerMutationJob(
         expectedHostGen: Long,
         expectedEpoch: Long?,
-        pendingReads: Collection<String> = emptyList(),
+        pendingReads: List<String> = emptyList(),
+        releaseOnce: AtomicBoolean? = null,
         block: suspend CoroutineScope.() -> Unit,
     ): Job? {
         val job = scope.launch(start = CoroutineStart.LAZY, block = block)
-        val registered = synchronized(lock) {
-            if (hostGeneration != expectedHostGen ||
+        val registered = synchronized(jobsLock) {
+            if (job.isCancelled ||
+                currentHostGen() != expectedHostGen ||
                 (expectedEpoch != null && expectedEpoch != connectionEpoch.get())
             ) {
                 job.cancel()
                 false
+            } else if (pendingReads.isNotEmpty() && !core.addPendingReads(expectedHostGen, pendingReads)) {
+                job.cancel()
+                false
             } else {
-                addPendingReadsLocked(pendingReads)
                 mutationJobs.add(job)
                 true
             }
         }
         if (!registered) return null
-        job.invokeOnCompletion { synchronized(lock) { mutationJobs.remove(job) } }
+        job.invokeOnCompletion {
+            synchronized(jobsLock) { mutationJobs.remove(job) }
+            if (pendingReads.isNotEmpty() && (releaseOnce == null || releaseOnce.compareAndSet(false, true))) {
+                core.releasePendingReads(expectedHostGen, pendingReads)
+            }
+        }
         return job
     }
 
@@ -86,28 +77,34 @@ internal class AttentionInboxCoordinator(
         if (url.isBlank()) return
 
         var assignedSeq = 0L
+        var assignedGen = hostGen
         val nextJob = scope.launch(start = CoroutineStart.LAZY) {
             val fetched = withContext(Dispatchers.IO) {
-                AttentionInboxApi.fetchInbox(url, token)
+                coreFetchAttentionInbox(url, token)
             } ?: return@launch
-            if (assignedSeq != currentRefreshSeq() || !isCurrentHost(hostGen, hostId, url)) return@launch
-            val filtered = applyPendingReadFilter(fetched, hostGen, hostId)
+            val accepted = core.acceptRefresh(assignedGen, assignedSeq, fetched)
+            val filtered = accepted.inbox?.takeIf { accepted.accepted }?.toUi(hostId) ?: return@launch
+            if (!isCurrentHost(assignedGen, hostId, url)) return@launch
             state.update { s ->
-                if (assignedSeq != currentRefreshSeq() || !isCurrentHostState(s, hostGen, hostId, url)) {
+                if (!core.isRefreshCurrent(assignedGen, assignedSeq) || !isCurrentHostState(s, assignedGen, hostId, url)) {
                     s
                 } else {
                     s.copy(attentionInbox = filtered)
                 }
             }
         }
-        val prevJob = synchronized(lock) {
-            if (hostGeneration != hostGen ||
-                (expectedEpoch != null && expectedEpoch != connectionEpoch.get())
-            ) {
+        val prevJob = synchronized(jobsLock) {
+            if (expectedEpoch != null && expectedEpoch != connectionEpoch.get()) {
                 nextJob.cancel()
                 return
             }
-            assignedSeq = ++refreshSeq
+            val ticket = core.beginRefresh(hostGen)
+            if (ticket == null) {
+                nextJob.cancel()
+                return
+            }
+            assignedGen = ticket.hostGen
+            assignedSeq = ticket.refreshSeq
             refreshJob.also { refreshJob = nextJob }
         }
         prevJob?.cancel()
@@ -115,15 +112,13 @@ internal class AttentionInboxCoordinator(
     }
 
     fun clear() {
-        val toCancel = synchronized(lock) {
-            hostGeneration++
-            refreshSeq++
+        val toCancel = synchronized(jobsLock) {
+            core.clear()
             buildList {
                 refreshJob?.let(::add)
                 refreshJob = null
                 addAll(mutationJobs)
                 mutationJobs.clear()
-                pendingReadCounts.clear()
             }
         }
         toCancel.forEach { it.cancel() }
@@ -274,11 +269,12 @@ internal class AttentionInboxCoordinator(
         if (url.isBlank() || sid.isEmpty()) return
 
         val pending = listOf(sid)
-        val job = registerMutationJob(hostGen, expectedEpoch, pendingReads = pending) {
+        val released = AtomicBoolean(false)
+        val job = registerMutationJob(hostGen, expectedEpoch, pendingReads = pending, releaseOnce = released) {
             try {
                 withContext(Dispatchers.IO) { AttentionInboxApi.markSessionRead(url, token, sid) }
             } finally {
-                releasePendingReads(hostGen, pending)
+                if (released.compareAndSet(false, true)) core.releasePendingReads(hostGen, pending)
             }
             if (isCurrentHost(hostGen, hostId, url)) refresh()
         } ?: return
@@ -308,11 +304,12 @@ internal class AttentionInboxCoordinator(
         val unreadSids = cur.attentionInbox.items
             .filter { it.kind == AttentionKind.UNREAD_TURN }
             .map { it.sessionId }
-        val job = registerMutationJob(hostGen, expectedEpoch = null, pendingReads = unreadSids) {
+        val released = AtomicBoolean(false)
+        val job = registerMutationJob(hostGen, expectedEpoch = null, pendingReads = unreadSids, releaseOnce = released) {
             try {
                 withContext(Dispatchers.IO) { AttentionInboxApi.markAllRead(url, token) }
             } finally {
-                releasePendingReads(hostGen, unreadSids)
+                if (released.compareAndSet(false, true)) core.releasePendingReads(hostGen, unreadSids)
             }
             if (isCurrentHost(hostGen, hostId, url)) refresh()
         } ?: return
@@ -347,26 +344,6 @@ internal class AttentionInboxCoordinator(
         val inboxHost = cur.attentionInbox.hostId
         if (inboxHost.isNotEmpty() && inboxHost != hostId) return false
         return cur.attentionInbox.items.any { it.id == item.id }
-    }
-
-    private fun applyPendingReadFilter(
-        fetched: AttentionInboxSnapshot,
-        hostGen: Long,
-        hostId: String,
-    ): AttentionInboxSnapshot {
-        val pending = snapshotPendingReadIds(hostGen)
-        val filteredItems = if (pending.isEmpty()) {
-            fetched.items
-        } else {
-            fetched.items.filterNot {
-                it.kind == AttentionKind.UNREAD_TURN && it.sessionId in pending
-            }
-        }
-        return AttentionInboxSnapshot(
-            counts = AttentionInboxApi.recomputeCounts(filteredItems),
-            items = filteredItems,
-            hostId = hostId,
-        )
     }
 
     private fun optimisticallyRemove(
