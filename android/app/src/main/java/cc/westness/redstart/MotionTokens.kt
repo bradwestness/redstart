@@ -118,10 +118,16 @@ internal fun rememberStreamingCaretAlpha(active: Boolean): Float {
 
 internal fun AnnotatedString.withStreamingCaret(color: Color, alpha: Float): AnnotatedString {
     if (alpha <= 0f) return this
+    var end = length
+    while (end > 0 && this[end - 1].isWhitespace()) {
+        end -= 1
+    }
     return buildAnnotatedString {
-        append(this@withStreamingCaret)
+        if (end > 0) append(this@withStreamingCaret.subSequence(0, end))
+        // Use narrow no-break space (\u202F) + word joiner (\u2060) so the caret stays glued to
+        // the preceding glyph and never widows onto an empty line at the right margin.
         withStyle(SpanStyle(color = color.copy(alpha = alpha), fontFamily = FontFamily.Monospace)) {
-            append("\u2009▎")
+            append("\u202F\u2060▎")
         }
     }
 }

@@ -137,6 +137,12 @@ class TurnTelemetryAndStreamingTest {
     }
 
     @Test
+    fun streamingCaretTrimsTrailingWhitespaceAndUsesNonBreakingJoiner() {
+        val withCaret = AnnotatedString("Running tests now. \n").withStreamingCaret(Color.Red, 0.8f)
+        assertEquals("Running tests now.\u202F\u2060▎", withCaret.text)
+    }
+
+    @Test
     fun parseTelemetryAndMergeIntoTimelineAttachesToFinalAssistantMessagePerTurn() {
         val raw = JSONObject(
             """
