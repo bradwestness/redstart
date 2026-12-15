@@ -220,6 +220,9 @@ Deno.test('healStreamingMarkdown auto-closes inline syntax, hides partial links/
     `expected healed bold HTML while streaming, got: ${streamingHtml}`,
   );
   assert(!streamingHtml.includes('**'), 'raw ** must not flash during streaming');
+
+  // Trailing breakable spaces on the active streaming line are trimmed so the ::after caret never widows.
+  assertStrictEqual(renderMarkdown('Running tests now.   ', true), '<p>Running tests now.</p>');
 });
 
 Deno.test('patchStreamingInlineElement patches growing bold/code wrapper in place without re-fading earlier words', async () => {

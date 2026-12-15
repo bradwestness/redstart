@@ -225,14 +225,17 @@ export function renderMarkdown(md: unknown, isStreaming = false): string {
         rawQ.push((lines[i] ?? '').trimStart().replace(/^>\s?/, ''));
         i++;
       }
-      const firstQuote = rawQ[0];
+      const quoteLines = isStreaming && i === lines.length && rawQ.length > 0
+        ? [...rawQ.slice(0, -1), (rawQ[rawQ.length - 1] ?? '').replace(/[ \t]+$/, '')]
+        : rawQ;
+      const firstQuote = quoteLines[0];
       const calloutM = firstQuote !== undefined
         ? firstQuote.trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i)
         : null;
       if (calloutM) {
-        html += renderCalloutHtml(calloutM[1] ?? 'note', rawQ.slice(1), renderInlineMd);
+        html += renderCalloutHtml(calloutM[1] ?? 'note', quoteLines.slice(1), renderInlineMd);
       } else {
-        html += `<blockquote>${rawQ.map((q) => renderInlineMd(q)).join('<br>')}</blockquote>`;
+        html += `<blockquote>${quoteLines.map((q) => renderInlineMd(q)).join('<br>')}</blockquote>`;
       }
       continue;
     }
@@ -271,7 +274,10 @@ export function renderMarkdown(md: unknown, isStreaming = false): string {
       ) {
         break;
       }
-      para.push(renderInlineMd(curLine));
+      const inlineSrc = isStreaming && i === lines.length - 1
+        ? curLine.replace(/[ \t]+$/, '')
+        : curLine;
+      para.push(renderInlineMd(inlineSrc));
       i++;
     }
     if (para.length) {
