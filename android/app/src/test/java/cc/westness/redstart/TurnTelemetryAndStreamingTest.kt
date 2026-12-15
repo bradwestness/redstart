@@ -45,6 +45,40 @@ class TurnTelemetryAndStreamingTest {
     }
 
     @Test
+    fun streamPacerKeeps60HzAnd120HzConsistentAndDrainsGentlyOnTurnEnd() {
+        val sample = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(4)
+        val p60 = StreamPacerState(lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
+        val p120 = StreamPacerState(lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
+        recordStreamArrival(p60, sample.length + 1, 1050L)
+        recordStreamArrival(p120, sample.length + 1, 1050L)
+        for (i in 1..18) {
+            stepStreamPacer(p60, sample, 1.0 / 60.0, 1050L + (i * 1000L) / 60L, isStreaming = true)
+        }
+        for (i in 1..36) {
+            stepStreamPacer(p120, sample, 1.0 / 120.0, 1050L + (i * 1000L) / 120L, isStreaming = true)
+        }
+        val diff = kotlin.math.abs(p60.displayedLen - p120.displayedLen)
+        assertTrue(
+            "expected 60Hz (${p60.displayedLen}) and 120Hz (${p120.displayedLen}) pace parity, diff=$diff",
+            diff <= 28,
+        )
+
+        // When streaming stops with backlog remaining, drain gently across multiple frames and complete within 260ms.
+        val drainPacer = StreamPacerState(displayedLen = 20, lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
+        val firstDrain = stepStreamPacer(drainPacer, sample, 1.0 / 60.0, 1016L, isStreaming = false)
+        assertTrue("first drain step should advance smoothly without dumping everything", firstDrain in 21 until sample.length)
+        var t = 1032L
+        var steps = 1
+        while (drainPacer.displayedLen < sample.length && steps < 30) {
+            stepStreamPacer(drainPacer, sample, 1.0 / 60.0, t, isStreaming = false)
+            t += 16L
+            steps += 1
+        }
+        assertEquals(sample.length, drainPacer.displayedLen)
+        assertTrue("drain should take multiple frames", steps >= 3)
+    }
+
+    @Test
     fun parseTelemetryAndMergeIntoTimelineAttachesToFinalAssistantMessagePerTurn() {
         val raw = JSONObject(
             """

@@ -4,7 +4,7 @@ import { renderChangesPill } from '@rs/changes_pill';
 import * as ps from '@rs/panel_store';
 import { getSessionStoreState } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
-import { getSmoothedStreamBody, resetStreamSmoother } from '@rs/stream_smooth';
+import { resetStreamSmoother, resolveSmoothedAgentBody } from '@rs/stream_smooth';
 import {
   type AgentMessageElement,
   buildSingleTimelineNode,
@@ -92,6 +92,14 @@ function scheduleActiveTurnsPollAfterIdle(): void {
   }, 4000);
 }
 
+function renderStreamSmoothTick(): void {
+  if (state.renderRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(state.renderRaf);
+    state.renderRaf = null;
+  }
+  renderTimeline();
+}
+
 export function renderTimeline(forceReset = false): void {
   const el = $('rs-timeline');
   if (!el) return;
@@ -161,23 +169,21 @@ export function renderTimeline(forceReset = false): void {
     isTopLevel: boolean,
     groupHasTools = false,
   ): void => {
-    const isStreaming = Boolean(
-      state.isGenerating && isTopLevel && item.type === 'agent' && idx === state.items.length - 1,
-    );
+    const isLastTopAgent = isTopLevel && item.type === 'agent' && idx === state.items.length - 1;
     const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
-    const telemetry = isTopLevel && item.type === 'agent' && !isStreaming
-      ? (turnTelemetryByIdx.get(idx) ?? null)
-      : null;
-    let renderedBody: string | undefined;
-    if (item.type === 'agent' && isStreaming && item.body) {
-      sawActiveStreaming = true;
-      renderedBody = getSmoothedStreamBody(
+    const isStreaming = Boolean(state.isGenerating && isLastTopAgent);
+    const { renderedBody, isRevealing } = isLastTopAgent
+      ? resolveSmoothedAgentBody(
         `${state.sessionId || ''}:${key}`,
         item.body,
-        true,
-        () => scheduleRenderTimeline(),
-      );
-    }
+        isStreaming,
+        renderStreamSmoothTick,
+      )
+      : { renderedBody: undefined, isRevealing: false };
+    if (isRevealing) sawActiveStreaming = true;
+    const telemetry = isTopLevel && item.type === 'agent' && !isRevealing
+      ? (turnTelemetryByIdx.get(idx) ?? null)
+      : null;
     const telemSig = telemetry
       ? `tm${telemetry.id}:${telemetry.output_tokens}:${telemetry.active_tps_x10 ?? 0}`
       : 'tm0';
@@ -185,7 +191,7 @@ export function renderTimeline(forceReset = false): void {
     const sig = item.type === 'agent'
       ? `${rawSig}:${
         isTopLevel
-          ? `st${isStreaming ? 1 : 0}:${telemSig}${smoothSig}`
+          ? `st${isRevealing ? 1 : 0}:${telemSig}${smoothSig}`
           : `gt${groupHasTools ? 1 : 0}`
       }`
       : rawSig;
@@ -199,7 +205,7 @@ export function renderTimeline(forceReset = false): void {
           idx,
           isTopLevel,
           groupHasTools,
-          isStreaming,
+          isRevealing,
           animateNew,
           renderedBody,
           telemetry,
@@ -235,7 +241,7 @@ export function renderTimeline(forceReset = false): void {
         lastUserIdx,
         isTopLevel,
         groupHasTools,
-        isStreaming,
+        isRevealing,
         renderedBody,
         telemetry,
       ),
@@ -384,7 +390,7 @@ export function setLiveActivity(label: string | null): void {
   if (bar) bar.hidden = !nextGen;
   if (nextGen) appHooks.hideActiveNudge();
   else {
-    resetStreamSmoother();
+    if (state.isReplaying) resetStreamSmoother();
     if (changed) appHooks.evaluateNudgesSoon(1200);
   }
   appHooks.syncComposerActionButton();

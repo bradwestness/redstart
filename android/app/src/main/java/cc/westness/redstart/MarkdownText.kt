@@ -128,12 +128,14 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
 ) {
-    val smoothedMarkdown = rememberSmoothedStreamingText(text = markdown, isStreaming = isStreaming)
+    val smoothed = rememberSmoothedStreamingState(text = markdown, isStreaming = isStreaming)
+    val smoothedMarkdown = smoothed.text
+    val effectiveStreaming = isStreaming || smoothed.isDraining
     val blocks = remember(smoothedMarkdown) { parseMarkdownBlocks(smoothedMarkdown) }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
     val primaryColor = MaterialTheme.colorScheme.primary
     val settledBlockCount = remember { blocks.size }
-    val caretAlpha = rememberStreamingCaretAlpha(active = isStreaming)
+    val caretAlpha = rememberStreamingCaretAlpha(active = effectiveStreaming)
 
     SelectionContainer {
         Column(
@@ -141,8 +143,8 @@ fun MarkdownText(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             blocks.forEachIndexed { idx, block ->
-                val isTailStreamingBlock = isStreaming && idx == blocks.lastIndex
-                val shouldAnimateBlock = isStreaming && idx >= settledBlockCount
+                val isTailStreamingBlock = effectiveStreaming && idx == blocks.lastIndex
+                val shouldAnimateBlock = effectiveStreaming && idx >= settledBlockCount
                 StreamingBlockReveal(animateEntrance = shouldAnimateBlock) {
                     MarkdownBlockItem(
                         block = block,

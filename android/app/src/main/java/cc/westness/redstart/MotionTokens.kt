@@ -161,7 +161,9 @@ internal fun rememberStreamingTextFade(
     }
     lastLen = curLen
 
-    LaunchedEffect(runs.size) {
+    val hasActiveRuns = runs.isNotEmpty()
+    LaunchedEffect(hasActiveRuns) {
+        if (!hasActiveRuns) return@LaunchedEffect
         while (runs.isNotEmpty()) {
             withFrameMillis {
                 val now = android.os.SystemClock.uptimeMillis()
