@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-15
+
 ### Fixed
 - **Streaming Inline Code, Nested Lists, Tables & Image Flicker (`redstart-protocol`, `redstart-core`, Web UI & Android):**
   - Fixed a Web UI inline DOM morphing regression in [markdown_inline_patch.ts](crates/redstart-server/assets/ts/markdown_inline_patch.ts) where contiguous `Text` + `.rs-token-fade` spans and trailing-space trims failed prefix matching whenever a new inline `<code>`/`<strong>`/`<em>`/`<a>` arrived, causing earlier words and `<code>` chips in the same paragraph or blockquote to blink out and re-fade from opacity 0.
@@ -866,7 +868,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/bradwestness/redstart/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/bradwestness/redstart/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/bradwestness/redstart/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bradwestness/redstart/compare/v0.6.6...v0.7.0
