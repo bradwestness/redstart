@@ -257,6 +257,10 @@ function cancelActiveRaf(): void {
 function scheduleNextFrame(): void {
   if (!activeReveal || activeReveal.rafId !== null) return;
   if (typeof globalThis.requestAnimationFrame !== 'function') return;
+  const now = nowTimestampMs();
+  if (activeReveal.lastFrameTs > 0 && now - activeReveal.lastFrameTs > 100) {
+    activeReveal.lastFrameTs = now;
+  }
   const stateRef = activeReveal;
   stateRef.rafId = globalThis.requestAnimationFrame((ts) => {
     if (activeReveal !== stateRef) return;

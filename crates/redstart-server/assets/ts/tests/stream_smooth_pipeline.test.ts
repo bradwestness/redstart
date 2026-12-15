@@ -139,6 +139,30 @@ Deno.test('timeline_scroll smoothly glides line-wrap growth during streaming and
         `first frame should advance partially, got ${observedTops[0]}`,
       );
 
+      // Clamped scrollTop (e.g. fractional DPR rounding at bottom) must stop rAF loop cleanly.
+      const clampedEl = makeMockEl('div', 'rs-timeline');
+      clampedEl.clientHeight = 400;
+      clampedEl.scrollHeight = 1010;
+      Object.defineProperty(clampedEl, 'scrollTop', {
+        get: () => 605,
+        set: () => {
+          // Simulate browser clamping scrollTop below scrollHeight - clientHeight.
+        },
+        configurable: true,
+      });
+      const origGetById = doc.getElementById;
+      doc.getElementById = (id: string) =>
+        id === 'rs-timeline' ? clampedEl : origGetById.call(doc, id);
+      followTimelinePinnedBottom(clampedEl as unknown as HTMLElement, false, true);
+      assertStrictEqual(rafQueue.length, 1, 'should schedule one check frame');
+      rafQueue.shift()!(performance.now() + 16);
+      assertStrictEqual(
+        rafQueue.length,
+        0,
+        'smooth scroll loop must stop cleanly when browser clamps scrollTop',
+      );
+      doc.getElementById = origGetById;
+
       // forceReset must snap immediately without scheduling smooth glide.
       tl.scrollHeight = 1080;
       followTimelinePinnedBottom(tl as unknown as HTMLElement, true, true);
@@ -230,6 +254,8 @@ Deno.test('patchStreamingInlineElement patches growing bold/code wrapper in plac
   await withBrowserEnv({ document: doc }, () => {
     const p = mkNode('p', 'This is <strong>very</strong>', '<p>This is <strong>very</strong></p>');
     const strong1 = mkNode('strong', 'very', '<strong>very</strong>');
+    // Simulate freshly mounted inline wrapper that still carries rs-token-fade from prior frame.
+    strong1.className = 'rs-token-fade';
     strong1.appendChild(mkText('very') as unknown as ReturnType<typeof makeMockEl>);
     p.appendChild(mkText('This is ') as unknown as ReturnType<typeof makeMockEl>);
     p.appendChild(strong1);

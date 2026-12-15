@@ -296,6 +296,7 @@ export function patchCodeCardInPlace(
   if (curCopy && nextCopy) curCopy.dataset.code = nextEncoded;
   const isStreamingPlainCode = curCard.dataset.hlComplete === '0' &&
     curCard.dataset.hlDiff === '0' &&
+    curCard.dataset.hlPending !== '0' &&
     (nextCard.dataset.hlPending || '1') === '1';
   if (codeChanged || curCard.dataset.hlPending !== '0') {
     if (curHdrSpan && nextHdrSpan && curHdrSpan.textContent !== nextHdrSpan.textContent) {

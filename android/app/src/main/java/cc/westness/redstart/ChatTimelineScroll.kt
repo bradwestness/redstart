@@ -191,7 +191,8 @@ private suspend fun smoothFollowBottomToRest(
             lastNanos = frameNanos
             val step = computeSmoothScrollStepPx(listState.bottomOverflowPx().toFloat(), dtSecs)
             if (step <= 0f) break
-            listState.scrollBy(step)
+            val consumed = listState.scrollBy(step)
+            if (consumed <= 0.5f) break
         }
     } finally {
         onProgrammaticDepthDelta(-1)

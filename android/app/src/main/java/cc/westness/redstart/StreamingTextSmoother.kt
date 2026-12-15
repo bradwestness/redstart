@@ -253,7 +253,7 @@ private suspend fun runStreamPacerFrameLoop(
             )
             onDisplayedLen(next)
         }
-        if (!streamingNow && pacer.displayedLen >= target.length) {
+        if (pacer.displayedLen >= target.length) {
             pacer.draining = false
             break
         }
@@ -301,9 +301,9 @@ internal fun rememberSmoothedStreamingState(
         return SmoothedStreamingSnapshot(text = text, isDraining = false)
     }
 
-    val needsLoop = isStreaming || displayedLen < text.length
-    LaunchedEffect(needsLoop) {
-        if (!needsLoop) return@LaunchedEffect
+    val hasBacklog = displayedLen < text.length
+    LaunchedEffect(hasBacklog) {
+        if (!hasBacklog) return@LaunchedEffect
         runStreamPacerFrameLoop(
             pacer = pacer,
             readTarget = { latestTarget },

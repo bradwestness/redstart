@@ -106,13 +106,19 @@ function stepSmoothFollowFrame(ts: number): void {
   smoothFollowLastTs = frameTs;
 
   const step = computeSmoothScrollStepPx(remaining, dtSecs);
+  const beforeTop = tl.scrollTop;
   state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
-  tl.scrollTop = Math.min(maxTop, tl.scrollTop + step);
+  tl.scrollTop = Math.min(maxTop, beforeTop + step);
   ps.dispatchPanelAction({
     type: 'timeline_scroll_synced',
     trackTop: tl.scrollTop,
     trackHeight: tl.scrollHeight,
   });
+  // Stop cleanly if the browser clamped scrollTop (e.g. fractional DPR rounding at bottom).
+  if (tl.scrollTop <= beforeTop) {
+    smoothFollowLastTs = 0;
+    return;
+  }
   if (maxTop - tl.scrollTop > SCROLL_SNAP_EPSILON_PX) {
     smoothFollowRaf = globalThis.requestAnimationFrame(stepSmoothFollowFrame);
   } else {

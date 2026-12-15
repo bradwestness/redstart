@@ -44,6 +44,13 @@ export function collapseOldTokenFadeSpans(el: Element): void {
   }
 }
 
+function stripTokenFadeClass(className: string): string {
+  return className
+    .split(/\s+/)
+    .filter((token) => token && token !== 'rs-token-fade')
+    .join(' ');
+}
+
 function canPatchInlineWrapperTail(a: Node | undefined, b: Node | undefined): boolean {
   if (!a || !b || a.nodeType !== 1 || b.nodeType !== 1) return false;
   const aEl = a as PatchedInlineElement;
@@ -51,7 +58,7 @@ function canPatchInlineWrapperTail(a: Node | undefined, b: Node | undefined): bo
   if (aEl.dataset?.rsFadeWrap === '1') return false;
   return (
     aEl.tagName === bEl.tagName &&
-    aEl.className === bEl.className &&
+    stripTokenFadeClass(aEl.className || '') === stripTokenFadeClass(bEl.className || '') &&
     STREAM_INLINE_CONTAINER_TAGS.has(aEl.tagName)
   );
 }

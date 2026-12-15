@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Smooth Streaming Chat Rendering Pipeline (Web UI & Android):**
+  - Upgraded the frame-paced streaming text smoother ([stream_smooth.ts](crates/redstart-server/assets/ts/stream_smooth.ts), [timeline.ts](crates/redstart-server/assets/ts/timeline.ts), [StreamingTextSmoother.kt](android/app/src/main/java/cc/westness/redstart/StreamingTextSmoother.kt), [MotionTokens.kt](android/app/src/main/java/cc/westness/redstart/MotionTokens.kt)) with single-rAF cadence on Web, fractional character credit accumulation with word-snap overshoot debt for 60/120 Hz invariance, EMA arrival-rate jitter cushioning, slew-limited velocity damping, gentle ~200 ms post-turn drain-out, and zero idle frame wakeups on Android.
+  - Added an exponential-decay smooth scroll follower ([timeline_scroll.ts](crates/redstart-server/assets/ts/timeline_scroll.ts), [ChatTimelineScroll.kt](android/app/src/main/java/cc/westness/redstart/ChatTimelineScroll.kt), [ChatTimelinePane.kt](android/app/src/main/java/cc/westness/redstart/ChatTimelinePane.kt)) that glides cleanly across line-wrap growth while streaming, yields immediately to user wheel/touch/drag input, and guards against sub-pixel scroll clamping.
+  - Added streaming-safe optimistic Markdown healing ([markdown_stream_heal.ts](crates/redstart-server/assets/ts/markdown_stream_heal.ts), [markdown.ts](crates/redstart-server/assets/ts/markdown.ts), [markdown_inline_patch.ts](crates/redstart-server/assets/ts/markdown_inline_patch.ts), [StreamingMarkdownHealer.kt](android/app/src/main/java/cc/westness/redstart/StreamingMarkdownHealer.kt), [MarkdownText.kt](android/app/src/main/java/cc/westness/redstart/MarkdownText.kt)) to auto-close unclosed inline formatting (`**`, `*`, `~~`, `__`, `` ` ``), suppress raw trailing heading/fence prefixes and partial link/image URLs while streaming, and recursively patch growing `<strong>`/`<em>`/`<del>`/`<code>` elements in place without re-fading earlier words.
+  - Added frozen-prefix / active-tail streaming fast-paths ([markdown_patch.ts](crates/redstart-server/assets/ts/markdown_patch.ts), [timeline.ts](crates/redstart-server/assets/ts/timeline.ts), [StreamingMarkdownHealer.kt](android/app/src/main/java/cc/westness/redstart/StreamingMarkdownHealer.kt), [MarkdownText.kt](android/app/src/main/java/cc/westness/redstart/MarkdownText.kt)) and incremental streaming code-block line patching so completed blocks are frozen once and long streaming replies avoid full re-parsing and `<pre>` flicker.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added
