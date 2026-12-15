@@ -453,22 +453,7 @@ private fun RedstartAppEffects(
     LaunchedEffect(state.activeHostId, canonicalHostUrl) {
         modals.resetForHostSwitch(state.unifiedMenuTab)
     }
-    LaunchedEffect(
-        drawerState.isOpen,
-        state.isConnected,
-        state.activeHostId, state.sessionId,
-        state.url,
-        state.token,
-        state.catalogPushRev,
-        modals.unifiedFilters.includeArchived,
-        modals.unifiedRefreshTick,
-    ) {
-        if (drawerState.isOpen) {
-            vm.refreshSessions()
-            vm.syncActiveTurns()
-            if (state.isConnected) modals.refreshUnifiedSnapshot(state.url, state.token)
-        }
-    }
+    UnifiedDrawerCatalogSyncEffect(state = state, vm = vm, modals = modals, drawerState = drawerState)
 }
 
 @Composable
