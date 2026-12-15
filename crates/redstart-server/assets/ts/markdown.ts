@@ -9,6 +9,7 @@ import {
   setDefaultInlineMdRenderer,
 } from '@rs/markdown_extras';
 import { renderInlineMd } from '@rs/markdown_inline';
+import { healStreamingMarkdown } from '@rs/markdown_stream_heal';
 import { renderSvgCardHtml } from '@rs/svg_cards';
 import type { SemanticHighlight } from '@rs/types';
 import {
@@ -120,7 +121,9 @@ export function isTableSep(line: string | undefined): boolean {
 }
 
 export function renderMarkdown(md: unknown, isStreaming = false): string {
-  const lines = String(md ?? '').split('\n');
+  const raw = String(md ?? '');
+  const source = isStreaming ? healStreamingMarkdown(raw) : raw;
+  const lines = source.split('\n');
   let html = '';
   let i = 0;
   while (i < lines.length) {

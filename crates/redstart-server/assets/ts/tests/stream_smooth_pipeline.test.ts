@@ -13,6 +13,9 @@ import {
   computeSmoothScrollStepPx,
   followTimelinePinnedBottom,
 } from '@rs/timeline_scroll';
+import { healStreamingMarkdown } from '@rs/markdown_stream_heal';
+import { renderMarkdown } from '@rs/markdown';
+import { type PatchedHtmlElement, patchStreamingInlineElement } from '@rs/markdown_patch';
 import { state } from '@rs/state';
 
 Deno.test('stream_smooth fractional accumulator keeps 60Hz and 120Hz reveal pace consistent and drains gently at turn end', async () => {
@@ -140,4 +143,114 @@ Deno.test('timeline_scroll smoothly glides line-wrap growth during streaming and
       clearSmoothScrollFollow();
     },
   );
+});
+
+Deno.test('healStreamingMarkdown auto-closes inline syntax, hides partial links/prefixes, and leaves code fences & arithmetic untouched', () => {
+  // Optimistic closing for bold, italic, strikethrough, and inline code.
+  assertStrictEqual(
+    healStreamingMarkdown('This is **very important'),
+    'This is **very important**',
+  );
+  assertStrictEqual(healStreamingMarkdown('Run `cargo test'), 'Run `cargo test`');
+  assertStrictEqual(healStreamingMarkdown('Old ~~deprecated'), 'Old ~~deprecated~~');
+  assertStrictEqual(healStreamingMarkdown('Mix **bold and *italic'), 'Mix **bold and *italic***');
+
+  // Bare trailing delimiters and heading/fence prefixes are held back without flashing raw markers.
+  assertStrictEqual(healStreamingMarkdown('This is **'), 'This is ');
+  assertStrictEqual(healStreamingMarkdown('Use `'), 'Use ');
+  assertStrictEqual(healStreamingMarkdown('Intro line\n##'), 'Intro line');
+  assertStrictEqual(healStreamingMarkdown('Intro line\n``'), 'Intro line');
+
+  // Incomplete markdown links keep clean readable label without raw URL gibberish; incomplete images held back.
+  assertStrictEqual(
+    healStreamingMarkdown('See [Redstart Docs](https://example.com/lo'),
+    'See Redstart Docs',
+  );
+  assertStrictEqual(
+    healStreamingMarkdown('Preview: ![arch diagram](https://example.com/img'),
+    'Preview: ',
+  );
+  assertStrictEqual(healStreamingMarkdown('Preview: ![arch'), 'Preview: ');
+
+  // Completed links, arithmetic, snake_case, list bullets, and open code fences stay untouched.
+  assertStrictEqual(healStreamingMarkdown('Compute 2 * 3 + 4'), 'Compute 2 * 3 + 4');
+  assertStrictEqual(healStreamingMarkdown('Check foo__bar__baz'), 'Check foo__bar__baz');
+  assertStrictEqual(healStreamingMarkdown('* First bullet'), '* First bullet');
+  assertStrictEqual(
+    healStreamingMarkdown('```rust\nlet x = **ptr;\n'),
+    '```rust\nlet x = **ptr;\n',
+  );
+  assertStrictEqual(
+    healStreamingMarkdown('See [Docs](https://example.com) now'),
+    'See [Docs](https://example.com) now',
+  );
+
+  // renderMarkdown(md, true) renders healed HTML while non-streaming preserves raw text.
+  const streamingHtml = renderMarkdown('Hello **streaming world', true);
+  assert(
+    streamingHtml.includes('<strong>streaming world</strong>'),
+    `expected healed bold HTML while streaming, got: ${streamingHtml}`,
+  );
+  assert(!streamingHtml.includes('**'), 'raw ** must not flash during streaming');
+});
+
+Deno.test('patchStreamingInlineElement patches growing bold/code wrapper in place without re-fading earlier words', async () => {
+  const doc = makeMockDocument();
+  const mkNode = (tag: string, inner: string, outer: string) => {
+    const el = makeMockEl(tag);
+    el.nodeType = 1;
+    el.innerHTML = inner;
+    el.outerHTML = outer;
+    el.textContent = inner.replace(/<[^>]+>/g, '');
+    const nodes: unknown[] = [];
+    el.childNodes = nodes;
+    const origAppend = el.appendChild.bind(el);
+    el.appendChild = <E extends ReturnType<typeof makeMockEl>>(child: E): E => {
+      nodes.push(child);
+      if ((child as unknown as { nodeType?: number }).nodeType !== 3) {
+        return origAppend(child);
+      }
+      return child;
+    };
+    return el;
+  };
+  const mkText = (val: string) => ({
+    nodeType: 3,
+    nodeValue: val,
+    textContent: val,
+    cloneNode() {
+      return mkText(this.nodeValue);
+    },
+    remove() {},
+  });
+  await withBrowserEnv({ document: doc }, () => {
+    const p = mkNode('p', 'This is <strong>very</strong>', '<p>This is <strong>very</strong></p>');
+    const strong1 = mkNode('strong', 'very', '<strong>very</strong>');
+    strong1.appendChild(mkText('very') as unknown as ReturnType<typeof makeMockEl>);
+    p.appendChild(mkText('This is ') as unknown as ReturnType<typeof makeMockEl>);
+    p.appendChild(strong1);
+    (p as unknown as PatchedHtmlElement)._rsPlainHtml = p.innerHTML;
+    (p as unknown as PatchedHtmlElement)._rsHtml = '<p>This is <strong>very</strong></p>';
+
+    const next = mkNode(
+      'p',
+      'This is <strong>very important</strong>',
+      '<p>This is <strong>very important</strong></p>',
+    );
+    const strong2 = mkNode('strong', 'very important', '<strong>very important</strong>');
+    strong2.appendChild(mkText('very important') as unknown as ReturnType<typeof makeMockEl>);
+    next.appendChild(mkText('This is ') as unknown as ReturnType<typeof makeMockEl>);
+    next.appendChild(strong2);
+
+    patchStreamingInlineElement(
+      p as unknown as PatchedHtmlElement,
+      next as unknown as PatchedHtmlElement,
+      true,
+    );
+    // Original <strong> element must remain mounted (not replaced), with only " important" faded in.
+    assertStrictEqual(p.children[0], strong1, 'existing <strong> wrapper should be preserved');
+    const fades = strong1.children.filter((el) => el.classList.contains('rs-token-fade'));
+    assertStrictEqual(fades.length, 1);
+    assertStrictEqual(fades[0]?.innerHTML, ' important');
+  });
 });
