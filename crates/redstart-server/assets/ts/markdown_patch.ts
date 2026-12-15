@@ -2,7 +2,12 @@
 import { lucideSvg } from '@rs/dom';
 import { hydrateCodeCards } from '@rs/highlight';
 import { renderMarkdown } from '@rs/markdown';
-import { patchStreamingInlineElement } from '@rs/markdown_inline_patch';
+import {
+  collapseOldTokenFadeSpans,
+  createTokenFadeSpan,
+  patchStreamingInlineElement,
+} from '@rs/markdown_inline_patch';
+import { splitFrozenMarkdownPrefix } from '@rs/markdown_stream_heal';
 import { hydrateSvgCards, patchSvgCardInPlace } from '@rs/svg_cards';
 import {
   hydrateWorkspaceMedia,
@@ -19,6 +24,8 @@ export interface PatchedHtmlElement extends HTMLElement {
   _rsHasTokenFades?: boolean;
   _rsHlKey?: string;
   _rsHlReqKey?: string;
+  _rsFrozenPrefix?: string;
+  _rsFrozenCount?: number;
 }
 
 export function wireCopyCodeButtons(root: Element | null | undefined): void {
@@ -243,6 +250,30 @@ export function patchListInPlace(
   cur._rsHtml = nextEl.outerHTML;
 }
 
+function patchStreamingCodePreInPlace(
+  curPre: HTMLElement,
+  nextPre: HTMLElement,
+  isStreamingPlainCode: boolean,
+): boolean {
+  if (!isStreamingPlainCode) return false;
+  const curCode = curPre.querySelector('code') as PatchedHtmlElement | null;
+  const nextCode = nextPre.querySelector('code') as PatchedHtmlElement | null;
+  if (!curCode || !nextCode) return false;
+  const prevText = curCode._rsPlainHtml != null
+    ? curCode._rsPlainHtml
+    : (curCode.textContent || '');
+  const nextText = nextCode.textContent || '';
+  if (prevText === nextText) return true;
+  if (!nextText.startsWith(prevText)) return false;
+  const delta = nextText.slice(prevText.length);
+  if (!delta) return true;
+  curCode.appendChild(createTokenFadeSpan(delta, false));
+  collapseOldTokenFadeSpans(curCode);
+  curCode._rsPlainHtml = nextText;
+  curCode._rsHasTokenFades = true;
+  return true;
+}
+
 export function patchCodeCardInPlace(
   curCard: PatchedHtmlElement,
   nextCard: PatchedHtmlElement,
@@ -263,6 +294,9 @@ export function patchCodeCardInPlace(
   curCard.dataset.hlDiff = nextCard.dataset.hlDiff || '0';
   curCard.dataset.hlComplete = nextCard.dataset.hlComplete || '1';
   if (curCopy && nextCopy) curCopy.dataset.code = nextEncoded;
+  const isStreamingPlainCode = curCard.dataset.hlComplete === '0' &&
+    curCard.dataset.hlDiff === '0' &&
+    (nextCard.dataset.hlPending || '1') === '1';
   if (codeChanged || curCard.dataset.hlPending !== '0') {
     if (curHdrSpan && nextHdrSpan && curHdrSpan.textContent !== nextHdrSpan.textContent) {
       curHdrSpan.textContent = nextHdrSpan.textContent;
@@ -272,26 +306,34 @@ export function patchCodeCardInPlace(
       delete curCard._rsHlKey;
       delete curCard._rsHlReqKey;
     }
-    if (curPre.innerHTML !== nextPre.innerHTML) curPre.innerHTML = nextPre.innerHTML;
+    if (
+      !patchStreamingCodePreInPlace(curPre, nextPre, isStreamingPlainCode) &&
+      curPre.innerHTML !== nextPre.innerHTML
+    ) {
+      curPre.innerHTML = nextPre.innerHTML;
+    }
   }
   curCard._rsHtml = nextCard.outerHTML;
   hydrateCodeCards(curCard);
   return true;
 }
 
-export function patchMarkdownBlocksInPlace(
-  body: Element,
-  markdown: unknown,
-  isStreaming = false,
-  animateNewBlocks = false,
-): void {
+function renderHtmlChildren(html: string): PatchedHtmlElement[] {
   const tpl = document.createElement('template');
-  tpl.innerHTML = renderMarkdown(markdown, Boolean(isStreaming));
-  const nextChildren = Array.from(tpl.content.children) as PatchedHtmlElement[];
-  const prevCount = body.children.length;
-  const shouldAnimate = Boolean(animateNewBlocks);
+  tpl.innerHTML = html;
+  return Array.from(tpl.content.children) as PatchedHtmlElement[];
+}
 
-  nextChildren.forEach((nextEl, i) => {
+function patchMarkdownBlockSlice(
+  body: Element,
+  startIdx: number,
+  nextChildren: PatchedHtmlElement[],
+  isStreaming: boolean,
+  shouldAnimate: boolean,
+  prevCount: number,
+): void {
+  nextChildren.forEach((nextEl, offset) => {
+    const i = startIdx + offset;
     const nextHtml = nextEl.outerHTML;
     const cur = body.children[i] as PatchedHtmlElement | undefined;
     const isInlineBlock = nextEl.tagName === 'P' ||
@@ -353,6 +395,89 @@ export function patchMarkdownBlocksInPlace(
     replaceChildSafe(body, cur, nextEl, false);
     wireCopyCodeButtons(nextEl);
   });
+}
+
+export function patchMarkdownBlocksInPlace(
+  body: Element,
+  markdown: unknown,
+  isStreaming = false,
+  animateNewBlocks = false,
+): void {
+  const raw = String(markdown ?? '');
+  const bodyEl = body as PatchedHtmlElement;
+  const prevCount = body.children.length;
+  const shouldAnimate = Boolean(animateNewBlocks);
+  const streaming = Boolean(isStreaming);
+
+  if (streaming) {
+    const { prefix, tail } = splitFrozenMarkdownPrefix(raw);
+    if (prefix.length > 0) {
+      const prevPrefix = bodyEl._rsFrozenPrefix ?? '';
+      const prevFrozenCount = bodyEl._rsFrozenCount ?? 0;
+      let frozenCount = 0;
+
+      if (prevPrefix === prefix && prevFrozenCount <= body.children.length) {
+        // O(1) fast path: frozen prefix blocks are already finalized in the DOM.
+        frozenCount = prevFrozenCount;
+      } else if (
+        prevPrefix.length > 0 &&
+        prefix.startsWith(prevPrefix) &&
+        prevFrozenCount <= body.children.length
+      ) {
+        // Incremental freeze: only finalize newly closed blocks since the previous freeze point.
+        const deltaPrefix = prefix.slice(prevPrefix.length);
+        const deltaNodes = renderHtmlChildren(renderMarkdown(deltaPrefix, false));
+        patchMarkdownBlockSlice(body, prevFrozenCount, deltaNodes, false, shouldAnimate, prevCount);
+        frozenCount = prevFrozenCount + deltaNodes.length;
+        bodyEl._rsFrozenPrefix = prefix;
+        bodyEl._rsFrozenCount = frozenCount;
+      } else {
+        const prefixNodes = renderHtmlChildren(renderMarkdown(prefix, false));
+        patchMarkdownBlockSlice(body, 0, prefixNodes, false, shouldAnimate, prevCount);
+        frozenCount = prefixNodes.length;
+        bodyEl._rsFrozenPrefix = prefix;
+        bodyEl._rsFrozenCount = frozenCount;
+      }
+
+      const tailNodes = renderHtmlChildren(renderMarkdown(tail, true));
+      patchMarkdownBlockSlice(body, frozenCount, tailNodes, true, shouldAnimate, prevCount);
+      const totalExpected = frozenCount + tailNodes.length;
+      while (body.children.length > totalExpected) {
+        const last = body.lastElementChild;
+        if (!last) break;
+        removeChildSafe(last);
+      }
+      return;
+    }
+    bodyEl._rsFrozenPrefix = undefined;
+    bodyEl._rsFrozenCount = undefined;
+  } else if (
+    bodyEl._rsFrozenPrefix &&
+    bodyEl._rsFrozenCount !== undefined &&
+    bodyEl._rsFrozenCount <= body.children.length &&
+    raw.startsWith(bodyEl._rsFrozenPrefix)
+  ) {
+    // Finalization fast path: prefix blocks were already finalized with isStreaming=false.
+    const frozenCount = bodyEl._rsFrozenCount;
+    const tail = raw.slice(bodyEl._rsFrozenPrefix.length);
+    const tailNodes = renderHtmlChildren(renderMarkdown(tail, false));
+    patchMarkdownBlockSlice(body, frozenCount, tailNodes, false, shouldAnimate, prevCount);
+    const totalExpected = frozenCount + tailNodes.length;
+    while (body.children.length > totalExpected) {
+      const last = body.lastElementChild;
+      if (!last) break;
+      removeChildSafe(last);
+    }
+    bodyEl._rsFrozenPrefix = undefined;
+    bodyEl._rsFrozenCount = undefined;
+    return;
+  } else {
+    bodyEl._rsFrozenPrefix = undefined;
+    bodyEl._rsFrozenCount = undefined;
+  }
+
+  const nextChildren = renderHtmlChildren(renderMarkdown(raw, streaming));
+  patchMarkdownBlockSlice(body, 0, nextChildren, streaming, shouldAnimate, prevCount);
   while (body.children.length > nextChildren.length) {
     const last = body.lastElementChild;
     if (!last) break;

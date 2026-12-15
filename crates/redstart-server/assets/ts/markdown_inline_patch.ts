@@ -14,7 +14,7 @@ export interface PatchedInlineElement extends HTMLElement {
 const MAX_ACTIVE_TOKEN_FADE_SPANS = 18;
 const STREAM_INLINE_CONTAINER_TAGS = new Set(['STRONG', 'EM', 'DEL', 'CODE']);
 
-function createTokenFadeSpan(value: string, asHtml = false): HTMLSpanElement {
+export function createTokenFadeSpan(value: string, asHtml = false): HTMLSpanElement {
   const span = document.createElement('span');
   span.className = 'rs-token-fade';
   span.dataset.rsFadeWrap = '1';
@@ -23,7 +23,7 @@ function createTokenFadeSpan(value: string, asHtml = false): HTMLSpanElement {
   return span;
 }
 
-function collapseOldTokenFadeSpans(el: Element): void {
+export function collapseOldTokenFadeSpans(el: Element): void {
   if (typeof el.querySelectorAll !== 'function') return;
   const fades = Array.from(el.querySelectorAll<HTMLElement>(':scope > .rs-token-fade'));
   for (let i = 0; i < fades.length - MAX_ACTIVE_TOKEN_FADE_SPANS; i += 1) {

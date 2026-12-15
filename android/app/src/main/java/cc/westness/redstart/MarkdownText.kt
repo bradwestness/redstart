@@ -134,7 +134,7 @@ fun MarkdownText(
     val displayMarkdown = remember(smoothedMarkdown, effectiveStreaming) {
         if (effectiveStreaming) healStreamingMarkdown(smoothedMarkdown) else smoothedMarkdown
     }
-    val blocks = remember(displayMarkdown) { parseMarkdownBlocks(displayMarkdown) }
+    val blocks = rememberStreamingMarkdownBlocks(displayMarkdown, effectiveStreaming)
     val codeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
     val primaryColor = MaterialTheme.colorScheme.primary
     val settledBlockCount = remember { blocks.size }
@@ -172,13 +172,8 @@ private fun MarkdownBlockItem(
         is MdBlock.TextBlock -> {
             val context = LocalContext.current
             val workspaceFileHandler = LocalWorkspaceFileHandler.current
-            val baseAnnotated = remember(block.text, codeBg, primaryColor, workspaceFileHandler, context) {
-                renderInlineMarkdown(
-                    text = block.text,
-                    codeBg = codeBg,
-                    primaryColor = primaryColor,
-                    onWorkspaceFile = workspaceFileHandler,
-                ) { safeUrl ->
+            val openUrl: (String) -> Unit = remember(context) {
+                { safeUrl ->
                     runCatching {
                         val intent = android.content.Intent(
                             android.content.Intent.ACTION_VIEW,
@@ -188,6 +183,14 @@ private fun MarkdownBlockItem(
                     }
                 }
             }
+            val baseAnnotated = rememberStreamingInlineMarkdown(
+                text = block.text,
+                isStreaming = caretAlpha > 0f,
+                codeBg = codeBg,
+                primaryColor = primaryColor,
+                workspaceFileHandler = workspaceFileHandler,
+                onOpenUrl = openUrl,
+            )
             val fadedAnnotated = rememberStreamingTextFade(
                 annotated = baseAnnotated,
                 isStreaming = caretAlpha > 0f,

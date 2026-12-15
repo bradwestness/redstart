@@ -76,11 +76,54 @@ function scheduleActiveTurnsPollAfterIdle(): void {
   }, 4000);
 }
 
+function tryPatchActiveStreamingTailFastPath(): boolean {
+  if (state.isReplaying || state.items.length === 0) return false;
+  const el = $('rs-timeline');
+  if (!el) return false;
+  const idx = state.items.length - 1;
+  const item = state.items[idx];
+  if (!item || item.type !== 'agent' || !item.body) return false;
+  const existing = el.lastElementChild as AgentMessageElement | null;
+  if (!existing || !existing.classList.contains('rs-agent-msg')) return false;
+
+  let lastUserIdx = -1;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (state.items[i]?.type === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+  if (existing.dataset.rsKey !== key) return false;
+
+  const isStreaming = Boolean(state.isGenerating);
+  const { renderedBody, isRevealing } = resolveSmoothedAgentBody(
+    `${state.sessionId || ''}:${key}`,
+    item.body,
+    isStreaming,
+    renderStreamSmoothTick,
+  );
+  // Let the full render pass handle final turn completion (telemetry pill, fade cleanup, nudges).
+  if (!isRevealing) return false;
+
+  const smoothSig = renderedBody !== undefined ? `:dl${renderedBody.length}` : '';
+  const sig = `${rawSig}:st1:tm0${smoothSig}`;
+  if (existing.dataset.rsSig !== sig) {
+    patchAgentNode(existing, item, idx, true, false, true, true, renderedBody, null);
+    existing.dataset.rsSig = sig;
+  }
+  if (state.isPinnedToBottom) {
+    followTimelinePinnedBottom(el, false, true);
+  }
+  return true;
+}
+
 function renderStreamSmoothTick(): void {
   if (state.renderRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
     globalThis.cancelAnimationFrame(state.renderRaf);
     state.renderRaf = null;
   }
+  if (tryPatchActiveStreamingTailFastPath()) return;
   renderTimeline();
 }
 

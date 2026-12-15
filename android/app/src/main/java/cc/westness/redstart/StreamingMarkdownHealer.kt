@@ -1,5 +1,11 @@
 package cc.westness.redstart
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
+
 private data class OpenBlockContext(
     val inOpenFence: Boolean,
     val inOpenMath: Boolean,
@@ -255,6 +261,76 @@ private fun healInlineDelimitersOnLine(rawLine: String): String {
     return closeOpenInlineTokens(line, openCode, stack)
 }
 
+internal data class FrozenStructuredSplit(
+    val prefix: String,
+    val tail: String,
+)
+
+private val HR_LINE_REGEX = Regex("""^(?:[-*_]\s*){3,}$""")
+
+private data class StructuredScanState(
+    var openFence: String? = null,
+    var inOpenMath: Boolean = false,
+    var lastClosedLine: Int = -1,
+    var lastSafeBoundary: Int = -1,
+)
+
+private fun advanceStructuredScanLine(
+    line: String,
+    idx: Int,
+    lineCount: Int,
+    scan: StructuredScanState,
+) {
+    val trimmed = line.trim()
+    val fence = scan.openFence
+    if (fence != null) {
+        if (line.trimStart().startsWith(fence)) {
+            scan.openFence = null
+            scan.lastClosedLine = idx
+        }
+        return
+    }
+    if (scan.inOpenMath) {
+        if (trimmed == "$$" || (trimmed.endsWith("$$") && trimmed.length > 2)) {
+            scan.inOpenMath = false
+            scan.lastClosedLine = idx
+        }
+        return
+    }
+    when {
+        trimmed.startsWith("```") -> scan.openFence = "```"
+        trimmed.startsWith("~~~") -> scan.openFence = "~~~"
+        trimmed.startsWith("$$") -> {
+            if (trimmed.length > 4 && trimmed.endsWith("$$")) scan.lastClosedLine = idx
+            else scan.inOpenMath = true
+        }
+        HR_LINE_REGEX.matches(trimmed) -> scan.lastClosedLine = idx
+        trimmed.isEmpty() && scan.lastClosedLine >= 0 && idx == scan.lastClosedLine + 1 -> {
+            if (idx + 1 < lineCount) scan.lastSafeBoundary = idx + 1
+        }
+    }
+}
+
+/**
+ * Splits streaming Markdown immediately after the last closed structured block (fenced code block,
+ * block math, or horizontal rule) followed by a blank line and additional content.
+ * Because structured blocks always flush preceding text buffers in `parseMarkdownBlocks`, parsing
+ * `prefix` and `tail` separately yields the exact same block list as parsing `raw` as a whole.
+ */
+internal fun splitFrozenStructuredPrefix(raw: String): FrozenStructuredSplit {
+    if (raw.isEmpty() || '\n' !in raw) return FrozenStructuredSplit("", raw)
+    val lines = raw.split('\n')
+    val scan = StructuredScanState()
+    for (i in lines.indices) {
+        advanceStructuredScanLine(lines[i], i, lines.size, scan)
+    }
+    if (scan.lastSafeBoundary <= 0) return FrozenStructuredSplit("", raw)
+    return FrozenStructuredSplit(
+        prefix = lines.subList(0, scan.lastSafeBoundary).joinToString("\n"),
+        tail = lines.subList(scan.lastSafeBoundary, lines.size).joinToString("\n"),
+    )
+}
+
 /**
  * Optimistically heals incomplete trailing Markdown syntax during active streaming so unclosed
  * bold/italic/code/strikethrough delimiters, partial link URLs, and bare heading/fence prefixes
@@ -277,4 +353,85 @@ internal fun healStreamingMarkdown(raw: String): String {
     if (healedLast == lastLine) return raw
     lines[lastIdx] = healedLast
     return lines.joinToString("\n")
+}
+
+@Composable
+internal fun rememberStreamingMarkdownBlocks(
+    markdown: String,
+    isStreaming: Boolean,
+): List<MdBlock> {
+    if (!isStreaming) {
+        return remember(markdown) { parseMarkdownBlocks(markdown) }
+    }
+    val split = remember(markdown) { splitFrozenStructuredPrefix(markdown) }
+    val committedBlocks = remember(split.prefix) {
+        if (split.prefix.isEmpty()) emptyList() else parseMarkdownBlocks(split.prefix)
+    }
+    val tailBlocks = remember(split.tail) {
+        if (split.tail.isEmpty()) emptyList() else parseMarkdownBlocks(split.tail)
+    }
+    return remember(committedBlocks, tailBlocks) {
+        if (committedBlocks.isEmpty()) tailBlocks else committedBlocks + tailBlocks
+    }
+}
+
+@Composable
+internal fun rememberStreamingInlineMarkdown(
+    text: String,
+    isStreaming: Boolean,
+    codeBg: Color,
+    primaryColor: Color,
+    workspaceFileHandler: ((String) -> Unit)?,
+    onOpenUrl: (String) -> Unit,
+): AnnotatedString {
+    if (!isStreaming) {
+        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+            renderInlineMarkdown(
+                text = text,
+                codeBg = codeBg,
+                primaryColor = primaryColor,
+                onWorkspaceFile = workspaceFileHandler,
+                onOpenUrl = onOpenUrl,
+            )
+        }
+    }
+    val lastNewline = text.lastIndexOf('\n')
+    if (lastNewline < 0) {
+        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+            renderInlineMarkdown(
+                text = text,
+                codeBg = codeBg,
+                primaryColor = primaryColor,
+                onWorkspaceFile = workspaceFileHandler,
+                onOpenUrl = onOpenUrl,
+            )
+        }
+    }
+    val stablePrefix = text.substring(0, lastNewline)
+    val activeLine = text.substring(lastNewline + 1)
+    val stableAnnotated = remember(stablePrefix, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+        renderInlineMarkdown(
+            text = stablePrefix,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+            onWorkspaceFile = workspaceFileHandler,
+            onOpenUrl = onOpenUrl,
+        )
+    }
+    val activeAnnotated = remember(activeLine, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+        renderInlineMarkdown(
+            text = activeLine,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+            onWorkspaceFile = workspaceFileHandler,
+            onOpenUrl = onOpenUrl,
+        )
+    }
+    return remember(stableAnnotated, activeAnnotated) {
+        buildAnnotatedString {
+            append(stableAnnotated)
+            append('\n')
+            append(activeAnnotated)
+        }
+    }
 }

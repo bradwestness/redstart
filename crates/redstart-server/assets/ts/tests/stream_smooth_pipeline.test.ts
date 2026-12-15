@@ -13,9 +13,13 @@ import {
   computeSmoothScrollStepPx,
   followTimelinePinnedBottom,
 } from '@rs/timeline_scroll';
-import { healStreamingMarkdown } from '@rs/markdown_stream_heal';
+import { healStreamingMarkdown, splitFrozenMarkdownPrefix } from '@rs/markdown_stream_heal';
 import { renderMarkdown } from '@rs/markdown';
-import { type PatchedHtmlElement, patchStreamingInlineElement } from '@rs/markdown_patch';
+import {
+  patchCodeCardInPlace,
+  type PatchedHtmlElement,
+  patchStreamingInlineElement,
+} from '@rs/markdown_patch';
 import { state } from '@rs/state';
 
 Deno.test('stream_smooth fractional accumulator keeps 60Hz and 120Hz reveal pace consistent and drains gently at turn end', async () => {
@@ -252,5 +256,83 @@ Deno.test('patchStreamingInlineElement patches growing bold/code wrapper in plac
     const fades = strong1.children.filter((el) => el.classList.contains('rs-token-fade'));
     assertStrictEqual(fades.length, 1);
     assertStrictEqual(fades[0]?.innerHTML, ' important');
+  });
+});
+
+Deno.test('splitFrozenMarkdownPrefix freezes completed blocks safely without breaking open fences or loose lists', () => {
+  // Multi-paragraph text freezes paragraph 1 and leaves paragraph 2 as active tail.
+  const multi = 'First paragraph.\n\nSecond paragraph streaming';
+  const s1 = splitFrozenMarkdownPrefix(multi);
+  assertStrictEqual(s1.prefix, 'First paragraph.\n');
+  assertStrictEqual(s1.tail, 'Second paragraph streaming');
+  assertStrictEqual(
+    renderMarkdown(s1.prefix, false) + renderMarkdown(s1.tail, true),
+    renderMarkdown(multi, true),
+  );
+
+  // Never splits inside an open code fence.
+  const openFence = 'Intro\n\n```rust\nfn main() {\n\n    println!("hi");';
+  const s2 = splitFrozenMarkdownPrefix(openFence);
+  assertStrictEqual(s2.prefix, 'Intro\n');
+  assertStrictEqual(s2.tail, '```rust\nfn main() {\n\n    println!("hi");');
+
+  // Never splits a loose list across blank lines.
+  const looseList = '- item one\n\n- item two';
+  const s3 = splitFrozenMarkdownPrefix(looseList);
+  assertStrictEqual(s3.prefix, '');
+  assertStrictEqual(s3.tail, looseList);
+});
+
+Deno.test('patchCodeCardInPlace appends streaming code deltas incrementally without replacing pre/code DOM', async () => {
+  const doc = makeMockDocument();
+  await withBrowserEnv({ document: doc }, () => {
+    const buildCard = (code: string, complete: '0' | '1') => {
+      const card = makeMockEl('div');
+      card.className = 'rs-code-card';
+      card.dataset.hlLang = 'rust';
+      card.dataset.hlDiff = '0';
+      card.dataset.hlComplete = complete;
+      card.dataset.hlPending = '1';
+      const hdr = makeMockEl('div');
+      hdr.className = 'rs-code-hdr';
+      const hdrSpan = makeMockEl('span');
+      hdrSpan.textContent = 'rust';
+      const copyBtn = makeMockEl('button');
+      copyBtn.className = 'rs-copy-code';
+      copyBtn.dataset.code = encodeURIComponent(code);
+      hdr.appendChild(hdrSpan);
+      hdr.appendChild(copyBtn);
+      const pre = makeMockEl('pre');
+      const codeEl = makeMockEl('code');
+      codeEl.textContent = code;
+      codeEl.innerHTML = code;
+      pre.appendChild(codeEl);
+      pre.innerHTML = `<code>${code}</code>`;
+      card.appendChild(hdr);
+      card.appendChild(pre);
+      return { card, pre, codeEl };
+    };
+
+    const cur = buildCard('fn demo<T>() {', '0');
+    const step2 = buildCard('fn demo<T>() {\n  ok();', '0');
+
+    const ok = patchCodeCardInPlace(
+      cur.card as unknown as PatchedHtmlElement,
+      step2.card as unknown as PatchedHtmlElement,
+    );
+    assert(ok, 'patchCodeCardInPlace should succeed');
+    // Streaming plain code must append only the delta inside the existing <code> node.
+    assertStrictEqual(cur.pre.children[0], cur.codeEl, 'existing <code> node must stay mounted');
+    const fades = cur.codeEl.children.filter((el) => el.classList.contains('rs-token-fade'));
+    assertStrictEqual(fades.length, 1);
+    assertStrictEqual(fades[0]?.textContent, '\n  ok();');
+
+    // Once fence closes (hlComplete='1'), pre.innerHTML resets cleanly without fade spans.
+    const step3 = buildCard('fn demo<T>() {\n  ok();\n}', '1');
+    patchCodeCardInPlace(
+      cur.card as unknown as PatchedHtmlElement,
+      step3.card as unknown as PatchedHtmlElement,
+    );
+    assertStrictEqual(cur.pre.innerHTML, step3.pre.innerHTML);
   });
 });

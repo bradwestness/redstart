@@ -240,6 +240,71 @@ function healInlineDelimitersOnLine(rawLine: string): string {
   return healed;
 }
 
+export interface FrozenMarkdownSplit {
+  readonly prefix: string;
+  readonly tail: string;
+}
+
+const LIST_LINE_RE = /^\s*(?:[-*+]|\d+\.)\s+/;
+
+/**
+ * Splits streaming Markdown at the last guaranteed-immutable top-level blank-line boundary
+ * (outside open code fences / math blocks and never splitting a loose list).
+ * Any subsequent characters appended to `tail` cannot retroactively alter how `prefix` parses.
+ */
+export function splitFrozenMarkdownPrefix(raw: string): FrozenMarkdownSplit {
+  if (!raw || raw.indexOf('\n') < 0) return { prefix: '', tail: raw };
+  const lines = raw.split('\n');
+  let openFence: string | null = null;
+  let inOpenMath = false;
+  let lastSafeLineBoundary = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    const trimmed = line.trim();
+    if (openFence !== null) {
+      if (line.trimStart().startsWith(openFence)) openFence = null;
+      continue;
+    }
+    if (inOpenMath) {
+      if (trimmed === '$$' || (trimmed.endsWith('$$') && trimmed.length > 2)) {
+        inOpenMath = false;
+      }
+      continue;
+    }
+    if (trimmed.startsWith('```')) {
+      openFence = '```';
+      continue;
+    }
+    if (trimmed.startsWith('~~~')) {
+      openFence = '~~~';
+      continue;
+    }
+    if (trimmed.startsWith('$$')) {
+      if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) {
+        inOpenMath = true;
+      }
+      continue;
+    }
+    if (!trimmed && i > 0 && i + 1 < lines.length) {
+      // Find the next non-blank line after this blank line.
+      let nextNonBlank = i + 1;
+      while (nextNonBlank < lines.length && !(lines[nextNonBlank] ?? '').trim()) {
+        nextNonBlank += 1;
+      }
+      if (nextNonBlank < lines.length && !LIST_LINE_RE.test(lines[nextNonBlank] ?? '')) {
+        lastSafeLineBoundary = nextNonBlank;
+      }
+    }
+  }
+
+  if (lastSafeLineBoundary <= 0) return { prefix: '', tail: raw };
+  return {
+    prefix: lines.slice(0, lastSafeLineBoundary).join('\n'),
+    tail: lines.slice(lastSafeLineBoundary).join('\n'),
+  };
+}
+
 /**
  * Optimistically heals incomplete trailing Markdown syntax during active streaming so unclosed
  * bold/italic/code/strikethrough delimiters, partial link URLs, and bare heading/fence prefixes

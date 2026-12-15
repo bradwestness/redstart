@@ -39,4 +39,22 @@ class StreamingMarkdownHealerTest {
             healStreamingMarkdown("See [Docs](https://example.com) now"),
         )
     }
+
+    @Test
+    fun splitFrozenStructuredPrefixFreezesClosedFencesWithoutSplittingOpenFencesOrPlainParagraphs() {
+        val withClosedFence = "Intro\n```rust\nfn main() {}\n```\n\nStreaming follow-up line"
+        val split = splitFrozenStructuredPrefix(withClosedFence)
+        assertEquals("Intro\n```rust\nfn main() {}\n```\n", split.prefix)
+        assertEquals("Streaming follow-up line", split.tail)
+
+        val openFence = "Intro\n```rust\nfn main() {\n\n    println!(\"hi\");"
+        val openSplit = splitFrozenStructuredPrefix(openFence)
+        assertEquals("", openSplit.prefix)
+        assertEquals(openFence, openSplit.tail)
+
+        val plainParas = "Paragraph one.\n\nParagraph two."
+        val plainSplit = splitFrozenStructuredPrefix(plainParas)
+        assertEquals("", plainSplit.prefix)
+        assertEquals(plainParas, plainSplit.tail)
+    }
 }
