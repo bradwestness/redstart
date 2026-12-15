@@ -223,6 +223,7 @@ private fun MarkdownBlockItem(
             table = block,
             codeBg = codeBg,
             primaryColor = primaryColor,
+            isStreaming = caretAlpha > 0f,
         )
         is MdBlock.ImageBlock -> MarkdownImageCard(alt = block.alt, url = block.url)
         is MdBlock.BlockquoteBlock -> MarkdownBlockquoteCard(

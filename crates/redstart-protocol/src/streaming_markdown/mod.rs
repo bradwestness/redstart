@@ -2,6 +2,7 @@
 //! and Web UI (via golden contract fixtures).
 
 mod split;
+mod table;
 
 pub use split::{
     FrozenMarkdownSplit, split_frozen_markdown_prefix, split_frozen_structured_prefix,
@@ -408,6 +409,9 @@ pub fn heal_streaming_markdown(raw: &str) -> String {
             owned.pop();
         }
         return owned.join("\n");
+    }
+    if let Some(healed_table) = table::try_heal_trailing_table(&lines) {
+        return healed_table;
     }
     let healed_last = heal_inline_delimiters_on_line(last_line);
     if healed_last == last_line {

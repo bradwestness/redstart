@@ -97,6 +97,7 @@ internal fun MarkdownTableCard(
     table: MdBlock.TableBlock,
     codeBg: Color,
     primaryColor: Color,
+    isStreaming: Boolean = false,
 ) {
     val colCount = table.headers.size
     if (colCount == 0) return
@@ -138,6 +139,7 @@ internal fun MarkdownTableCard(
                     minColPx = minColPx,
                     maxColPx = maxColPx,
                     colors = TableColors(borderColor, headerBg, stripeBg, dividerColor),
+                    isStreaming = isStreaming,
                 ) {
                     table.headers.forEachIndexed { c, cell ->
                         val colAlign = table.alignments.getOrElse(c) { TableAlign.LEFT }
@@ -328,6 +330,7 @@ private fun measureTableCells(
     return placeables
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun MarkdownTableGrid(
     colCount: Int,
@@ -336,10 +339,12 @@ private fun MarkdownTableGrid(
     minColPx: Int,
     maxColPx: Int,
     colors: TableColors,
+    isStreaming: Boolean,
     content: @Composable () -> Unit,
 ) {
     val rowOffsets = remember(rowCount) { IntArray(rowCount + 1) }
     val colOffsets = remember(colCount) { IntArray(colCount + 1) }
+    val peakIntrinsicCols = remember(colCount) { IntArray(colCount) }
     val density = LocalDensity.current
     val headerStrokePx = with(density) { 1.dp.toPx() }
     val dividerStrokePx = with(density) { 0.75.dp.toPx() }
@@ -351,6 +356,15 @@ private fun MarkdownTableGrid(
             .drawBehind { drawTableBackdrop(rowCount, rowOffsets, colors, headerStrokePx, dividerStrokePx) },
     ) { measurables, _ ->
         val intrinsicCols = measureIntrinsicColumnWidths(measurables, rowCount, colCount)
+        if (isStreaming) {
+            for (c in 0 until colCount) {
+                if (intrinsicCols[c] > peakIntrinsicCols[c]) {
+                    peakIntrinsicCols[c] = intrinsicCols[c]
+                } else {
+                    intrinsicCols[c] = peakIntrinsicCols[c]
+                }
+            }
+        }
         val colWidths = computeTableColumnWidths(intrinsicCols, minColPx, maxColPx, minTablePx)
         colOffsets[0] = 0
         for (c in 0 until colCount) colOffsets[c + 1] = colOffsets[c] + colWidths[c]

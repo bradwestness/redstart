@@ -2,6 +2,7 @@
 import { $ } from '@rs/dom';
 import * as ps from '@rs/panel_store';
 import { state } from '@rs/state';
+import { hasAnyActiveStreamReveal } from '@rs/stream_smooth';
 
 const SCROLL_SNAP_EPSILON_PX = 1.0;
 const SCROLL_TELEPORT_THRESHOLD_PX = 900.0;
@@ -202,7 +203,11 @@ export function bindTimelineScrollTracking(onUpdateJumpLatest: () => void): void
   tl.addEventListener('touchstart', markUserScrollUp, { passive: true });
   tl.addEventListener('load', () => {
     if (state.isPinnedToBottom && !ps.getPanelStoreState().timelineScroll.userUp) {
-      syncTimelinePinnedBottom();
+      if (state.isGenerating || hasAnyActiveStreamReveal()) {
+        followTimelinePinnedBottom(tl, false, true);
+      } else {
+        syncTimelinePinnedBottom();
+      }
     }
   }, true);
   if (typeof ResizeObserver === 'function') {

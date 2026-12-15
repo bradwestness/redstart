@@ -22,7 +22,14 @@
     { "input": "> *Quoted italic", "expected": "> *Quoted italic*" },
     { "input": "```rust\nlet x = **ptr;\n", "expected": "```rust\nlet x = **ptr;\n" },
     { "input": "$$\nx = a * b", "expected": "$$\nx = a * b" },
-    { "input": "See [Docs](https://example.com) now", "expected": "See [Docs](https://example.com) now" }
+    { "input": "See [Docs](https://example.com) now", "expected": "See [Docs](https://example.com) now" },
+    { "input": "Intro\n\n| Component | Implementation | Verif", "expected": "Intro" },
+    { "input": "Intro\n\n| Component | Implementation |\n", "expected": "Intro" },
+    { "input": "Intro\n\n| A | B | C |\n| :---: | --", "expected": "Intro\n\n| A | B | C |\n| :---: | --- | --- |" },
+    { "input": "| A | B |\n|", "expected": "| A | B |\n| --- | --- |" },
+    { "input": "| A | B |\n| --- | ---: |", "expected": "| A | B |\n| --- | ---: |" },
+    { "input": "| A | B |\n| --- | --- |\n|", "expected": "| A | B |\n| --- | --- |" },
+    { "input": "| note\nRegular text", "expected": "| note\nRegular text" }
   ],
   "frozen_prefix_cases": [
     {

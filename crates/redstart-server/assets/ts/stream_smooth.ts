@@ -300,6 +300,31 @@ export function hasActiveStreamRevealFor(key: string): boolean {
   );
 }
 
+/** Returns true when any streaming reveal/drain animation is currently active. */
+export function hasAnyActiveStreamReveal(): boolean {
+  return Boolean(activeReveal && activeReveal.pacer.displayedLen < activeReveal.target.length);
+}
+
+/**
+ * Feeds newly arrived streaming text directly into the active smoother target when `key` matches
+ * the currently revealing tail, avoiding a redundant full timeline reconciliation on every WS chunk.
+ */
+export function tryFeedActiveStreamTarget(key: string, targetText: string): boolean {
+  if (!activeReveal || activeReveal.key !== key || !activeReveal.isStreaming) return false;
+  if (
+    targetText.length < activeReveal.pacer.displayedLen ||
+    !targetText.startsWith(activeReveal.target.slice(0, activeReveal.pacer.displayedLen))
+  ) {
+    return false;
+  }
+  recordStreamArrival(activeReveal.pacer, targetText.length, nowTimestampMs());
+  activeReveal.target = targetText;
+  if (activeReveal.pacer.displayedLen < activeReveal.target.length) {
+    scheduleNextFrame();
+  }
+  return true;
+}
+
 /**
  * Resolves the smoothed body and effective revealing state for the last top-level assistant item,
  * handling both active streaming and gentle post-turn drain-out.
