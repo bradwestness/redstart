@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-14
+
 ### Changed
 - **Smooth Streaming Chat Rendering Pipeline (`redstart-protocol`, `redstart-core`, Web UI & Android):**
   - Lifted the velocity-smoothed streaming text pacer, exponential-decay scroll-follow damper, optimistic Markdown syntax healer, and frozen-prefix boundary splitters into shared pure Rust modules ([stream_smooth.rs](crates/redstart-protocol/src/stream_smooth.rs), [streaming_markdown/mod.rs](crates/redstart-protocol/src/streaming_markdown/mod.rs), [streaming_markdown/split.rs](crates/redstart-protocol/src/streaming_markdown/split.rs)), exported to Android via `redstart-core` UniFFI ([streaming_text.rs](crates/redstart-core/src/domain/streaming_text.rs): `CoreStreamPacer`, `heal_streaming_markdown`, `split_frozen_markdown_prefix`, `split_frozen_structured_prefix`, `compute_smooth_scroll_step`), and parity-locked across Rust, Web UI Deno, and Android JVM tests via [streaming_text_golden.json](crates/redstart-protocol/tests/fixtures/streaming_text_golden.json).
@@ -857,7 +859,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/bradwestness/redstart/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/bradwestness/redstart/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bradwestness/redstart/compare/v0.6.6...v0.7.0
 [0.6.6]: https://github.com/bradwestness/redstart/compare/v0.6.5...v0.6.6
