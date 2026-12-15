@@ -398,7 +398,17 @@ Deno.test(
         assert.strictEqual(tableHost.children[0], mountedTbl, 'table wrapper must stay mounted');
         assert.strictEqual(mountedTbody.children[0]!.children[0], mountedMediaTd);
         assert.strictEqual(mountedMediaTd.querySelector('video'), mountedTableVideo);
-        assert.strictEqual(mountedTbody.children[0]!.children[1]!.innerHTML, 'Frame 1 looks great');
+        const notesTd = mountedTbody.children[0]!.children[1]! as unknown as {
+          innerHTML: string;
+          _rsPlainHtml?: string;
+          children: Array<{ innerHTML: string; classList?: { contains: (c: string) => boolean } }>;
+        };
+        assert.strictEqual(notesTd._rsPlainHtml, 'Frame 1 looks great');
+        assert.ok(
+          notesTd.innerHTML === 'Frame 1 looks great' ||
+            notesTd.children.some((c) => c.innerHTML === ' looks great'),
+          'streaming table cell should append or set delta text',
+        );
 
         // B. Callout with inline media + streaming follow-up text.
         const calloutEl = $('test-callout-host')!;

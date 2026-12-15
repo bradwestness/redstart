@@ -138,8 +138,10 @@ private data class TokenFadeRun(
     val startedAtMs: Long,
 )
 
-private const val STREAM_TOKEN_FADE_MS = 260L
-private const val STREAM_BLOCK_REVEAL_MS = 220
+private const val STREAM_TOKEN_FADE_MS = 140L
+private const val STREAM_TOKEN_FADE_MIN_ALPHA = 0.22f
+private const val STREAM_BLOCK_REVEAL_MS = 160
+private const val STREAM_BLOCK_MIN_ALPHA = 0.15f
 private const val TIMELINE_ITEM_REVEAL_MS = 240
 
 private fun applyTokenFadeRuns(
@@ -157,7 +159,8 @@ private fun applyTokenFadeRuns(
             if (e <= s) continue
             val t = ((nowMs - run.startedAtMs).toFloat() / STREAM_TOKEN_FADE_MS.toFloat()).coerceIn(0f, 1f)
             val eased = FastOutSlowInEasing.transform(t)
-            addStyle(SpanStyle(color = textColor.copy(alpha = eased)), s, e)
+            val alpha = STREAM_TOKEN_FADE_MIN_ALPHA + (1f - STREAM_TOKEN_FADE_MIN_ALPHA) * eased
+            addStyle(SpanStyle(color = textColor.copy(alpha = alpha)), s, e)
         }
     }
 }
@@ -226,8 +229,8 @@ internal fun StreamingBlockReveal(
     Box(
         modifier = Modifier.graphicsLayer {
             val p = progress.value
-            alpha = p
-            translationY = (1f - p) * 10f
+            alpha = STREAM_BLOCK_MIN_ALPHA + (1f - STREAM_BLOCK_MIN_ALPHA) * p
+            translationY = (1f - p) * 6f
         },
     ) {
         content()

@@ -5,18 +5,23 @@ import { renderMarkdown } from '@rs/markdown';
 import {
   collapseOldTokenFadeSpans,
   createTokenFadeSpan,
+  hydrateMarkdownImages,
+  markStreamBlockIn,
+  markStreamTableRowIn,
+  patchCalloutInPlace,
   patchStreamingInlineElement,
+  replaceInnerHtmlPreservingInlineMedia,
+  unwrapTokenFadeSpansInPlace,
 } from '@rs/markdown_inline_patch';
 import { splitFrozenMarkdownPrefix } from '@rs/markdown_stream_heal';
 import { hydrateSvgCards, patchSvgCardInPlace } from '@rs/svg_cards';
 import {
   hydrateWorkspaceMedia,
   patchWorkspaceMediaCardInPlace,
-  replaceInnerHtmlPreservingMedia,
   teardownMediaElements,
 } from '@rs/workspace_media';
 
-export { patchStreamingInlineElement };
+export { markStreamBlockIn, patchCalloutInPlace, patchStreamingInlineElement };
 
 export interface PatchedHtmlElement extends HTMLElement {
   _rsPlainHtml?: string;
@@ -28,7 +33,10 @@ export interface PatchedHtmlElement extends HTMLElement {
   _rsFrozenCount?: number;
 }
 
-export function wireCopyCodeButtons(root: Element | null | undefined): void {
+export function wireCopyCodeButtons(
+  root: Element | null | undefined,
+  isStreaming = false,
+): void {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   root.querySelectorAll<HTMLElement>('.rs-copy-code').forEach((btn) => {
     btn.onclick = () => {
@@ -49,17 +57,11 @@ export function wireCopyCodeButtons(root: Element | null | undefined): void {
   hydrateSvgCards(el);
   hydrateCodeCards(el);
   hydrateWorkspaceMedia(el);
+  hydrateMarkdownImages(el, isStreaming);
 }
 
-export function markStreamBlockIn(el: Element): void {
-  el.classList.add('rs-stream-block-in');
-  el.addEventListener('animationend', () => el.classList.remove('rs-stream-block-in'), {
-    once: true,
-  });
-}
-
-function setInlineHtmlSafe(el: Element, html: string): void {
-  replaceInnerHtmlPreservingMedia(el as HTMLElement, html);
+function setInlineHtmlSafe(el: Element, html: string, eager = false): void {
+  replaceInnerHtmlPreservingInlineMedia(el as HTMLElement, html, eager);
 }
 
 function replaceChildSafe(
@@ -89,6 +91,9 @@ export function initMarkdownBlockPlainHtml(el: PatchedHtmlElement | null | undef
     (Array.from(el.children || []) as PatchedHtmlElement[]).forEach((li) => {
       li._rsPlainHtml = li.innerHTML;
       li._rsHtml = li.outerHTML;
+      (Array.from(li.children || []) as PatchedHtmlElement[]).forEach((sub) => {
+        if (sub.tagName === 'UL' || sub.tagName === 'OL') initMarkdownBlockPlainHtml(sub);
+      });
     });
     return;
   }
@@ -119,11 +124,12 @@ export function initMarkdownBlockPlainHtml(el: PatchedHtmlElement | null | undef
 export function patchTableRowInPlace(
   curTr: PatchedHtmlElement,
   nextTr: PatchedHtmlElement,
+  isStreaming = false,
 ): void {
   const nextCells = Array.from(nextTr.children || []) as PatchedHtmlElement[];
   const curCells = Array.from(curTr.children || []) as PatchedHtmlElement[];
   if (curCells.length !== nextCells.length) {
-    setInlineHtmlSafe(curTr, nextTr.innerHTML);
+    setInlineHtmlSafe(curTr, nextTr.innerHTML, isStreaming);
     (Array.from(curTr.children || []) as PatchedHtmlElement[]).forEach((cell, idx) => {
       const nextCell = nextCells[idx];
       if (nextCell) cell._rsPlainHtml = nextCell.innerHTML;
@@ -136,6 +142,7 @@ export function patchTableRowInPlace(
     if (curCell.tagName !== nextCell.tagName) {
       nextCell._rsPlainHtml = nextCell.innerHTML;
       replaceChildSafe(curTr, curCell, nextCell);
+      hydrateMarkdownImages(nextCell, isStreaming);
       return;
     }
     const nextStyle = nextCell.getAttribute?.('style') || '';
@@ -144,11 +151,7 @@ export function patchTableRowInPlace(
       if (nextStyle) curCell.setAttribute('style', nextStyle);
       else if (typeof curCell.removeAttribute === 'function') curCell.removeAttribute('style');
     }
-    const prevInner = curCell._rsPlainHtml != null ? curCell._rsPlainHtml : curCell.innerHTML;
-    if (prevInner !== nextCell.innerHTML) {
-      setInlineHtmlSafe(curCell, nextCell.innerHTML);
-      curCell._rsPlainHtml = nextCell.innerHTML;
-    }
+    patchStreamingInlineElement(curCell, nextCell, isStreaming);
   });
 }
 
@@ -156,6 +159,7 @@ export function patchTableInPlace(
   curWrap: PatchedHtmlElement,
   nextWrap: PatchedHtmlElement,
   animateNew: boolean,
+  isStreaming = false,
 ): boolean {
   const curThead = curWrap.querySelector('thead') as PatchedHtmlElement | null;
   const nextThead = nextWrap.querySelector('thead') as PatchedHtmlElement | null;
@@ -164,20 +168,23 @@ export function patchTableInPlace(
   if (!curThead || !nextThead || !curTbody || !nextTbody) return false;
   const prevThead = curThead._rsPlainHtml != null ? curThead._rsPlainHtml : curThead.innerHTML;
   if (prevThead !== nextThead.innerHTML) {
-    setInlineHtmlSafe(curThead, nextThead.innerHTML);
+    setInlineHtmlSafe(curThead, nextThead.innerHTML, isStreaming);
     curThead._rsPlainHtml = nextThead.innerHTML;
   }
   const nextRows = Array.from(nextTbody.children) as PatchedHtmlElement[];
   const prevCount = curTbody.children.length;
+  let anyRowHasFades = false;
   nextRows.forEach((nextTr, idx) => {
     const curTr = curTbody.children[idx] as PatchedHtmlElement | undefined;
     const nextHtml = nextTr.outerHTML;
     if (curTr && curTr.tagName === nextTr.tagName) {
       const prevInner = curTr._rsPlainHtml != null ? curTr._rsPlainHtml : curTr.innerHTML;
-      if (prevInner !== nextTr.innerHTML) {
-        patchTableRowInPlace(curTr, nextTr);
+      if (prevInner !== nextTr.innerHTML || (!isStreaming && curTr._rsHasTokenFades)) {
+        patchTableRowInPlace(curTr, nextTr, isStreaming);
         curTr._rsPlainHtml = nextTr.innerHTML;
+        curTr._rsHasTokenFades = isStreaming;
       }
+      if (curTr._rsHasTokenFades) anyRowHasFades = true;
       curTr._rsHtml = nextHtml;
       return;
     }
@@ -186,8 +193,9 @@ export function patchTableInPlace(
     (Array.from(nextTr.children || []) as PatchedHtmlElement[]).forEach((cell) => {
       cell._rsPlainHtml = cell.innerHTML;
     });
-    if (animateNew && idx >= prevCount) markStreamBlockIn(nextTr);
+    if (animateNew && idx >= prevCount) markStreamTableRowIn(nextTr);
     replaceChildSafe(curTbody, curTr, nextTr);
+    hydrateMarkdownImages(nextTr, isStreaming);
   });
   while (curTbody.children.length > nextRows.length) {
     const last = curTbody.lastElementChild;
@@ -195,28 +203,7 @@ export function patchTableInPlace(
     removeChildSafe(last);
   }
   curWrap._rsHtml = nextWrap.outerHTML;
-  return true;
-}
-
-export function patchCalloutInPlace(
-  cur: PatchedHtmlElement | null | undefined,
-  nextEl: PatchedHtmlElement | null | undefined,
-  isStreaming: boolean,
-): boolean {
-  if (!cur || !nextEl || cur.className !== nextEl.className) return false;
-  const curBody = cur.querySelector('.rs-callout-body') as PatchedHtmlElement | null;
-  const nextBody = nextEl.querySelector('.rs-callout-body') as PatchedHtmlElement | null;
-  if (curBody && nextBody) {
-    patchStreamingInlineElement(curBody, nextBody, isStreaming);
-  } else if (!curBody && nextBody) {
-    nextBody._rsPlainHtml = nextBody.innerHTML;
-    nextBody._rsHtml = nextBody.outerHTML;
-    replaceChildSafe(cur, null, nextBody);
-  } else if (curBody && !nextBody) {
-    removeChildSafe(curBody);
-  }
-  cur._rsHtml = nextEl.outerHTML;
-  cur._rsHasTokenFades = Boolean(curBody && curBody._rsHasTokenFades);
+  curWrap._rsHasTokenFades = anyRowHasFades;
   return true;
 }
 
@@ -229,18 +216,29 @@ export function patchListInPlace(
   if (cur.className !== nextEl.className) cur.className = nextEl.className;
   if (nextEl.hasAttribute('start')) cur.setAttribute('start', nextEl.getAttribute('start') ?? '');
   else cur.removeAttribute('start');
+  const patchNestedList = (
+    curChild: PatchedHtmlElement,
+    nextChild: PatchedHtmlElement,
+  ): boolean => {
+    const isList = curChild.tagName === 'UL' || curChild.tagName === 'OL';
+    if (!isList || curChild.tagName !== nextChild.tagName) return false;
+    patchListInPlace(curChild, nextChild, isStreaming, animateNew);
+    return true;
+  };
   const nextItems = Array.from(nextEl.children) as PatchedHtmlElement[];
   const prevCount = cur.children.length;
   nextItems.forEach((nextLi, idx) => {
     const curLi = cur.children[idx] as PatchedHtmlElement | undefined;
     if (curLi && curLi.tagName === nextLi.tagName) {
-      patchStreamingInlineElement(curLi, nextLi, isStreaming);
+      patchStreamingInlineElement(curLi, nextLi, isStreaming, patchNestedList);
       return;
     }
     nextLi._rsPlainHtml = nextLi.innerHTML;
     nextLi._rsHtml = nextLi.outerHTML;
+    initMarkdownBlockPlainHtml(nextLi);
     if (animateNew && idx >= prevCount) markStreamBlockIn(nextLi);
     replaceChildSafe(cur, curLi, nextLi);
+    hydrateMarkdownImages(nextLi, isStreaming);
   });
   while (cur.children.length > nextItems.length) {
     const last = cur.lastElementChild;
@@ -345,7 +343,7 @@ function patchMarkdownBlockSlice(
       if (!isStreaming && isListBlock) {
         (Array.from(cur.children) as PatchedHtmlElement[]).forEach((li) => {
           if (li._rsHasTokenFades && li._rsPlainHtml != null) {
-            setInlineHtmlSafe(li, li._rsPlainHtml);
+            if (!unwrapTokenFadeSpansInPlace(li)) setInlineHtmlSafe(li, li._rsPlainHtml);
             li._rsHasTokenFades = false;
           }
         });
@@ -363,7 +361,7 @@ function patchMarkdownBlockSlice(
     if (
       cur && cur.classList.contains('rs-table-wrap') && nextEl.classList.contains('rs-table-wrap')
     ) {
-      if (patchTableInPlace(cur, nextEl, shouldAnimate)) return;
+      if (patchTableInPlace(cur, nextEl, shouldAnimate, isStreaming)) return;
     }
     if (cur && cur.classList.contains('rs-callout') && nextEl.classList.contains('rs-callout')) {
       if (patchCalloutInPlace(cur, nextEl, isStreaming)) return;
@@ -394,7 +392,7 @@ function patchMarkdownBlockSlice(
       markStreamBlockIn(nextEl);
     }
     replaceChildSafe(body, cur, nextEl, false);
-    wireCopyCodeButtons(nextEl);
+    wireCopyCodeButtons(nextEl, isStreaming);
   });
 }
 

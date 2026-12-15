@@ -305,10 +305,112 @@ export function splitFrozenMarkdownPrefix(raw: string): FrozenMarkdownSplit {
   };
 }
 
+const MAX_HEALED_TABLE_HEADER_LEN = 240;
+
+function isValidTableSepCell(cell: string): boolean {
+  const trimmed = cell.trim();
+  let inner = trimmed.startsWith(':') ? trimmed.slice(1) : trimmed;
+  if (inner.endsWith(':')) inner = inner.slice(0, -1);
+  return inner.length >= 3 && /^-+$/.test(inner);
+}
+
+function isPartialTableSepLine(trimmed: string): boolean {
+  if (!trimmed) return false;
+  let hasMarker = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '|' || ch === '-') hasMarker = true;
+    else if (ch !== ':' && ch !== ' ' && ch !== '\t') return false;
+  }
+  return hasMarker;
+}
+
+function isPipeOnlyLine(trimmed: string): boolean {
+  return trimmed.startsWith('|') && /^[|\s]+$/.test(trimmed);
+}
+
+function countPipeHeaderCols(trimmedHeader: string): number {
+  if (!trimmedHeader.startsWith('|') || trimmedHeader.length > MAX_HEALED_TABLE_HEADER_LEN) {
+    return 0;
+  }
+  let inner = trimmedHeader.slice(1);
+  if (inner.endsWith('|') && !inner.endsWith('\\|')) {
+    inner = inner.slice(0, -1);
+  }
+  const cells = inner.split('|').map((c) => c.trim());
+  if (cells.length === 0 || cells.every((c) => c.length === 0)) return 0;
+  return cells.length;
+}
+
+function splitTableSepCells(partialSep: string): string[] {
+  let s = partialSep.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.length === 0 ? [] : s.split('|').map((c) => c.trim());
+}
+
+function buildCompletedTableSep(existingCells: readonly string[], colCount: number): string {
+  const cols: string[] = [];
+  for (let c = 0; c < colCount; c += 1) {
+    const existing = existingCells[c] ?? '';
+    cols.push(isValidTableSepCell(existing) ? existing : '---');
+  }
+  return `| ${cols.join(' | ')} |`;
+}
+
+function stripTrailingLines(lines: readonly string[], dropCount: number): string {
+  let end = Math.max(0, lines.length - dropCount);
+  while (end > 0 && !(lines[end - 1] ?? '').trim()) {
+    end -= 1;
+  }
+  return lines.slice(0, end).join('\n');
+}
+
+function tryHealTrailingTable(lines: readonly string[]): string | null {
+  const lastIdx = lines.length - 1;
+  if (lastIdx < 0) return null;
+  const lastTrimmed = (lines[lastIdx] ?? '').trim();
+
+  const prevIsBlankOrStart = lastIdx === 0 || !(lines[lastIdx - 1] ?? '').trim();
+  if (
+    prevIsBlankOrStart &&
+    lastTrimmed.startsWith('|') &&
+    lastTrimmed.length <= MAX_HEALED_TABLE_HEADER_LEN
+  ) {
+    return stripTrailingLines(lines, 1);
+  }
+
+  if (lastIdx >= 1) {
+    const prevTrimmed = (lines[lastIdx - 1] ?? '').trim();
+    const beforePrevIsBlankOrStart = lastIdx === 1 || !(lines[lastIdx - 2] ?? '').trim();
+    if (
+      beforePrevIsBlankOrStart &&
+      prevTrimmed.startsWith('|') &&
+      prevTrimmed.length <= MAX_HEALED_TABLE_HEADER_LEN
+    ) {
+      if (!lastTrimmed) return stripTrailingLines(lines, 2);
+      const colCount = countPipeHeaderCols(prevTrimmed);
+      if (colCount > 0 && isPartialTableSepLine(lastTrimmed)) {
+        const existing = splitTableSepCells(lastTrimmed);
+        const alreadyComplete = existing.length >= colCount && existing.every(isValidTableSepCell);
+        if (alreadyComplete) return null;
+        const completed = buildCompletedTableSep(existing, colCount);
+        return `${lines.slice(0, lastIdx).join('\n')}\n${completed}`;
+      }
+    }
+  }
+
+  if (lastIdx >= 2 && isPipeOnlyLine(lastTrimmed) && (lines[lastIdx - 1] ?? '').includes('|')) {
+    return lines.slice(0, lastIdx).join('\n');
+  }
+
+  return null;
+}
+
 /**
  * Optimistically heals incomplete trailing Markdown syntax during active streaming so unclosed
- * bold/italic/code/strikethrough delimiters, partial link URLs, and bare heading/fence prefixes
- * never flash as raw punctuation before snapping into formatted output.
+ * bold/italic/code/strikethrough delimiters, partial link URLs, incomplete pipe tables, and bare
+ * heading/fence prefixes never flash as raw punctuation before snapping into formatted output.
  */
 export function healStreamingMarkdown(raw: string): string {
   if (!raw) return raw;
@@ -325,6 +427,9 @@ export function healStreamingMarkdown(raw: string): string {
     lines[lastIdx] = '';
     return lines.join('\n').replace(/\n+$/, '');
   }
+
+  const healedTable = tryHealTrailingTable(lines);
+  if (healedTable !== null) return healedTable;
 
   const healedLast = healInlineDelimitersOnLine(lastLine);
   if (healedLast === lastLine) return raw;

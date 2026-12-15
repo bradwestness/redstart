@@ -4,7 +4,11 @@ import { renderChangesPill } from '@rs/changes_pill';
 import * as ps from '@rs/panel_store';
 import { getSessionStoreState } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
-import { resetStreamSmoother, resolveSmoothedAgentBody } from '@rs/stream_smooth';
+import {
+  resetStreamSmoother,
+  resolveSmoothedAgentBody,
+  tryFeedActiveStreamTarget,
+} from '@rs/stream_smooth';
 import {
   type AgentMessageElement,
   buildSingleTimelineNode,
@@ -74,6 +78,33 @@ function scheduleActiveTurnsPollAfterIdle(): void {
     state.activeTurnsTimer = null;
     void appHooks.syncActiveTurns();
   }, 4000);
+}
+
+/**
+ * Fast-path for incoming `agent_message_chunk` updates while the active assistant bubble is
+ * already mounted and revealing: feeds `stream_smooth` directly without scheduling a duplicate
+ * full `renderTimeline()` reconciliation on every WebSocket chunk.
+ */
+export function tryFeedStreamingAgentChunk(): boolean {
+  if (state.isReplaying || state.renderRaf !== null || !state.isGenerating) return false;
+  if (state.items.length === 0) return false;
+  const el = $('rs-timeline');
+  if (!el) return false;
+  const idx = state.items.length - 1;
+  const item = state.items[idx];
+  if (!item || item.type !== 'agent' || !item.body) return false;
+  const existing = el.lastElementChild as AgentMessageElement | null;
+  if (!existing || !existing.classList.contains('rs-agent-msg')) return false;
+  let lastUserIdx = -1;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (state.items[i]?.type === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const [key] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+  if (existing.dataset.rsKey !== key) return false;
+  return tryFeedActiveStreamTarget(`${state.sessionId || ''}:${key}`, item.body);
 }
 
 function tryPatchActiveStreamingTailFastPath(): boolean {

@@ -19,7 +19,7 @@ import {
   state,
 } from '@rs/state';
 import { getSessionDisplayTitle, notifyBrowserAttention, syncTabStatus } from '@rs/tab_status';
-import { setLiveActivity } from '@rs/timeline';
+import { setLiveActivity, tryFeedStreamingAgentChunk } from '@rs/timeline';
 import { recordLiveTurnTelemetry } from '@rs/turn_telemetry';
 import { applyUserChunkToTimeline } from '@rs/user_attachments';
 import { extractToolDetail, isAskQuestionTitle, parseAskQuestionTool } from '@rs/tools';
@@ -435,7 +435,7 @@ function handleSessionUpdate(sid: string, u: Record<string, unknown>): void {
     ) {
       plan.noteUnseenUpdate();
     }
-    if (!isBg) scheduleRenderTimeline();
+    if (!isBg && !(isMsg && tryFeedStreamingAgentChunk())) scheduleRenderTimeline();
   } else if (kind === 'plan' && Array.isArray(u.entries)) {
     const parsedPlan = plan.extractPlanStepsFromObj({ entries: u.entries });
     if (!parsedPlan) return;
