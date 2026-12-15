@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import uniffi.redstart_core.CoreStreamPacer
 
 @RunWith(RobolectricTestRunner::class)
 class TurnTelemetryAndStreamingTest {
@@ -51,35 +52,50 @@ class TurnTelemetryAndStreamingTest {
     @Test
     fun streamPacerKeeps60HzAnd120HzConsistentAndDrainsGentlyOnTurnEnd() {
         val sample = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(4)
-        val p60 = StreamPacerState(lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
-        val p120 = StreamPacerState(lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
-        recordStreamArrival(p60, sample.length + 1, 1050L)
-        recordStreamArrival(p120, sample.length + 1, 1050L)
-        for (i in 1..18) {
-            stepStreamPacer(p60, sample, 1.0 / 60.0, 1050L + (i * 1000L) / 60L, isStreaming = true)
+        val p60 = CoreStreamPacer(initialTarget = "", isStreaming = true, nowMs = 1000uL)
+        val p120 = CoreStreamPacer(initialTarget = "", isStreaming = true, nowMs = 1000uL)
+        try {
+            p60.syncTarget(sample, everStreamed = true, isStreaming = true, nowMs = 1050uL)
+            p120.syncTarget(sample, everStreamed = true, isStreaming = true, nowMs = 1050uL)
+            for (i in 1..18) {
+                p60.stepFrame(1.0 / 60.0, (1050L + (i * 1000L) / 60L).toULong(), isStreaming = true)
+            }
+            for (i in 1..36) {
+                p120.stepFrame(1.0 / 120.0, (1050L + (i * 1000L) / 120L).toULong(), isStreaming = true)
+            }
+            val d60 = p60.displayedLen().toInt()
+            val d120 = p120.displayedLen().toInt()
+            val diff = kotlin.math.abs(d60 - d120)
+            assertTrue(
+                "expected 60Hz ($d60) and 120Hz ($d120) pace parity, diff=$diff",
+                diff <= 28,
+            )
+        } finally {
+            p60.close()
+            p120.close()
         }
-        for (i in 1..36) {
-            stepStreamPacer(p120, sample, 1.0 / 120.0, 1050L + (i * 1000L) / 120L, isStreaming = true)
-        }
-        val diff = kotlin.math.abs(p60.displayedLen - p120.displayedLen)
-        assertTrue(
-            "expected 60Hz (${p60.displayedLen}) and 120Hz (${p120.displayedLen}) pace parity, diff=$diff",
-            diff <= 28,
-        )
 
         // When streaming stops with backlog remaining, drain gently across multiple frames and complete within 260ms.
-        val drainPacer = StreamPacerState(displayedLen = 20, lastTargetLen = sample.length, lastArrivalTsMs = 1000L)
-        val firstDrain = stepStreamPacer(drainPacer, sample, 1.0 / 60.0, 1016L, isStreaming = false)
-        assertTrue("first drain step should advance smoothly without dumping everything", firstDrain in 21 until sample.length)
-        var t = 1032L
-        var steps = 1
-        while (drainPacer.displayedLen < sample.length && steps < 30) {
-            stepStreamPacer(drainPacer, sample, 1.0 / 60.0, t, isStreaming = false)
-            t += 16L
-            steps += 1
+        val drainPacer = CoreStreamPacer(initialTarget = sample, isStreaming = true, nowMs = 1000uL)
+        try {
+            val initialDisplayed = drainPacer.displayedLen().toInt()
+            val firstDrain = drainPacer.stepFrame(1.0 / 60.0, 1016uL, isStreaming = false).toInt()
+            assertTrue(
+                "first drain step should advance smoothly without dumping everything",
+                firstDrain in (initialDisplayed + 1) until sample.length,
+            )
+            var t = 1032L
+            var steps = 1
+            while (drainPacer.displayedLen().toInt() < sample.length && steps < 30) {
+                drainPacer.stepFrame(1.0 / 60.0, t.toULong(), isStreaming = false)
+                t += 16L
+                steps += 1
+            }
+            assertEquals(sample.length, drainPacer.displayedLen().toInt())
+            assertTrue("drain should take multiple frames", steps >= 3)
+        } finally {
+            drainPacer.close()
         }
-        assertEquals(sample.length, drainPacer.displayedLen)
-        assertTrue("drain should take multiple frames", steps >= 3)
     }
 
     @Test

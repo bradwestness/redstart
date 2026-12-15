@@ -12,31 +12,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.exp
+import uniffi.redstart_core.computeSmoothScrollStep
 
 internal const val INITIAL_DISPLAY_ENTRY_WINDOW = 80
 internal const val LOAD_EARLIER_DISPLAY_STEP = 80
 private const val SCROLL_SNAP_EPSILON_PX = 1f
 private const val SCROLL_TELEPORT_THRESHOLD_PX = 900f
-private const val SCROLL_DAMPING_K = 18.0
-private const val SCROLL_MIN_DT_SECS = 1.0 / 240.0
-private const val SCROLL_MAX_DT_SECS = 0.08
 private const val SCROLL_NANOS_PER_SEC = 1_000_000_000.0
 
 /**
- * Computes one exponential-decay scroll step toward the bottom target.
+ * Computes one exponential-decay scroll step toward the bottom target via `redstart-core`.
  * Snaps immediately for sub-pixel remainders or large teleports (> 900 px).
  */
-internal fun computeSmoothScrollStepPx(remainingPx: Float, dtSecs: Double): Float {
-    if (remainingPx <= 0f) return 0f
-    if (remainingPx <= SCROLL_SNAP_EPSILON_PX || remainingPx >= SCROLL_TELEPORT_THRESHOLD_PX) {
-        return remainingPx
-    }
-    val safeDt = dtSecs.coerceIn(SCROLL_MIN_DT_SECS, SCROLL_MAX_DT_SECS)
-    val factor = (1.0 - exp(-SCROLL_DAMPING_K * safeDt)).toFloat()
-    return (remainingPx * factor).coerceAtLeast(1f).coerceAtMost(remainingPx)
-}
+internal fun computeSmoothScrollStepPx(remainingPx: Float, dtSecs: Double): Float =
+    computeSmoothScrollStep(remainingPx, dtSecs)
 
 internal data class WindowedTimelineEntries(
     val visibleEntries: List<TimelineDisplayEntry>,
@@ -199,6 +190,28 @@ private suspend fun smoothFollowBottomToRest(
     }
 }
 
+private data class LayoutPinSnapshot(
+    val totalItems: Int,
+    val lastVisibleIndex: Int,
+    val overflowPx: Int,
+    val viewportEndOffset: Int,
+)
+
+private suspend fun syncViewportShrinkImmediately(
+    listState: LazyListState,
+    overflowPx: Int,
+    onProgrammaticDepthDelta: (Int) -> Unit,
+) {
+    onProgrammaticDepthDelta(1)
+    try {
+        if (listState.canScrollForward && overflowPx > SCROLL_SNAP_EPSILON_PX.toInt()) {
+            listState.scrollBy(overflowPx.toFloat())
+        }
+    } finally {
+        onProgrammaticDepthDelta(-1)
+    }
+}
+
 @Suppress("LongParameterList")
 @Composable
 internal fun TimelineLayoutPinEffect(
@@ -215,36 +228,48 @@ internal fun TimelineLayoutPinEffect(
     val currentStreaming = rememberUpdatedState(isStreaming)
     LaunchedEffect(listState, isPinnedToBottom) {
         if (!isPinnedToBottom) return@LaunchedEffect
+        var prevViewportEnd = -1
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            val overflow = listState.bottomOverflowPx()
-            Triple(info.totalItemsCount, last?.index ?: -1, overflow)
-        }.distinctUntilChanged().collect { (_, _, overflow) ->
+            LayoutPinSnapshot(
+                totalItems = info.totalItemsCount,
+                lastVisibleIndex = last?.index ?: -1,
+                overflowPx = listState.bottomOverflowPx(),
+                viewportEndOffset = info.viewportEndOffset,
+            )
+        }.distinctUntilChanged().collectLatest { snap ->
+            val viewportShrank = prevViewportEnd > 0 && snap.viewportEndOffset < prevViewportEnd
+            prevViewportEnd = snap.viewportEndOffset
             if (
-                overflow > 1 &&
-                !currentDragging.value &&
-                !listState.isScrollInProgress &&
-                listState.canScrollForward
+                snap.overflowPx <= 1 ||
+                currentDragging.value ||
+                listState.isScrollInProgress ||
+                !listState.canScrollForward
             ) {
-                if (
-                    currentStreaming.value &&
-                    overflow < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
-                ) {
-                    smoothFollowBottomToRest(
-                        listState = listState,
-                        isUserDragging = { currentDragging.value },
-                        isPinned = { currentPinned.value },
-                        onProgrammaticDepthDelta = onProgrammaticDepthDelta,
-                    )
-                } else {
-                    scrollTimelineToAbsoluteBottom(
-                        listState = listState,
-                        totalRowCount = currentTotalRows.value,
-                        animate = false,
-                        onProgrammaticDepthDelta = onProgrammaticDepthDelta,
-                    )
-                }
+                return@collectLatest
+            }
+            val withinSmallRange = snap.overflowPx < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
+            when {
+                // Viewport height is actively shrinking (Plan card, queue bar, or IME keyboard):
+                // track 1:1 in the same frame so animations never fight or lag behind each other.
+                viewportShrank && withinSmallRange -> syncViewportShrinkImmediately(
+                    listState = listState,
+                    overflowPx = snap.overflowPx,
+                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                )
+                currentStreaming.value && withinSmallRange -> smoothFollowBottomToRest(
+                    listState = listState,
+                    isUserDragging = { currentDragging.value },
+                    isPinned = { currentPinned.value },
+                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                )
+                else -> scrollTimelineToAbsoluteBottom(
+                    listState = listState,
+                    totalRowCount = currentTotalRows.value,
+                    animate = false,
+                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                )
             }
         }
     }

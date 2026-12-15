@@ -1,0 +1,90 @@
+{
+  "heal_cases": [
+    { "input": "", "expected": "" },
+    { "input": "This is **very important", "expected": "This is **very important**" },
+    { "input": "Run `cargo test", "expected": "Run `cargo test`" },
+    { "input": "Run ``code with `tick", "expected": "Run ``code with `tick``" },
+    { "input": "Old ~~deprecated", "expected": "Old ~~deprecated~~" },
+    { "input": "Mix **bold and *italic", "expected": "Mix **bold and *italic***" },
+    { "input": "This is **", "expected": "This is " },
+    { "input": "Use `", "expected": "Use " },
+    { "input": "Intro line\n##", "expected": "Intro line" },
+    { "input": "Intro line\n``", "expected": "Intro line" },
+    { "input": "Intro line\n~~", "expected": "Intro line" },
+    { "input": "See [Redstart Docs](https://example.com/lo", "expected": "See Redstart Docs" },
+    { "input": "See [Docs](https://example.com/a(b)", "expected": "See Docs" },
+    { "input": "Preview: ![arch diagram](https://example.com/img", "expected": "Preview: " },
+    { "input": "Preview: ![arch", "expected": "Preview: " },
+    { "input": "Compute 2 * 3 + 4", "expected": "Compute 2 * 3 + 4" },
+    { "input": "Check foo__bar__baz", "expected": "Check foo__bar__baz" },
+    { "input": "* First bullet", "expected": "* First bullet" },
+    { "input": "- **Bold item", "expected": "- **Bold item**" },
+    { "input": "> *Quoted italic", "expected": "> *Quoted italic*" },
+    { "input": "```rust\nlet x = **ptr;\n", "expected": "```rust\nlet x = **ptr;\n" },
+    { "input": "$$\nx = a * b", "expected": "$$\nx = a * b" },
+    { "input": "See [Docs](https://example.com) now", "expected": "See [Docs](https://example.com) now" }
+  ],
+  "frozen_prefix_cases": [
+    {
+      "input": "Single paragraph only",
+      "expected_prefix": "",
+      "expected_tail": "Single paragraph only"
+    },
+    {
+      "input": "First paragraph.\n\nSecond paragraph streaming",
+      "expected_prefix": "First paragraph.\n",
+      "expected_tail": "Second paragraph streaming"
+    },
+    {
+      "input": "Intro\n\n```rust\nfn main() {\n\n    println!(\"hi\");",
+      "expected_prefix": "Intro\n",
+      "expected_tail": "```rust\nfn main() {\n\n    println!(\"hi\");"
+    },
+    {
+      "input": "- item one\n\n- item two",
+      "expected_prefix": "",
+      "expected_tail": "- item one\n\n- item two"
+    },
+    {
+      "input": "Para 1\n\n- item one\n- item two\n\nPara 2",
+      "expected_prefix": "Para 1\n\n- item one\n- item two\n",
+      "expected_tail": "Para 2"
+    }
+  ],
+  "frozen_structured_cases": [
+    {
+      "input": "Intro\n```rust\nfn main() {}\n```\n\nStreaming follow-up line",
+      "expected_prefix": "Intro\n```rust\nfn main() {}\n```\n",
+      "expected_tail": "Streaming follow-up line"
+    },
+    {
+      "input": "Intro\n```rust\nfn main() {\n\n    println!(\"hi\");",
+      "expected_prefix": "",
+      "expected_tail": "Intro\n```rust\nfn main() {\n\n    println!(\"hi\");"
+    },
+    {
+      "input": "Paragraph one.\n\nParagraph two.",
+      "expected_prefix": "",
+      "expected_tail": "Paragraph one.\n\nParagraph two."
+    },
+    {
+      "input": "Section 1\n---\n\nSection 2 streaming",
+      "expected_prefix": "Section 1\n---\n",
+      "expected_tail": "Section 2 streaming"
+    }
+  ],
+  "smooth_scroll_cases": [
+    { "remaining_px": 0.0, "dt_secs": 0.0166666667, "expected_step": 0.0 },
+    { "remaining_px": 0.8, "dt_secs": 0.0166666667, "expected_step": 0.8 },
+    { "remaining_px": 28.0, "dt_secs": 0.0166666667, "expected_step": 7.25708949 },
+    { "remaining_px": 3.0, "dt_secs": 0.0166666667, "expected_step": 1.0 },
+    { "remaining_px": 900.0, "dt_secs": 0.0166666667, "expected_step": 900.0 },
+    { "remaining_px": 1200.0, "dt_secs": 0.0166666667, "expected_step": 1200.0 }
+  ],
+  "advance_reveal_cases": [
+    { "displayed": 0, "target": "", "dt_secs": 0.0166666667, "expected": 0 },
+    { "displayed": 0, "target": "Hello world from Redstart.", "dt_secs": 0.0166666667, "expected": 6 },
+    { "displayed": 6, "target": "Hello world from Redstart.", "dt_secs": 0.0166666667, "expected": 12 },
+    { "displayed": 0, "target": "SupercalifragilisticexpialidociousTail", "dt_secs": 0.0166666667, "expected": 6 }
+  ]
+}

@@ -266,4 +266,53 @@ class GoldenContractsTest {
             assertEquals(c.getString("expected"), foldSummaryLabel(c.getInt("hidden_count"), c.getInt("kind")))
         }
     }
+
+    @Test
+    fun streamingTextGoldenContractMatchesAndroid() {
+        val fixture = loadFixture("streaming_text_golden.json")
+
+        val healCases = fixture.getJSONArray("heal_cases")
+        for (i in 0 until healCases.length()) {
+            val c = healCases.getJSONObject(i)
+            val input = c.getString("input")
+            assertEquals("heal($input)", c.getString("expected"), healStreamingMarkdown(input))
+        }
+
+        val prefixCases = fixture.getJSONArray("frozen_prefix_cases")
+        for (i in 0 until prefixCases.length()) {
+            val c = prefixCases.getJSONObject(i)
+            val split = splitFrozenMarkdownPrefix(c.getString("input"))
+            assertEquals(c.getString("expected_prefix"), split.prefix)
+            assertEquals(c.getString("expected_tail"), split.tail)
+        }
+
+        val structuredCases = fixture.getJSONArray("frozen_structured_cases")
+        for (i in 0 until structuredCases.length()) {
+            val c = structuredCases.getJSONObject(i)
+            val split = splitFrozenStructuredPrefix(c.getString("input"))
+            assertEquals(c.getString("expected_prefix"), split.prefix)
+            assertEquals(c.getString("expected_tail"), split.tail)
+        }
+
+        val scrollCases = fixture.getJSONArray("smooth_scroll_cases")
+        for (i in 0 until scrollCases.length()) {
+            val c = scrollCases.getJSONObject(i)
+            val actual = computeSmoothScrollStepPx(
+                c.getDouble("remaining_px").toFloat(),
+                c.getDouble("dt_secs"),
+            )
+            assertEquals(c.getDouble("expected_step"), actual.toDouble(), 1e-3)
+        }
+
+        val advanceCases = fixture.getJSONArray("advance_reveal_cases")
+        for (i in 0 until advanceCases.length()) {
+            val c = advanceCases.getJSONObject(i)
+            val actual = advanceStreamingLength(
+                c.getInt("displayed"),
+                c.getString("target"),
+                c.getDouble("dt_secs"),
+            )
+            assertEquals(c.getInt("expected"), actual)
+        }
+    }
 }
