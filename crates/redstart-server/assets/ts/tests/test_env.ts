@@ -24,6 +24,7 @@ import { resetSvgCachesForTest } from '@rs/svg_cards';
 import { resetSvgExportStateForTest } from '@rs/svg_export';
 import { resetTabStatusForTest } from '@rs/tab_status';
 import { resetStreamSmoother } from '@rs/stream_smooth';
+import { clearSmoothScrollFollow } from '@rs/timeline_scroll';
 import { clearTurnTelemetryCache } from '@rs/turn_telemetry';
 import { resetPrefsForTest, resetTtsForTest } from '@rs/tts';
 import { resetAgentQuotaState } from '@rs/usage';
@@ -69,6 +70,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetPttForTest();
   resetWorktreesForTest();
   resetStreamSmoother();
+  clearSmoothScrollFollow();
   clearTurnTelemetryCache();
   resetAgentQuotaState();
 }

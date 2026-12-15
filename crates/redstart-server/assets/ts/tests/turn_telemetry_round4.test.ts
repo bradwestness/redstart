@@ -338,7 +338,7 @@ Deno.test('silent snapshot still fetches /telemetry when syncActiveTurns cleared
   });
 });
 
-Deno.test('stream_smooth cancels pending rAF when streaming ends or bubble disappears', async () => {
+Deno.test('stream_smooth drains cleanly when streaming ends and cancels rAF if bubble disappears', async () => {
   const doc = makeTestDoc();
   let nextRafId = 100;
   const cancelledIds: number[] = [];
@@ -371,35 +371,42 @@ Deno.test('stream_smooth cancels pending rAF when streaming ends or bubble disap
       ];
       renderTimeline(true);
       assert(pendingCbs.size >= 1, 'streaming render should schedule an rAF reveal frame');
-      const scheduledIds = [...pendingCbs.keys()];
 
-      // Turning off live activity must immediately cancel the in-flight stream smoother rAF
-      // (while scheduleRenderTimeline may enqueue a separate paint frame).
+      // Turning off live activity drains remaining buffered text smoothly over a bounded
+      // sequence of rAF frames and leaves zero pending rAFs once finished.
       setLiveActivity(null);
-      for (const id of scheduledIds) {
-        assert(
-          cancelledIds.includes(id),
-          `expected pending stream rAF ${id} to be cancelled when generation finishes`,
-        );
+      let frameTs = performance.now() + 16;
+      let guard = 0;
+      while (pendingCbs.size > 0 && guard < 40) {
+        const entries = [...pendingCbs.entries()];
+        pendingCbs.clear();
+        for (const [, cb] of entries) cb(frameTs);
+        frameTs += 16;
+        guard += 1;
       }
-      // Run any queued scheduleRenderTimeline paint frame cleanly before the next assertion.
-      for (const [id, cb] of [...pendingCbs.entries()]) {
-        pendingCbs.delete(id);
-        cb(16);
-      }
+      assert(guard >= 2 && guard < 40, `expected bounded multi-frame drain, took ${guard} frames`);
       assertStrictEqual(pendingCbs.size, 0);
 
-      // Even if isGenerating flips directly without setLiveActivity, renderTimeline must cancel it.
+      // If the streaming bubble disappears or timeline resets mid-stream, pending rAF must cancel immediately.
       state.isGenerating = true;
-      renderTimeline(false);
+      state.items = [
+        { type: 'user', body: 'Hello' },
+        {
+          type: 'agent',
+          thought: '',
+          body: 'Word '.repeat(160),
+        },
+      ];
+      renderTimeline(true);
       assert(pendingCbs.size >= 1, 'resumed streaming should schedule a fresh rAF');
       const secondIds = [...pendingCbs.keys()];
       state.isGenerating = false;
+      state.items = [{ type: 'user', body: 'Hello' }];
       renderTimeline(false);
       for (const id of secondIds) {
         assert(
           cancelledIds.includes(id),
-          `expected pending stream rAF ${id} to be cancelled on non-streaming renderTimeline`,
+          `expected pending stream rAF ${id} to be cancelled when streaming bubble disappears`,
         );
       }
       assertStrictEqual(pendingCbs.size, 0);

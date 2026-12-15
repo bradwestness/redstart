@@ -9,6 +9,7 @@ import {
   setDefaultInlineMdRenderer,
 } from '@rs/markdown_extras';
 import { renderInlineMd } from '@rs/markdown_inline';
+import { healStreamingMarkdown } from '@rs/markdown_stream_heal';
 import { renderSvgCardHtml } from '@rs/svg_cards';
 import type { SemanticHighlight } from '@rs/types';
 import {
@@ -120,7 +121,9 @@ export function isTableSep(line: string | undefined): boolean {
 }
 
 export function renderMarkdown(md: unknown, isStreaming = false): string {
-  const lines = String(md ?? '').split('\n');
+  const raw = String(md ?? '');
+  const source = isStreaming ? healStreamingMarkdown(raw) : raw;
+  const lines = source.split('\n');
   let html = '';
   let i = 0;
   while (i < lines.length) {
@@ -222,14 +225,17 @@ export function renderMarkdown(md: unknown, isStreaming = false): string {
         rawQ.push((lines[i] ?? '').trimStart().replace(/^>\s?/, ''));
         i++;
       }
-      const firstQuote = rawQ[0];
+      const quoteLines = isStreaming && i === lines.length && rawQ.length > 0
+        ? [...rawQ.slice(0, -1), (rawQ[rawQ.length - 1] ?? '').replace(/[ \t]+$/, '')]
+        : rawQ;
+      const firstQuote = quoteLines[0];
       const calloutM = firstQuote !== undefined
         ? firstQuote.trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i)
         : null;
       if (calloutM) {
-        html += renderCalloutHtml(calloutM[1] ?? 'note', rawQ.slice(1), renderInlineMd);
+        html += renderCalloutHtml(calloutM[1] ?? 'note', quoteLines.slice(1), renderInlineMd);
       } else {
-        html += `<blockquote>${rawQ.map((q) => renderInlineMd(q)).join('<br>')}</blockquote>`;
+        html += `<blockquote>${quoteLines.map((q) => renderInlineMd(q)).join('<br>')}</blockquote>`;
       }
       continue;
     }
@@ -268,7 +274,10 @@ export function renderMarkdown(md: unknown, isStreaming = false): string {
       ) {
         break;
       }
-      para.push(renderInlineMd(curLine));
+      const inlineSrc = isStreaming && i === lines.length - 1
+        ? curLine.replace(/[ \t]+$/, '')
+        : curLine;
+      para.push(renderInlineMd(inlineSrc));
       i++;
     }
     if (para.length) {

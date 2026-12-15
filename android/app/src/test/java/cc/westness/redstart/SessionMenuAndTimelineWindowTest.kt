@@ -136,6 +136,69 @@ class SessionMenuAndTimelineWindowTest {
     }
 
     @Test
+    fun buildUnifiedDrawerSessionsOverlaysFresherLocalUpdatedAtBeforeSnapshotRefresh() {
+        val snap = FleetSessionsSnapshotUi(
+            selfHostId = "host-1",
+            selfHostName = "workstation",
+            hasMultipleHosts = false,
+            hosts = listOf(FleetSessionHostUi("host-1", "workstation", isSelf = true, reachable = true)),
+            agents = listOf(FleetSessionAgentUi("claude", "Claude Code")),
+            sessions = listOf(
+                UnifiedSessionUi(
+                    hostId = "host-1",
+                    hostName = "workstation",
+                    hostWebUrl = "",
+                    hostWsUrl = "wss://host.ts.net/acp/claude",
+                    isSelf = true,
+                    agentId = "claude",
+                    agentLabel = "Claude Code",
+                    sessionId = "s-top-stale",
+                    title = "Previously Top",
+                    cwd = "/repo/redstart",
+                    updatedAt = 1_700_000_200L,
+                    pinned = false,
+                    archived = false,
+                    activeTurnLabel = null,
+                    liveState = "live_local",
+                ),
+                UnifiedSessionUi(
+                    hostId = "host-1",
+                    hostName = "workstation",
+                    hostWebUrl = "",
+                    hostWsUrl = "wss://host.ts.net/acp/claude",
+                    isSelf = true,
+                    agentId = "claude",
+                    agentLabel = "Claude Code",
+                    sessionId = "s-active-now",
+                    title = "Active Session",
+                    cwd = "/repo/redstart",
+                    updatedAt = 1_700_000_100L,
+                    pinned = false,
+                    archived = false,
+                    activeTurnLabel = null,
+                    liveState = "live_local",
+                ),
+            ),
+        )
+        val state = RedstartUiState(
+            isConnected = true,
+            activeHostId = "host-1",
+            hostName = "workstation",
+            activeAgentId = "claude",
+            sessionId = "s-active-now",
+            sessionCatalogMeta = mapOf(
+                "s-active-now" to SessionCatalogMetaUi(
+                    updatedAt = 1_700_000_500L,
+                    liveState = "live_local",
+                ),
+            ),
+        )
+
+        val rows = buildUnifiedDrawerSessions(state, snap, UnifiedFilterState(tab = UnifiedFilterTab.LIVE))
+        assertEquals(listOf("s-active-now", "s-top-stale"), rows.map { it.sessionId })
+    }
+
+    @Test
     fun bottomOverflowAccountsForAfterContentPadding() {
         // When last item bottom sits at viewportEndOffset (stopping afterContentPadding short of true bottom),
         // remaining scroll must equal afterContentPadding (> 0), not 0.

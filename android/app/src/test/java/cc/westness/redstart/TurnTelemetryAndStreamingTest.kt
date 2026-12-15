@@ -1,6 +1,10 @@
 package cc.westness.redstart
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import uniffi.redstart_core.CoreStreamPacer
 
 @RunWith(RobolectricTestRunner::class)
 class TurnTelemetryAndStreamingTest {
@@ -42,6 +47,99 @@ class TurnTelemetryAndStreamingTest {
         val faded = applyStreamingTailFade(AnnotatedString(text), Color.White)
         assertEquals(text, faded.text)
         assertTrue("expected trailing alpha span styles", faded.spanStyles.isNotEmpty())
+    }
+
+    @Test
+    fun streamPacerKeeps60HzAnd120HzConsistentAndDrainsGentlyOnTurnEnd() {
+        val sample = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(4)
+        val p60 = CoreStreamPacer(initialTarget = "", isStreaming = true, nowMs = 1000uL)
+        val p120 = CoreStreamPacer(initialTarget = "", isStreaming = true, nowMs = 1000uL)
+        try {
+            p60.syncTarget(sample, everStreamed = true, isStreaming = true, nowMs = 1050uL)
+            p120.syncTarget(sample, everStreamed = true, isStreaming = true, nowMs = 1050uL)
+            for (i in 1..18) {
+                p60.stepFrame(1.0 / 60.0, (1050L + (i * 1000L) / 60L).toULong(), isStreaming = true)
+            }
+            for (i in 1..36) {
+                p120.stepFrame(1.0 / 120.0, (1050L + (i * 1000L) / 120L).toULong(), isStreaming = true)
+            }
+            val d60 = p60.displayedLen().toInt()
+            val d120 = p120.displayedLen().toInt()
+            val diff = kotlin.math.abs(d60 - d120)
+            assertTrue(
+                "expected 60Hz ($d60) and 120Hz ($d120) pace parity, diff=$diff",
+                diff <= 28,
+            )
+        } finally {
+            p60.close()
+            p120.close()
+        }
+
+        // When streaming stops with backlog remaining, drain gently across multiple frames and complete within 260ms.
+        val drainPacer = CoreStreamPacer(initialTarget = sample, isStreaming = true, nowMs = 1000uL)
+        try {
+            val initialDisplayed = drainPacer.displayedLen().toInt()
+            val firstDrain = drainPacer.stepFrame(1.0 / 60.0, 1016uL, isStreaming = false).toInt()
+            assertTrue(
+                "first drain step should advance smoothly without dumping everything",
+                firstDrain in (initialDisplayed + 1) until sample.length,
+            )
+            var t = 1032L
+            var steps = 1
+            while (drainPacer.displayedLen().toInt() < sample.length && steps < 30) {
+                drainPacer.stepFrame(1.0 / 60.0, t.toULong(), isStreaming = false)
+                t += 16L
+                steps += 1
+            }
+            assertEquals(sample.length, drainPacer.displayedLen().toInt())
+            assertTrue("drain should take multiple frames", steps >= 3)
+        } finally {
+            drainPacer.close()
+        }
+    }
+
+    @Test
+    fun rememberSmoothedStreamingStateNeverStallsWhenNewChunkArrivesAfterCatchUp() {
+        var rawText by mutableStateOf("Intro:\n```rust\nfn ")
+        var streaming by mutableStateOf(true)
+        var latestRendered = ""
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                val snap = rememberSmoothedStreamingState(text = rawText, isStreaming = streaming)
+                latestRendered = snap.text
+                Text(text = snap.text)
+            }
+        }
+
+        // Let the smoother catch up completely to the first chunk ending at `fn `.
+        repeat(25) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.waitForIdle()
+        assertEquals(rawText, latestRendered)
+
+        // Now append the rest of the code block and trailing prose in bursts, then end streaming.
+        composeRule.runOnIdle {
+            rawText += "smooth_scroll_step(remaining_px: f32) -> f32 {\n    remaining_px\n}\n```\n\nAll done!"
+        }
+        repeat(15) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.runOnIdle {
+            streaming = false
+        }
+        repeat(35) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "smoother must resume after catching up and reveal the full code block and trailing text",
+            rawText,
+            latestRendered,
+        )
+    }
+
+    @Test
+    fun streamingCaretTrimsTrailingWhitespaceAndUsesNonBreakingJoiner() {
+        val withCaret = AnnotatedString("Running tests now. \n").withStreamingCaret(Color.Red, 0.8f)
+        assertEquals("Running tests now.\u202F\u2060▎", withCaret.text)
     }
 
     @Test

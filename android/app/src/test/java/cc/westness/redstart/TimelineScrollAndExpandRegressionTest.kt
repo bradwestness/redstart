@@ -168,4 +168,24 @@ class TimelineScrollAndExpandRegressionTest {
 
         composeRule.onNodeWithText("Jump to latest").assertIsDisplayed()
     }
+
+    @Test
+    fun smoothScrollStepDampsLineWrapGrowthAndSnapsAtBounds() {
+        val wrapStep = computeSmoothScrollStepPx(28f, 1.0 / 60.0)
+        assertTrue("expected damped step for 28px line wrap, got $wrapStep", wrapStep > 1f && wrapStep < 28f)
+        assertTrue("sub-pixel remainder snaps immediately", computeSmoothScrollStepPx(0.8f, 1.0 / 60.0) == 0.8f)
+        assertTrue("large teleport snaps immediately", computeSmoothScrollStepPx(1200f, 1.0 / 60.0) == 1200f)
+
+        // Verify monotonic convergence to 0 in bounded frames.
+        var remaining = 48f
+        var frames = 0
+        while (remaining > 0f && frames < 40) {
+            val step = computeSmoothScrollStepPx(remaining, 1.0 / 60.0)
+            assertTrue("each smooth step must advance positively", step > 0f)
+            remaining -= step
+            frames += 1
+        }
+        assertTrue("expected multi-frame glide (got $frames frames)", frames in 3..30)
+        assertTrue("expected full convergence, remaining=$remaining", remaining <= 0.001f)
+    }
 }

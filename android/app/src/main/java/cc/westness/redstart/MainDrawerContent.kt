@@ -23,6 +23,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -301,10 +302,12 @@ private fun overlaySnapshotWithLocalSessions(
         if (!isActiveAgentRow) return@mapTo item
         seenSelf.add(item.sessionId)
         val localMeta = state.sessionCatalogMeta[item.sessionId]
-        val localLive = item.liveState
-            ?: localMeta?.liveState
+        val localLive = localMeta?.liveState
+            ?: item.liveState
             ?: if (item.sessionId == state.sessionId && state.isConnected) "live_local" else null
+        val freshUpdatedAt = maxOf(item.updatedAt, localMeta?.updatedAt ?: 0L)
         item.copy(
+            updatedAt = freshUpdatedAt,
             pinned = item.sessionId in state.pinnedSessionIds,
             archived = item.sessionId in state.archivedSessionIds,
             activeTurnLabel = state.activeTurns[item.sessionId]?.label ?: item.activeTurnLabel,
@@ -336,4 +339,42 @@ internal fun buildUnifiedDrawerSessions(
         state.sessions.map { s -> toLocalUnifiedSessionUi(state, s, hostId, hostName, activeLabel, nowSecs) }
     }
     return UnifiedMenuLogic.filterSessions(base, filters, state.sessionSearchQuery, state.searchSnippets)
+}
+
+/**
+ * Keeps the unified session drawer catalog and ordering synced off-canvas whenever the server
+ * pushes catalog revisions or the active session/turn state changes, avoiding a visible reorder
+ * flash after the drawer opens.
+ */
+@Composable
+internal fun UnifiedDrawerCatalogSyncEffect(
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    modals: RedstartModalState,
+    drawerState: DrawerState,
+) {
+    LaunchedEffect(
+        state.isConnected,
+        state.activeHostId,
+        state.sessionId,
+        state.url,
+        state.token,
+        state.catalogPushRev,
+        state.isGenerating,
+        modals.unifiedFilters.includeArchived,
+        modals.unifiedRefreshTick,
+    ) {
+        if (state.isConnected) {
+            vm.refreshSessions()
+            vm.syncActiveTurns()
+            modals.refreshUnifiedSnapshot(state.url, state.token)
+        }
+    }
+    val drawerOpening = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+    LaunchedEffect(drawerOpening, state.isConnected) {
+        if (drawerOpening && state.isConnected) {
+            vm.syncActiveTurns()
+            modals.refreshUnifiedSnapshot(state.url, state.token)
+        }
+    }
 }

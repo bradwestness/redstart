@@ -12,10 +12,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import uniffi.redstart_core.computeSmoothScrollStep
 
 internal const val INITIAL_DISPLAY_ENTRY_WINDOW = 80
 internal const val LOAD_EARLIER_DISPLAY_STEP = 80
+private const val SCROLL_SNAP_EPSILON_PX = 1f
+private const val SCROLL_TELEPORT_THRESHOLD_PX = 900f
+private const val SCROLL_NANOS_PER_SEC = 1_000_000_000.0
+
+/**
+ * Computes one exponential-decay scroll step toward the bottom target via `redstart-core`.
+ * Snaps immediately for sub-pixel remainders or large teleports (> 900 px).
+ */
+internal fun computeSmoothScrollStepPx(remainingPx: Float, dtSecs: Double): Float =
+    computeSmoothScrollStep(remainingPx, dtSecs)
 
 internal data class WindowedTimelineEntries(
     val visibleEntries: List<TimelineDisplayEntry>,
@@ -135,6 +147,71 @@ private fun LazyListState.bottomOverflowPx(): Int {
     )
 }
 
+internal fun LazyListState.shouldSmoothFollowStreamingBottom(): Boolean {
+    val overflow = bottomOverflowPx()
+    return overflow > SCROLL_SNAP_EPSILON_PX.toInt() && overflow < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
+}
+
+private fun canContinueSmoothFollow(
+    listState: LazyListState,
+    isPinned: Boolean,
+    isDragging: Boolean,
+): Boolean = isPinned && !isDragging && listState.canScrollForward
+
+private suspend fun smoothFollowBottomToRest(
+    listState: LazyListState,
+    isUserDragging: () -> Boolean,
+    isPinned: () -> Boolean,
+    onProgrammaticDepthDelta: (Int) -> Unit,
+) {
+    onProgrammaticDepthDelta(1)
+    try {
+        var lastNanos = 0L
+        while (canContinueSmoothFollow(listState, isPinned(), isUserDragging())) {
+            val overflow = listState.bottomOverflowPx().toFloat()
+            if (overflow <= SCROLL_SNAP_EPSILON_PX || overflow >= SCROLL_TELEPORT_THRESHOLD_PX) {
+                break
+            }
+            val frameNanos = withFrameNanos { it }
+            if (!canContinueSmoothFollow(listState, isPinned(), isUserDragging())) break
+            val dtSecs = if (lastNanos == 0L) {
+                1.0 / 60.0
+            } else {
+                ((frameNanos - lastNanos).coerceAtLeast(1L)) / SCROLL_NANOS_PER_SEC
+            }
+            lastNanos = frameNanos
+            val step = computeSmoothScrollStepPx(listState.bottomOverflowPx().toFloat(), dtSecs)
+            if (step <= 0f) break
+            val consumed = listState.scrollBy(step)
+            if (consumed <= 0.5f) break
+        }
+    } finally {
+        onProgrammaticDepthDelta(-1)
+    }
+}
+
+private data class LayoutPinSnapshot(
+    val totalItems: Int,
+    val lastVisibleIndex: Int,
+    val overflowPx: Int,
+    val viewportEndOffset: Int,
+)
+
+private suspend fun syncViewportShrinkImmediately(
+    listState: LazyListState,
+    overflowPx: Int,
+    onProgrammaticDepthDelta: (Int) -> Unit,
+) {
+    onProgrammaticDepthDelta(1)
+    try {
+        if (listState.canScrollForward && overflowPx > SCROLL_SNAP_EPSILON_PX.toInt()) {
+            listState.scrollBy(overflowPx.toFloat())
+        }
+    } finally {
+        onProgrammaticDepthDelta(-1)
+    }
+}
+
 @Suppress("LongParameterList")
 @Composable
 internal fun TimelineLayoutPinEffect(
@@ -143,24 +220,51 @@ internal fun TimelineLayoutPinEffect(
     isUserDragging: Boolean,
     totalRowCount: Int,
     onProgrammaticDepthDelta: (Int) -> Unit,
+    isStreaming: Boolean = false,
 ) {
     val currentTotalRows = rememberUpdatedState(totalRowCount)
     val currentDragging = rememberUpdatedState(isUserDragging)
+    val currentPinned = rememberUpdatedState(isPinnedToBottom)
+    val currentStreaming = rememberUpdatedState(isStreaming)
     LaunchedEffect(listState, isPinnedToBottom) {
         if (!isPinnedToBottom) return@LaunchedEffect
+        var prevViewportEnd = -1
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            val overflow = listState.bottomOverflowPx()
-            Triple(info.totalItemsCount, last?.index ?: -1, overflow)
-        }.distinctUntilChanged().collect { (_, _, overflow) ->
+            LayoutPinSnapshot(
+                totalItems = info.totalItemsCount,
+                lastVisibleIndex = last?.index ?: -1,
+                overflowPx = listState.bottomOverflowPx(),
+                viewportEndOffset = info.viewportEndOffset,
+            )
+        }.distinctUntilChanged().collectLatest { snap ->
+            val viewportShrank = prevViewportEnd > 0 && snap.viewportEndOffset < prevViewportEnd
+            prevViewportEnd = snap.viewportEndOffset
             if (
-                overflow > 1 &&
-                !currentDragging.value &&
-                !listState.isScrollInProgress &&
-                listState.canScrollForward
+                snap.overflowPx <= 1 ||
+                currentDragging.value ||
+                listState.isScrollInProgress ||
+                !listState.canScrollForward
             ) {
-                scrollTimelineToAbsoluteBottom(
+                return@collectLatest
+            }
+            val withinSmallRange = snap.overflowPx < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
+            when {
+                // Viewport height is actively shrinking (Plan card, queue bar, or IME keyboard):
+                // track 1:1 in the same frame so animations never fight or lag behind each other.
+                viewportShrank && withinSmallRange -> syncViewportShrinkImmediately(
+                    listState = listState,
+                    overflowPx = snap.overflowPx,
+                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                )
+                currentStreaming.value && withinSmallRange -> smoothFollowBottomToRest(
+                    listState = listState,
+                    isUserDragging = { currentDragging.value },
+                    isPinned = { currentPinned.value },
+                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                )
+                else -> scrollTimelineToAbsoluteBottom(
                     listState = listState,
                     totalRowCount = currentTotalRows.value,
                     animate = false,

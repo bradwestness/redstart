@@ -1,9 +1,12 @@
 package cc.westness.redstart
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -12,84 +15,126 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
+import uniffi.redstart_core.CoreStreamPacer
+import uniffi.redstart_core.advanceStreamingLength as coreAdvanceStreamingLength
 
-private const val BASE_CHARS_PER_SEC = 95.0
-private const val BACKLOG_GAIN_PER_SEC = 7.5
-private const val MAX_CHARS_PER_SEC = 2400.0
-private const val MAX_SINGLE_WORD_SCAN = 24
-private const val MIN_FRAME_DT_SECS = 1.0 / 120.0
-private const val MAX_FRAME_DT_SECS = 0.08
 private const val NANOS_PER_SEC = 1_000_000_000.0
 private const val DEFAULT_TRAIL_CHARS = 26
 
+internal data class SmoothedStreamingSnapshot(
+    val text: String,
+    val isDraining: Boolean,
+)
+
 /**
- * Advances the revealed character count for streaming markdown text on clean word/newline
- * boundaries with adaptive catch-up speed proportional to remaining backlog.
+ * Advances the revealed UTF-16 character count for streaming markdown text on clean word/newline
+ * boundaries via `redstart-core`.
  */
-internal fun advanceStreamingLength(displayed: Int, target: String, dtSecs: Double): Int {
-    val total = target.length
-    if (total == 0) return 0
-    val clamped = displayed.coerceIn(0, total)
-    if (clamped >= total) return total
+internal fun advanceStreamingLength(displayed: Int, target: String, dtSecs: Double): Int =
+    coreAdvanceStreamingLength(displayed.coerceAtLeast(0).toUInt(), target, dtSecs).toInt()
 
-    val backlog = total - clamped
-    val safeDt = dtSecs.coerceIn(MIN_FRAME_DT_SECS, MAX_FRAME_DT_SECS)
-    val rate = (BASE_CHARS_PER_SEC + backlog * BACKLOG_GAIN_PER_SEC).coerceAtMost(MAX_CHARS_PER_SEC)
-    val step = (rate * safeDt).roundToInt().coerceAtLeast(1)
-    val rawNext = (clamped + step).coerceAtMost(total)
-    if (rawNext >= total) return total
-
-    val scanLimit = (rawNext + MAX_SINGLE_WORD_SCAN).coerceAtMost(total)
-    for (i in rawNext until scanLimit) {
-        val ch = target[i]
-        if (ch == ' ' || ch == '\n' || ch == '\t') {
-            return i + 1
+private suspend fun runStreamPacerFrameLoop(
+    pacer: CoreStreamPacer,
+    wakeChannel: Channel<Unit>,
+    readStreaming: () -> Boolean,
+    onDisplayedLen: (Int) -> Unit,
+) {
+    var lastNanos = 0L
+    while (true) {
+        val displayedBefore = pacer.displayedLen().toInt()
+        val targetBefore = pacer.targetLen().toInt()
+        val streamingBefore = readStreaming()
+        if (displayedBefore >= targetBefore) {
+            pacer.clearDraining()
+            if (!streamingBefore) break
+            wakeChannel.receive()
+            lastNanos = 0L
+            continue
         }
+        val frameNanos = withFrameNanos { it }
+        val dtSecs = if (lastNanos == 0L) {
+            1.0 / 60.0
+        } else {
+            ((frameNanos - lastNanos).coerceAtLeast(1L)) / NANOS_PER_SEC
+        }
+        lastNanos = frameNanos
+        val nowMs = android.os.SystemClock.uptimeMillis().coerceAtLeast(0L).toULong()
+        val next = pacer.stepFrame(dtSecs, nowMs, readStreaming()).toInt()
+        onDisplayedLen(next)
     }
-    return rawNext
 }
 
 /**
- * Frame-paced word-boundary streaming text smoother backed by Compose's `withFrameNanos`.
- * Immediately flushes the full text whenever `isStreaming` becomes `false` or if the text
- * shrinks/replaces cleanly.
+ * Velocity-smoothed, frame-paced word-boundary streaming text smoother backed by `CoreStreamPacer`
+ * over UniFFI and Compose's `withFrameNanos`. Gently drains any remaining buffered backlog over
+ * ~200 ms when `isStreaming` transitions from `true` to `false`, while immediately returning full
+ * text for historical items.
  */
 @Composable
-internal fun rememberSmoothedStreamingText(text: String, isStreaming: Boolean): String {
-    if (!isStreaming || text.isEmpty()) return text
+internal fun rememberSmoothedStreamingState(
+    text: String,
+    isStreaming: Boolean,
+): SmoothedStreamingSnapshot {
+    val latestStreaming by rememberUpdatedState(isStreaming)
+    var everStreamed by remember { mutableStateOf(isStreaming) }
+    val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
+    val pacer = remember {
+        CoreStreamPacer(
+            initialTarget = text,
+            isStreaming = isStreaming,
+            nowMs = android.os.SystemClock.uptimeMillis().coerceAtLeast(0L).toULong(),
+        )
+    }
+    DisposableEffect(pacer) {
+        onDispose { pacer.close() }
+    }
+    var displayedLen by remember { mutableIntStateOf(pacer.displayedLen().toInt()) }
+    var lastObservedText by remember { mutableStateOf(text) }
 
-    val latestTarget by rememberUpdatedState(text)
-    var displayedLen by remember {
-        mutableIntStateOf(advanceStreamingLength(0, text, 1.0 / 60.0))
+    if (isStreaming) {
+        everStreamed = true
     }
 
-    if (displayedLen > text.length) {
-        displayedLen = text.length
+    if (text != lastObservedText) {
+        val nowMs = android.os.SystemClock.uptimeMillis().coerceAtLeast(0L).toULong()
+        displayedLen = pacer.syncTarget(
+            nextText = text,
+            everStreamed = everStreamed,
+            isStreaming = isStreaming,
+            nowMs = nowMs,
+        ).toInt()
+        lastObservedText = text
     }
 
-    LaunchedEffect(isStreaming) {
-        var lastNanos = 0L
-        while (true) {
-            val frameNanos = withFrameNanos { it }
-            val dtSecs = if (lastNanos == 0L) {
-                1.0 / 60.0
-            } else {
-                ((frameNanos - lastNanos).coerceAtLeast(1L)) / NANOS_PER_SEC
-            }
-            lastNanos = frameNanos
-            val target = latestTarget
-            if (displayedLen > target.length) {
-                displayedLen = target.length
-            } else if (displayedLen < target.length) {
-                displayedLen = advanceStreamingLength(displayedLen, target, dtSecs)
-            }
+    if (!everStreamed || text.isEmpty()) {
+        return SmoothedStreamingSnapshot(text = text, isDraining = false)
+    }
+
+    SideEffect {
+        if (displayedLen < text.length || !isStreaming) {
+            wakeChannel.trySend(Unit)
         }
+    }
+
+    LaunchedEffect(everStreamed, isStreaming) {
+        runStreamPacerFrameLoop(
+            pacer = pacer,
+            wakeChannel = wakeChannel,
+            readStreaming = { latestStreaming },
+            onDisplayedLen = { displayedLen = it },
+        )
     }
 
     val safeEnd = displayedLen.coerceIn(0, text.length)
-    return if (safeEnd >= text.length) text else text.substring(0, safeEnd)
+    val drainingNow = !isStreaming && safeEnd < text.length
+    val slice = if (safeEnd >= text.length) text else text.substring(0, safeEnd)
+    return SmoothedStreamingSnapshot(text = slice, isDraining = drainingNow)
 }
+
+@Composable
+internal fun rememberSmoothedStreamingText(text: String, isStreaming: Boolean): String =
+    rememberSmoothedStreamingState(text = text, isStreaming = isStreaming).text
 
 /**
  * Applies a smooth alpha ramp over the trailing characters of the active streaming paragraph
@@ -106,7 +151,6 @@ internal fun applyStreamingTailFade(
     val spanLen = (len - start).coerceAtLeast(1)
     return buildAnnotatedString {
         append(annotated)
-        // Quantize into 5 soft alpha bands to keep SpanStyle allocations tiny and crisp.
         val bands = 5
         for (band in 0 until bands) {
             val bStart = start + (spanLen * band) / bands

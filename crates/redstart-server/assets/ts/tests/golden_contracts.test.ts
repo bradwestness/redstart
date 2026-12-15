@@ -12,7 +12,10 @@ import {
   parseDiffHunkCounts,
   parseDiffTableModel,
 } from '@rs/diff_parse';
+import { healStreamingMarkdown, splitFrozenMarkdownPrefix } from '@rs/markdown_stream_heal';
 import { pickRecommendedHostForRepo, type UnifiedLaunchRepo } from '@rs/smart_launch';
+import { advanceStreamRevealLength } from '@rs/stream_smooth';
+import { computeSmoothScrollStepPx } from '@rs/timeline_scroll';
 import {
   filterUnifiedSessions,
   folderNameFromCwd,
@@ -342,5 +345,48 @@ Deno.test('golden contract: diff_and_fold_golden.json matches Web TS', () => {
 
   for (const c of fixture.fold_label_cases) {
     assertEquals(foldLabelForKind(c.hidden_count, c.kind), c.expected);
+  }
+});
+
+interface StreamingTextFixture {
+  heal_cases: Array<{ input: string; expected: string }>;
+  frozen_prefix_cases: Array<{ input: string; expected_prefix: string; expected_tail: string }>;
+  smooth_scroll_cases: Array<{ remaining_px: number; dt_secs: number; expected_step: number }>;
+  advance_reveal_cases: Array<{
+    displayed: number;
+    target: string;
+    dt_secs: number;
+    expected: number;
+  }>;
+}
+
+Deno.test('golden contract: streaming_text_golden.json matches Web UI TS implementation', () => {
+  const fixture = loadFixture<StreamingTextFixture>('streaming_text_golden.json');
+
+  for (const c of fixture.heal_cases) {
+    assertEquals(healStreamingMarkdown(c.input), c.expected, `heal(${JSON.stringify(c.input)})`);
+  }
+
+  for (const c of fixture.frozen_prefix_cases) {
+    const split = splitFrozenMarkdownPrefix(c.input);
+    assertEquals(split.prefix, c.expected_prefix, `prefix(${JSON.stringify(c.input)})`);
+    assertEquals(split.tail, c.expected_tail, `tail(${JSON.stringify(c.input)})`);
+  }
+
+  for (const c of fixture.smooth_scroll_cases) {
+    const actual = computeSmoothScrollStepPx(c.remaining_px, c.dt_secs);
+    if (Math.abs(actual - c.expected_step) >= 1e-4) {
+      throw new Error(
+        `smooth_scroll(${c.remaining_px}, ${c.dt_secs}): expected ${c.expected_step}, got ${actual}`,
+      );
+    }
+  }
+
+  for (const c of fixture.advance_reveal_cases) {
+    assertEquals(
+      advanceStreamRevealLength(c.displayed, c.target, c.dt_secs),
+      c.expected,
+      `advance(${c.displayed}, ${JSON.stringify(c.target)})`,
+    );
   }
 });
