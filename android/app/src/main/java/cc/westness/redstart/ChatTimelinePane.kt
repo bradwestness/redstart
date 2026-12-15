@@ -187,6 +187,7 @@ private fun TimelineAutoScrollEffects(
         isUserDragging = isUserDragging,
         totalRowCount = totalRowCount,
         onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+        isStreaming = state.isGenerating,
     )
     LaunchedEffect(listState, state.sessionRenderRevision) {
         onPinnedChange(true)
@@ -198,16 +199,22 @@ private fun TimelineAutoScrollEffects(
     val lastItemTail = timelineItemTailSignature(allItems.lastOrNull())
     val currentLastUserId = allItems.getOrNull(lastUserIdx)?.id
     LaunchedEffect(displayEntriesCount, allItems.size, lastItemTail, state.isGenerating, currentLastUserId) {
-        if (currentLastUserId != null && currentLastUserId != prevLastUserId) {
+        val userSentNewPrompt = currentLastUserId != null && currentLastUserId != prevLastUserId
+        if (userSentNewPrompt) {
             prevLastUserId = currentLastUserId
             onPinnedChange(true)
             onResetUnseen()
         }
-        if (allItems.size > prevItemCount && (!isPinnedToBottom || !isAtBottom)) {
+        val itemsAdded = allItems.size > prevItemCount
+        if (itemsAdded && (!isPinnedToBottom || !isAtBottom)) {
             onAddUnseen(allItems.size - prevItemCount)
         }
         prevItemCount = allItems.size
-        if (isPinnedToBottom && !isUserDragging && !listState.isScrollInProgress) {
+        val deferToSmoothDamper = state.isGenerating &&
+            !userSentNewPrompt &&
+            !itemsAdded &&
+            listState.shouldSmoothFollowStreamingBottom()
+        if (isPinnedToBottom && !isUserDragging && !listState.isScrollInProgress && !deferToSmoothDamper) {
             scrollTimelineToAbsoluteBottom(listState, totalRowCount, animate = false, onProgrammaticDepthDelta)
         }
     }

@@ -57,6 +57,7 @@
     "@rs/tool_groups": "./assets/ts/tool_groups.ts",
     "@rs/tools": "./assets/ts/tools.ts",
     "@rs/timeline_nodes": "./assets/ts/timeline_nodes.ts",
+    "@rs/timeline_scroll": "./assets/ts/timeline_scroll.ts",
     "@rs/stream_smooth": "./assets/ts/stream_smooth.ts",
     "@rs/turn_telemetry_popover": "./assets/ts/turn_telemetry_popover.ts",
     "@rs/turn_telemetry": "./assets/ts/turn_telemetry.ts",

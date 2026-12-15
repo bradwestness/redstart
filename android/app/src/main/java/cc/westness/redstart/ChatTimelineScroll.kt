@@ -13,9 +13,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.exp
 
 internal const val INITIAL_DISPLAY_ENTRY_WINDOW = 80
 internal const val LOAD_EARLIER_DISPLAY_STEP = 80
+private const val SCROLL_SNAP_EPSILON_PX = 1f
+private const val SCROLL_TELEPORT_THRESHOLD_PX = 900f
+private const val SCROLL_DAMPING_K = 18.0
+private const val SCROLL_MIN_DT_SECS = 1.0 / 240.0
+private const val SCROLL_MAX_DT_SECS = 0.08
+private const val SCROLL_NANOS_PER_SEC = 1_000_000_000.0
+
+/**
+ * Computes one exponential-decay scroll step toward the bottom target.
+ * Snaps immediately for sub-pixel remainders or large teleports (> 900 px).
+ */
+internal fun computeSmoothScrollStepPx(remainingPx: Float, dtSecs: Double): Float {
+    if (remainingPx <= 0f) return 0f
+    if (remainingPx <= SCROLL_SNAP_EPSILON_PX || remainingPx >= SCROLL_TELEPORT_THRESHOLD_PX) {
+        return remainingPx
+    }
+    val safeDt = dtSecs.coerceIn(SCROLL_MIN_DT_SECS, SCROLL_MAX_DT_SECS)
+    val factor = (1.0 - exp(-SCROLL_DAMPING_K * safeDt)).toFloat()
+    return (remainingPx * factor).coerceAtLeast(1f).coerceAtMost(remainingPx)
+}
 
 internal data class WindowedTimelineEntries(
     val visibleEntries: List<TimelineDisplayEntry>,
@@ -135,6 +156,48 @@ private fun LazyListState.bottomOverflowPx(): Int {
     )
 }
 
+internal fun LazyListState.shouldSmoothFollowStreamingBottom(): Boolean {
+    val overflow = bottomOverflowPx()
+    return overflow > SCROLL_SNAP_EPSILON_PX.toInt() && overflow < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
+}
+
+private fun canContinueSmoothFollow(
+    listState: LazyListState,
+    isPinned: Boolean,
+    isDragging: Boolean,
+): Boolean = isPinned && !isDragging && listState.canScrollForward
+
+private suspend fun smoothFollowBottomToRest(
+    listState: LazyListState,
+    isUserDragging: () -> Boolean,
+    isPinned: () -> Boolean,
+    onProgrammaticDepthDelta: (Int) -> Unit,
+) {
+    onProgrammaticDepthDelta(1)
+    try {
+        var lastNanos = 0L
+        while (canContinueSmoothFollow(listState, isPinned(), isUserDragging())) {
+            val overflow = listState.bottomOverflowPx().toFloat()
+            if (overflow <= SCROLL_SNAP_EPSILON_PX || overflow >= SCROLL_TELEPORT_THRESHOLD_PX) {
+                break
+            }
+            val frameNanos = withFrameNanos { it }
+            if (!canContinueSmoothFollow(listState, isPinned(), isUserDragging())) break
+            val dtSecs = if (lastNanos == 0L) {
+                1.0 / 60.0
+            } else {
+                ((frameNanos - lastNanos).coerceAtLeast(1L)) / SCROLL_NANOS_PER_SEC
+            }
+            lastNanos = frameNanos
+            val step = computeSmoothScrollStepPx(listState.bottomOverflowPx().toFloat(), dtSecs)
+            if (step <= 0f) break
+            listState.scrollBy(step)
+        }
+    } finally {
+        onProgrammaticDepthDelta(-1)
+    }
+}
+
 @Suppress("LongParameterList")
 @Composable
 internal fun TimelineLayoutPinEffect(
@@ -143,9 +206,12 @@ internal fun TimelineLayoutPinEffect(
     isUserDragging: Boolean,
     totalRowCount: Int,
     onProgrammaticDepthDelta: (Int) -> Unit,
+    isStreaming: Boolean = false,
 ) {
     val currentTotalRows = rememberUpdatedState(totalRowCount)
     val currentDragging = rememberUpdatedState(isUserDragging)
+    val currentPinned = rememberUpdatedState(isPinnedToBottom)
+    val currentStreaming = rememberUpdatedState(isStreaming)
     LaunchedEffect(listState, isPinnedToBottom) {
         if (!isPinnedToBottom) return@LaunchedEffect
         snapshotFlow {
@@ -160,12 +226,24 @@ internal fun TimelineLayoutPinEffect(
                 !listState.isScrollInProgress &&
                 listState.canScrollForward
             ) {
-                scrollTimelineToAbsoluteBottom(
-                    listState = listState,
-                    totalRowCount = currentTotalRows.value,
-                    animate = false,
-                    onProgrammaticDepthDelta = onProgrammaticDepthDelta,
-                )
+                if (
+                    currentStreaming.value &&
+                    overflow < SCROLL_TELEPORT_THRESHOLD_PX.toInt()
+                ) {
+                    smoothFollowBottomToRest(
+                        listState = listState,
+                        isUserDragging = { currentDragging.value },
+                        isPinned = { currentPinned.value },
+                        onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                    )
+                } else {
+                    scrollTimelineToAbsoluteBottom(
+                        listState = listState,
+                        totalRowCount = currentTotalRows.value,
+                        animate = false,
+                        onProgrammaticDepthDelta = onProgrammaticDepthDelta,
+                    )
+                }
             }
         }
     }

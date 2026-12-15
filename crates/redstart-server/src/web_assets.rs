@@ -112,6 +112,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "tab_status",
     "timeline",
     "timeline_nodes",
+    "timeline_scroll",
     "tool_groups",
     "tool_media",
     "tools",
