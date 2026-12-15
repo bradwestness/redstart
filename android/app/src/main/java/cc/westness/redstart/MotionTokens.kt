@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import kotlinx.coroutines.channels.Channel
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -134,6 +136,26 @@ private const val STREAM_TOKEN_FADE_MS = 260L
 private const val STREAM_BLOCK_REVEAL_MS = 220
 private const val TIMELINE_ITEM_REVEAL_MS = 240
 
+private fun applyTokenFadeRuns(
+    annotated: AnnotatedString,
+    runs: List<TokenFadeRun>,
+    nowMs: Long,
+    textColor: Color,
+): AnnotatedString {
+    if (runs.isEmpty()) return annotated
+    return buildAnnotatedString {
+        append(annotated)
+        for (run in runs) {
+            val s = run.startIdx.coerceIn(0, length)
+            val e = run.endIdx.coerceIn(s, length)
+            if (e <= s) continue
+            val t = ((nowMs - run.startedAtMs).toFloat() / STREAM_TOKEN_FADE_MS.toFloat()).coerceIn(0f, 1f)
+            val eased = FastOutSlowInEasing.transform(t)
+            addStyle(SpanStyle(color = textColor.copy(alpha = eased)), s, e)
+        }
+    }
+}
+
 @Composable
 internal fun rememberStreamingTextFade(
     annotated: AnnotatedString,
@@ -143,6 +165,7 @@ internal fun rememberStreamingTextFade(
     val runs = remember { mutableStateListOf<TokenFadeRun>() }
     var lastLen by remember { mutableIntStateOf(annotated.length) }
     var frameNowMs by remember { mutableLongStateOf(0L) }
+    val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
 
     if (!isStreaming) {
         if (runs.isNotEmpty()) runs.clear()
@@ -161,10 +184,15 @@ internal fun rememberStreamingTextFade(
     }
     lastLen = curLen
 
-    val hasActiveRuns = runs.isNotEmpty()
-    LaunchedEffect(hasActiveRuns) {
-        if (!hasActiveRuns) return@LaunchedEffect
-        while (runs.isNotEmpty()) {
+    SideEffect {
+        if (runs.isNotEmpty()) wakeChannel.trySend(Unit)
+    }
+    LaunchedEffect(isStreaming) {
+        while (true) {
+            if (runs.isEmpty()) {
+                wakeChannel.receive()
+                continue
+            }
             withFrameMillis {
                 val now = android.os.SystemClock.uptimeMillis()
                 frameNowMs = now
@@ -173,19 +201,7 @@ internal fun rememberStreamingTextFade(
         }
     }
 
-    if (runs.isEmpty()) return annotated
-    val now = frameNowMs
-    return buildAnnotatedString {
-        append(annotated)
-        for (run in runs) {
-            val s = run.startIdx.coerceIn(0, length)
-            val e = run.endIdx.coerceIn(s, length)
-            if (e <= s) continue
-            val t = ((now - run.startedAtMs).toFloat() / STREAM_TOKEN_FADE_MS.toFloat()).coerceIn(0f, 1f)
-            val eased = FastOutSlowInEasing.transform(t)
-            addStyle(SpanStyle(color = textColor.copy(alpha = eased)), s, e)
-        }
-    }
+    return applyTokenFadeRuns(annotated, runs, frameNowMs, textColor)
 }
 
 @Composable

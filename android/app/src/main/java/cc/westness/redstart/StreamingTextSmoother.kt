@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import kotlinx.coroutines.channels.Channel
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -206,12 +208,14 @@ private fun syncObservedTarget(
     nextText: String,
     displayedLen: Int,
     everStreamed: Boolean,
+    isStreaming: Boolean,
 ): Int {
     val nowMs = android.os.SystemClock.uptimeMillis()
     val prevDisplayed = displayedLen.coerceIn(0, prevText.length)
     val diverged = nextText.length < prevDisplayed ||
         !nextText.startsWith(prevText.substring(0, prevDisplayed))
-    if (diverged || !everStreamed) {
+    val postTurnSilentSync = !isStreaming && !pacer.draining && prevDisplayed >= prevText.length
+    if (diverged || !everStreamed || postTurnSilentSync) {
         pacer.displayedLen = nextText.length
         pacer.carry = 0.0
         pacer.draining = false
@@ -224,12 +228,22 @@ private fun syncObservedTarget(
 
 private suspend fun runStreamPacerFrameLoop(
     pacer: StreamPacerState,
+    wakeChannel: Channel<Unit>,
     readTarget: () -> String,
     readStreaming: () -> Boolean,
     onDisplayedLen: (Int) -> Unit,
 ) {
     var lastNanos = 0L
     while (true) {
+        val targetBefore = readTarget()
+        val streamingBefore = readStreaming()
+        if (pacer.displayedLen >= targetBefore.length) {
+            pacer.draining = false
+            if (!streamingBefore) break
+            wakeChannel.receive()
+            lastNanos = 0L
+            continue
+        }
         val frameNanos = withFrameNanos { it }
         val dtSecs = if (lastNanos == 0L) {
             1.0 / 60.0
@@ -253,10 +267,6 @@ private suspend fun runStreamPacerFrameLoop(
             )
             onDisplayedLen(next)
         }
-        if (pacer.displayedLen >= target.length) {
-            pacer.draining = false
-            break
-        }
     }
 }
 
@@ -273,6 +283,7 @@ internal fun rememberSmoothedStreamingState(
     val latestTarget by rememberUpdatedState(text)
     val latestStreaming by rememberUpdatedState(isStreaming)
     var everStreamed by remember { mutableStateOf(isStreaming) }
+    val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
     val pacer = remember {
         val initialLen = if (isStreaming) {
             advanceStreamingLength(0, text, 1.0 / 60.0)
@@ -293,7 +304,14 @@ internal fun rememberSmoothedStreamingState(
     }
 
     if (text != lastObservedText) {
-        displayedLen = syncObservedTarget(pacer, lastObservedText, text, displayedLen, everStreamed)
+        displayedLen = syncObservedTarget(
+            pacer = pacer,
+            prevText = lastObservedText,
+            nextText = text,
+            displayedLen = displayedLen,
+            everStreamed = everStreamed,
+            isStreaming = isStreaming,
+        )
         lastObservedText = text
     }
 
@@ -301,11 +319,16 @@ internal fun rememberSmoothedStreamingState(
         return SmoothedStreamingSnapshot(text = text, isDraining = false)
     }
 
-    val hasBacklog = displayedLen < text.length
-    LaunchedEffect(hasBacklog) {
-        if (!hasBacklog) return@LaunchedEffect
+    SideEffect {
+        if (displayedLen < text.length || !isStreaming) {
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    LaunchedEffect(everStreamed, isStreaming) {
         runStreamPacerFrameLoop(
             pacer = pacer,
+            wakeChannel = wakeChannel,
             readTarget = { latestTarget },
             readStreaming = { latestStreaming },
             onDisplayedLen = { displayedLen = it },

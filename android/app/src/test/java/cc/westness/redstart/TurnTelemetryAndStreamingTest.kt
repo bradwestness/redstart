@@ -1,6 +1,10 @@
 package cc.westness.redstart
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -76,6 +80,44 @@ class TurnTelemetryAndStreamingTest {
         }
         assertEquals(sample.length, drainPacer.displayedLen)
         assertTrue("drain should take multiple frames", steps >= 3)
+    }
+
+    @Test
+    fun rememberSmoothedStreamingStateNeverStallsWhenNewChunkArrivesAfterCatchUp() {
+        var rawText by mutableStateOf("Intro:\n```rust\nfn ")
+        var streaming by mutableStateOf(true)
+        var latestRendered = ""
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                val snap = rememberSmoothedStreamingState(text = rawText, isStreaming = streaming)
+                latestRendered = snap.text
+                Text(text = snap.text)
+            }
+        }
+
+        // Let the smoother catch up completely to the first chunk ending at `fn `.
+        repeat(25) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.waitForIdle()
+        assertEquals(rawText, latestRendered)
+
+        // Now append the rest of the code block and trailing prose in bursts, then end streaming.
+        composeRule.runOnIdle {
+            rawText += "smooth_scroll_step(remaining_px: f32) -> f32 {\n    remaining_px\n}\n```\n\nAll done!"
+        }
+        repeat(15) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.runOnIdle {
+            streaming = false
+        }
+        repeat(35) { composeRule.mainClock.advanceTimeByFrame() }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "smoother must resume after catching up and reveal the full code block and trailing text",
+            rawText,
+            latestRendered,
+        )
     }
 
     @Test
