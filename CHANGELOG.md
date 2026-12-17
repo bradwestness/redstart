@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-17
+
 ### Fixed
 - **Active Background Subagent Cancellation on `session/load` After Idle Timeout (`redstart-server`, #134):**
   - Retained fire-and-forget background tool spawns (`invoke_subagent`, `send_message`, `run_workflow`, `schedule`, and backgrounded `run_command` via daemon input or backgrounded output markers) across their immediate `status: "completed"` return while a `session/prompt` remains unreplied, clearing retained spawns on prompt completion, explicit `session/cancel`, `session/close`, or child restart while preserving detached `in_progress` workflows across `end_turn` ([agent_bg_tools.rs](crates/redstart-server/src/agent_bg_tools.rs), [agent_interactive_state.rs](crates/redstart-server/src/agent_interactive_state.rs)).
@@ -877,7 +879,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/bradwestness/redstart/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/bradwestness/redstart/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/bradwestness/redstart/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/bradwestness/redstart/compare/v0.7.0...v0.8.0
