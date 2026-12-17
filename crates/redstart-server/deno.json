@@ -104,6 +104,7 @@
     "@rs/nudges": "./assets/ts/nudges.ts",
     "@rs/fleet": "./assets/ts/fleet.ts",
     "@rs/unified_menu": "./assets/ts/unified_menu.ts",
+    "@rs/unified_menu_dom": "./assets/ts/unified_menu_dom.ts",
     "@rs/unified_menu_logic": "./assets/ts/unified_menu_logic.ts",
     "@rs/unified_remote_meta": "./assets/ts/unified_remote_meta.ts",
     "@rs/smart_launch": "./assets/ts/smart_launch.ts",

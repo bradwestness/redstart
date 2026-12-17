@@ -19,6 +19,7 @@ import {
 } from '@rs/session_store';
 import { appHooks, hasDraftForAgent, showTransientNotice, state } from '@rs/state';
 import * as wt from '@rs/worktrees';
+import { reconcileUnifiedList, type UnifiedListEntry } from '@rs/unified_menu_dom';
 import {
   countActiveAdvancedFilters,
   filterUnifiedSessions,
@@ -26,12 +27,11 @@ import {
   parseFleetSessionsPayload,
   partitionUnifiedLiveRecent,
   readStoredUnifiedTab,
-  renderUnifiedErrorsHtml,
-  renderUnifiedRowHtml,
   resolveLocalSessionUpdatedAt,
   sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
+  type UnifiedRowRenderOptions,
   type UnifiedSessionRecord,
   writeStoredUnifiedTab,
 } from '@rs/unified_menu_logic';
@@ -254,44 +254,41 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
 
-  const errorsHtml = renderUnifiedErrorsHtml(payload.errors);
+  const emptyCopy = query.trim()
+    ? 'No matching sessions.'
+    : (filters.tab === 'live'
+      ? 'No live sessions.'
+      : (filters.tab === 'pinned' ? 'No pinned sessions.' : 'No sessions yet.'));
 
-  if (!matched.length) {
-    const emptyCopy = query.trim()
-      ? 'No matching sessions.'
-      : (filters.tab === 'live'
-        ? 'No live sessions.'
-        : (filters.tab === 'pinned' ? 'No pinned sessions.' : 'No sessions yet.'));
-    list.innerHTML =
-      `${errorsHtml}<div class="rs-muted" style="padding:0.5rem 0.4rem;">${emptyCopy}</div>`;
-    return true;
-  }
-
-  const renderRow = (item: UnifiedSessionRecord): string =>
-    renderUnifiedRowHtml(item, {
-      isActive: Boolean(
-        item.is_self && item.session_id === state.sessionId &&
-          (!state.activeAgentId || item.agent_id === state.activeAgentId),
-      ),
-      showHost,
-      showAgent,
-      snippet: item.is_self && query.trim() ? (state.searchSnippets[item.session_id] || '') : '',
-    });
+  const rowOpts = (item: UnifiedSessionRecord): UnifiedRowRenderOptions => ({
+    isActive: Boolean(
+      item.is_self && item.session_id === state.sessionId &&
+        (!state.activeAgentId || item.agent_id === state.activeAgentId),
+    ),
+    showHost,
+    showAgent,
+    snippet: item.is_self && query.trim() ? (state.searchSnippets[item.session_id] || '') : '',
+  });
 
   const groups = partitionUnifiedLiveRecent(matched, filters.tab);
-  const rowsHtml = groups.showDividers
-    ? `<div class="rs-session-group-hdr" role="presentation">Live</div>` +
-      groups.live.map(renderRow).join('') +
-      `<div class="rs-session-group-hdr" role="presentation">Recent</div>` +
-      groups.recent.map(renderRow).join('')
-    : matched.map(renderRow).join('');
-  list.innerHTML = errorsHtml + rowsHtml;
+  const entries: UnifiedListEntry[] = [];
+  if (groups.showDividers) {
+    entries.push({ kind: 'header', group: 'live', label: 'Live' });
+    for (const item of groups.live) entries.push({ kind: 'row', item, opts: rowOpts(item) });
+    entries.push({ kind: 'header', group: 'recent', label: 'Recent' });
+    for (const item of groups.recent) entries.push({ kind: 'row', item, opts: rowOpts(item) });
+  } else {
+    for (const item of matched) entries.push({ kind: 'row', item, opts: rowOpts(item) });
+  }
 
-  list.querySelectorAll<HTMLElement>('.rs-session-row[data-is-self="1"]').forEach((row) => {
-    const sid = row.dataset.sessionId;
-    if (!sid) return;
-    wt.patchSessionWorktreeUi(row, { sessionId: sid, cwd: row.dataset.cwd || null });
-  });
+  reconcileUnifiedList(
+    list,
+    payload.errors,
+    entries,
+    emptyCopy,
+    (row, item) => wt.patchSessionWorktreeUi(row, { sessionId: item.session_id, cwd: item.cwd }),
+    () => appHooks.renderSessions(),
+  );
   return true;
 }
 

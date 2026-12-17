@@ -73,10 +73,18 @@ export function patchSessionLiveAndMetaUi(
   const liveEl = row.querySelector<HTMLElement>('.rs-session-live');
   if (liveEl) {
     if (activeTurn) {
-      const liveHtml = `<span class="rs-live-dot" aria-hidden="true"></span><span>${
-        escapeHtml(activeTurn.label || 'Working…')
-      }</span>`;
-      if (liveEl.innerHTML !== liveHtml) liveEl.innerHTML = liveHtml;
+      const label = activeTurn.label || 'Working…';
+      const dot = liveEl.querySelector<HTMLElement>('.rs-live-dot');
+      const textSpan = dot?.nextElementSibling as HTMLElement | null;
+      if (dot && textSpan) {
+        dot.classList.remove('is-live-ok');
+        if (textSpan.textContent !== label) textSpan.textContent = label;
+      } else {
+        const liveHtml = `<span class="rs-live-dot" aria-hidden="true"></span><span>${
+          escapeHtml(label)
+        }</span>`;
+        if (liveEl.innerHTML !== liveHtml) liveEl.innerHTML = liveHtml;
+      }
       liveEl.classList.remove('is-live-ok');
       liveEl.hidden = false;
     } else if (s.liveState === 'live_local' || s.liveState === 'live_external') {

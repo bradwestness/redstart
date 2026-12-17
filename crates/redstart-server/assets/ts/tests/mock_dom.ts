@@ -122,11 +122,36 @@ function matchesSimpleSelector(el: MockElement, selector: string): boolean {
   return el.tagName.toLowerCase() === s.toLowerCase();
 }
 
+function escapeMockAttr(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(
+    />/g,
+    '&gt;',
+  );
+}
+
+function serializeMockOuterHtml(node: MockElement): string {
+  const tag = node.tagName.toLowerCase();
+  const parts: string[] = [];
+  if (node.className) parts.push(`class="${escapeMockAttr(node.className)}"`);
+  if (node.id) parts.push(`id="${escapeMockAttr(node.id)}"`);
+  if (node.title) parts.push(`title="${escapeMockAttr(node.title)}"`);
+  if (node.hidden) parts.push('hidden');
+  for (const [k, v] of Object.entries(node.dataset)) {
+    if (v === undefined) continue;
+    const attr = `data-${k.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
+    parts.push(`${attr}="${escapeMockAttr(v)}"`);
+  }
+  const attrStr = parts.length ? ` ${parts.join(' ')}` : '';
+  const body = node.innerHTML || node.textContent;
+  return `<${tag}${attrStr}>${body}</${tag}>`;
+}
+
 export function makeMockEl(tag = 'div', id = ''): MockElement {
   const classes = new Set<string>();
   const attrs = new Map<string, string>();
   const listeners = new Map<string, Array<(ev: unknown) => void>>();
   let rawClassName = '';
+  let rawInnerHtml = '';
 
   const el: MockElement = {
     tagName: tag.toUpperCase(),
@@ -173,7 +198,13 @@ export function makeMockEl(tag = 'div', id = ''): MockElement {
     step: '',
     placeholder: '',
     textContent: '',
-    innerHTML: '',
+    get innerHTML() {
+      return rawInnerHtml ||
+        (el.children.length > 0 ? el.children.map(serializeMockOuterHtml).join('') : '');
+    },
+    set innerHTML(val: string) {
+      rawInnerHtml = val;
+    },
     src: '',
     href: '',
     target: '',
@@ -251,6 +282,7 @@ export function makeMockEl(tag = 'div', id = ''): MockElement {
       return true;
     },
     appendChild: <E extends MockElement>(child: E): E => {
+      rawInnerHtml = '';
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = el;
       el.children.push(child);
@@ -262,6 +294,7 @@ export function makeMockEl(tag = 'div', id = ''): MockElement {
       }
     },
     insertBefore: <E extends MockElement>(child: E, ref: MockElement | null): E => {
+      rawInnerHtml = '';
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = el;
       if (!ref) {

@@ -20,6 +20,7 @@ pub mod agent_interactive_pending;
 pub(crate) mod agent_interactive_state;
 pub mod agent_list_fanout;
 pub(crate) mod agent_live_empty;
+pub(crate) mod agent_load_state;
 pub mod agent_load_tracker;
 pub mod agent_mcp_inject;
 pub mod agent_phase2;

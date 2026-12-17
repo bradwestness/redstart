@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-#[cfg(test)]
-use crate::agent_interactive::CreatedSessionEvent;
-use crate::agent_interactive::InteractiveKind;
+use crate::agent_interactive::{CreatedSessionEvent, InteractiveKind};
 use crate::agent_live_empty::LiveEmptyUserSession;
 use crate::agent_prompt_wait::ActiveTurnInfo;
 use crate::agent_turn_state::SuppressedTurnFinish;
@@ -236,6 +234,129 @@ pub(crate) fn push_user_created_catalog_effect(
         session_id: Some(session_id),
         session: Some(delta),
     });
+}
+
+/// Appends effects emitted when a tracked `session/new` or `session/fork` succeeds and registers
+/// creation state in `auto_close`.
+pub(crate) fn apply_created_session_event(
+    ev: &CreatedSessionEvent,
+    now: std::time::Instant,
+    auto_close: &mut crate::agent_auto_close_state::AutoCloseState,
+    live_empty: &crate::agent_live_empty::LiveEmptyState,
+    effects: &mut Vec<SessionWorldEffect>,
+) {
+    match ev {
+        CreatedSessionEvent::User(new_sid) => {
+            auto_close.note_session_created_at(new_sid, now);
+            let cwd = live_empty.session_cwd(new_sid);
+            effects.push(SessionWorldEffect::EmitUserSessionCreated {
+                session_id: new_sid.clone(),
+                cwd: cwd.clone(),
+            });
+            push_user_created_catalog_effect(new_sid.clone(), cwd, effects);
+        }
+        CreatedSessionEvent::InternalBg { req_id, session_id } => {
+            let _ = auto_close.pin_bg_created_if_waiting(req_id, session_id);
+            effects.push(SessionWorldEffect::EmitSessionAgent {
+                session_id: session_id.clone(),
+            });
+        }
+    }
+}
+
+/// Appends effects emitted by a [`crate::agent_turn_world::TurnStdoutOutcome`] (finished turn,
+/// re-armed turn, and idle notification). Returns `true` if a finished turn was cancelled or erred.
+pub(crate) fn push_turn_stdout_effects(
+    finished_sid: Option<&str>,
+    finished_info: Option<SuppressedTurnFinish>,
+    rearmed_sid: Option<String>,
+    notify_idle: bool,
+    interactive: &crate::agent_interactive_state::InteractiveState,
+    effects: &mut Vec<SessionWorldEffect>,
+) -> bool {
+    let mut finished_clear_all = false;
+    if let Some(sid) = finished_sid {
+        if let Some(finish) = finished_info {
+            finished_clear_all = finish.is_cancelled_or_error();
+            effects.push(SessionWorldEffect::EmitTurnFinished {
+                session_id: sid.to_owned(),
+                finish: Box::new(finish),
+            });
+        }
+        let live_state = interactive.is_loaded(sid).then_some("live_local");
+        push_live_state_catalog_effect(
+            CatalogChangeReason::TurnFinished,
+            sid.to_owned(),
+            live_state,
+            effects,
+        );
+    }
+    if let Some(sid) = rearmed_sid {
+        push_live_state_catalog_effect(
+            CatalogChangeReason::TurnStarted,
+            sid,
+            Some("active_turn"),
+            effects,
+        );
+    }
+    if notify_idle {
+        effects.push(SessionWorldEffect::NotifyIdle);
+    }
+    finished_clear_all
+}
+
+/// Builds the effect list emitted by [`crate::agent_session_world::AgentSessionWorld::reset_for_new_child`].
+pub(crate) fn build_child_reset_effects(
+    interrupted: Vec<String>,
+    pending_cleared: bool,
+) -> Vec<SessionWorldEffect> {
+    let mut effects = Vec::new();
+    if !interrupted.is_empty() {
+        effects.push(SessionWorldEffect::EmitChildExited {
+            session_ids: interrupted,
+        });
+    }
+    if pending_cleared {
+        effects.push(SessionWorldEffect::NotifyAttentionChanged { session_id: None });
+    }
+    effects.push(SessionWorldEffect::BroadcastCatalogChanged {
+        rev: 0,
+        reason: CatalogChangeReason::ChildReset,
+        session_id: None,
+        session: None,
+    });
+    effects.push(SessionWorldEffect::NotifyIdle);
+    effects
+}
+
+/// Clears completed (or all, on cancel/error) background tools once a session's last prompt reply
+/// arrives; returns `true` when background tool state changed.
+pub(crate) fn finish_stdout_bg_cleanup(
+    late: Option<(String, bool)>,
+    finished: Option<&str>,
+    finished_clear_all: bool,
+    now: std::time::Instant,
+    turns: &crate::agent_turn_world::TurnWorldState,
+    interactive: &mut crate::agent_interactive_state::InteractiveState,
+    effects: &mut Vec<SessionWorldEffect>,
+) -> bool {
+    let Some((sid, clear_all, is_late)) = late
+        .map(|(s, c)| (s, c, true))
+        .or_else(|| finished.map(|s| (s.to_owned(), finished_clear_all, false)))
+    else {
+        return false;
+    };
+    if turns.has_unreplied_prompt(&sid)
+        || turns.has_in_flight_prompts(&sid)
+        || !interactive.finish_prompt_bg_tools(&sid, clear_all)
+    {
+        return false;
+    }
+    if is_late && !interactive.has_open_background_tool_at(&sid, now) {
+        let live_state = interactive.is_loaded(&sid).then_some("live_local");
+        push_live_state_catalog_effect(CatalogChangeReason::TurnFinished, sid, live_state, effects);
+    }
+    true
 }
 
 /// Appends a [`SessionWorldEffect::BroadcastCatalogChanged`] when a turn finishes or a session loads.
