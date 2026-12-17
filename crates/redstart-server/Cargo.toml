@@ -23,8 +23,8 @@ futures-util = { workspace = true }
 getrandom = { workspace = true }
 portable-pty = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-maud = { version = "0.27", features = ["axum"] }
-mdns-sd = "0.22"
+maud = { version = "0.28", features = ["axum"] }
+mdns-sd = "0.23"
 qrcode = { workspace = true }
 redstart-protocol = { path = "../redstart-protocol" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form"] }
@@ -49,12 +49,12 @@ libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["process"] }
 
 [build-dependencies]
-oxc_allocator = "0.162"
-oxc_codegen = { version = "0.162", default-features = false }
-oxc_parser = "0.162"
-oxc_semantic = "0.162"
-oxc_span = "0.162"
-oxc_transformer = "0.162"
+oxc_allocator = "0.163"
+oxc_codegen = { version = "0.163", default-features = false }
+oxc_parser = "0.163"
+oxc_semantic = "0.163"
+oxc_span = "0.163"
+oxc_transformer = "0.163"
 
 [dev-dependencies]
 http-body-util = "0.1"
