@@ -452,3 +452,86 @@ async fn indexer_broadcasts_active_turns_changed_on_partial_bg_tool_completion_a
         "partial terminal tool_call_update for detached background tool must broadcast active_turns_changed"
     );
 }
+
+#[tokio::test]
+async fn open_and_ws_load_short_circuit_after_idle_timeout_while_prompt_unreplied() {
+    let db = ServerDb::open_in_memory().await.expect("in-memory db");
+    let agent = AgentHandle::spawn(
+        "python3".to_owned(),
+        vec![
+            "-u".to_owned(),
+            "-c".to_owned(),
+            MOCK_BG_AND_ELICIT_PY.to_owned(),
+        ],
+        None,
+    );
+    let registry = AgentRegistry::single("mock", "Mock", agent.clone());
+    let state = AppState {
+        registry,
+        token: None,
+        connected_clients: Arc::new(AtomicUsize::new(0)),
+        pairing: None,
+    };
+    let app = build_router_with_db(state, db);
+    let mut rx = agent.subscribe();
+
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"init-unrep","method":"initialize","params":{"protocolVersion":1}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("init");
+    wait_for_frame(&mut rx, "\"init-unrep\"").await;
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}"#.to_owned(),
+        )
+        .await
+        .expect("new");
+    wait_for_frame(&mut rx, "\"s-live\"").await;
+
+    // `ask-elicit` emits a notification and leaves `session/prompt` unreplied.
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","id":"p-unrep","method":"session/prompt","params":{"sessionId":"s-live","prompt":[{"type":"text","text":"ask-elicit"}]}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("prompt");
+    wait_for_frame(&mut rx, "\"elicitation/create\"").await;
+
+    // Simulate host idle timeout dropping the active turn without an agent reply.
+    agent.unregister_pending_prompt("s-live", &serde_json::json!("p-unrep"));
+    assert!(!agent.has_active_turn("s-live"));
+
+    assert!(
+        agent
+            .try_handle_active_session_load(
+                r#"{"jsonrpc":"2.0","id":77,"method":"session/load","params":{"sessionId":"s-live","cwd":"/tmp"}}"#,
+            )
+            .is_some(),
+        "WS session/load must still short-circuit while session/prompt is unreplied"
+    );
+    let snap = post_open(&app, "s-live").await;
+    assert_eq!(snap["short_circuited"], true);
+
+    // Explicit session/cancel clears the unreplied-prompt guard.
+    agent
+        .send_line(
+            r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s-live"}}"#
+                .to_owned(),
+        )
+        .await
+        .expect("cancel");
+    assert!(
+        agent
+            .try_handle_active_session_load(
+                r#"{"jsonrpc":"2.0","id":78,"method":"session/load","params":{"sessionId":"s-live","cwd":"/tmp"}}"#,
+            )
+            .is_none(),
+        "WS session/load must resume after explicit session/cancel"
+    );
+
+    agent.shutdown();
+}

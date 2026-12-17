@@ -122,6 +122,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "turn_telemetry",
     "turn_telemetry_popover",
     "unified_menu",
+    "unified_menu_dom",
     "unified_menu_logic",
     "unified_remote_meta",
     "ui",

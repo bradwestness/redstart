@@ -45,6 +45,12 @@ impl SuppressedTurnFinish {
         self
     }
 
+    pub(crate) fn is_cancelled_or_error(&self) -> bool {
+        self.is_error
+            || self.stop_reason.eq_ignore_ascii_case("cancelled")
+            || self.stop_reason.eq_ignore_ascii_case("canceled")
+    }
+
     pub(crate) fn emit_index_events(
         self,
         indexer_tx: &crate::indexer_queue::IndexerSlot,
@@ -116,17 +122,97 @@ impl ActiveTurnEntry {
 #[derive(Debug, Default)]
 pub(crate) struct CompletePromptOutcome {
     pub(crate) finished_sid: Option<String>,
+    pub(crate) late_replied_sid: Option<(String, bool)>,
     pub(crate) clear_sids: Vec<String>,
     pub(crate) notify_idle: bool,
+}
+
+#[derive(Debug, Clone)]
+struct UnrepliedPrompt {
+    id: Value,
+    started_at: u64,
+    timed_out: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct ActiveTurnState {
     pub(crate) entries: HashMap<String, ActiveTurnEntry>,
+    unreplied_prompts: HashMap<String, Vec<UnrepliedPrompt>>,
     pub(crate) reset_gen: u64,
 }
 
 impl ActiveTurnState {
+    pub(crate) fn record_unreplied_prompt(&mut self, sid: &str, id: Value) {
+        let id = canonicalize_id_value(&id).unwrap_or(id);
+        if self.unreplied_prompts.len() >= MAX_TRACKED_SESSIONS
+            && !self.unreplied_prompts.contains_key(sid)
+            && let Some(oldest) = self
+                .unreplied_prompts
+                .iter()
+                .min_by_key(|(_, list)| list.iter().map(|p| p.started_at).min().unwrap_or(0))
+                .map(|(k, _)| k.clone())
+        {
+            self.unreplied_prompts.remove(&oldest);
+        }
+        let list = self.unreplied_prompts.entry(sid.to_owned()).or_default();
+        if let Some(existing) = list.iter_mut().find(|p| rpc_ids_equal(&p.id, &id)) {
+            existing.timed_out = false;
+            return;
+        }
+        if list.len() >= MAX_IDS_PER_SESSION {
+            list.remove(0);
+        }
+        list.push(UnrepliedPrompt {
+            id,
+            started_at: now_unix_secs(),
+            timed_out: false,
+        });
+    }
+
+    #[must_use]
+    pub(crate) fn has_unreplied_prompt(&self, sid: &str) -> bool {
+        self.unreplied_prompts.contains_key(sid)
+    }
+
+    #[must_use]
+    pub(crate) fn has_any_unreplied_prompts(&self) -> bool {
+        !self.unreplied_prompts.is_empty()
+    }
+
+    pub(crate) fn clear_unreplied_prompts(&mut self, sid: &str) {
+        self.unreplied_prompts.remove(sid);
+    }
+
+    /// Re-arms `entries[sid]` when an unsolicited live stdout frame arrives for a session whose
+    /// `session/prompt` timed out on the host but has not yet been replied to by the child.
+    pub(crate) fn rearm_if_unreplied(&mut self, sid: &str, label: &str, now: Instant) -> bool {
+        if self.entries.contains_key(sid) {
+            return false;
+        }
+        let Some(unreplied) = self.unreplied_prompts.get(sid) else {
+            return false;
+        };
+        let started_at = unreplied
+            .iter()
+            .map(|p| p.started_at)
+            .min()
+            .unwrap_or_else(now_unix_secs);
+        let prompt_ids = unreplied.iter().map(|p| p.id.clone()).collect();
+        self.prune_if_full(sid);
+        self.entries.insert(
+            sid.to_owned(),
+            ActiveTurnEntry {
+                prompt_ids,
+                steer_pending: 0,
+                suppressed_finish: None,
+                label: label.to_owned(),
+                started_at,
+                last_activity: now,
+            },
+        );
+        true
+    }
+
     pub(crate) fn complete_prompt(
         &mut self,
         resp_id: &Value,
@@ -153,6 +239,33 @@ impl ActiveTurnState {
                         entry.suppressed_finish = Some(info.clone());
                     }
                 }
+            }
+            true
+        });
+        let clean_terminal = finish_info.is_some_and(|i| !i.is_error);
+        let clear_all_bg = finish_info.is_some_and(SuppressedTurnFinish::is_cancelled_or_error);
+        self.unreplied_prompts.retain(|sid, list| {
+            let Some(pos) = list.iter().position(|p| rpc_ids_equal(&p.id, resp_id)) else {
+                return true;
+            };
+            list.remove(pos);
+            if clean_terminal && pos > 0 {
+                let mut idx = 0usize;
+                list.retain(|p| {
+                    let keep = !(idx < pos && p.timed_out);
+                    idx += 1;
+                    keep
+                });
+            }
+            if list.is_empty() {
+                if outcome.finished_sid.as_deref() != Some(sid.as_str())
+                    && !self.entries.contains_key(sid)
+                    && finish_info.is_some()
+                {
+                    outcome.late_replied_sid = Some((sid.clone(), clear_all_bg));
+                    outcome.clear_sids.push(sid.clone());
+                }
+                return false;
             }
             true
         });
@@ -191,8 +304,15 @@ impl ActiveTurnState {
     }
 
     /// Removes `id` from `session_id`'s in-flight prompt list, evicting the entry when idle;
-    /// returns `(became_empty, entry_removed)`.
+    /// returns `(became_empty, entry_removed)`. Leaves `id` marked `timed_out` in
+    /// `unreplied_prompts` until the child actually replies, `session/cancel` runs, or the child
+    /// resets.
     pub(crate) fn remove_prompt(&mut self, session_id: &str, id: &Value) -> (bool, bool) {
+        if let Some(list) = self.unreplied_prompts.get_mut(session_id)
+            && let Some(entry) = list.iter_mut().find(|p| rpc_ids_equal(&p.id, id))
+        {
+            entry.timed_out = true;
+        }
         let (empty, remove) = self
             .entries
             .get_mut(session_id)
@@ -209,7 +329,32 @@ impl ActiveTurnState {
 
     pub(crate) fn drain_for_reset(&mut self) -> Vec<String> {
         self.reset_gen = self.reset_gen.wrapping_add(1);
+        self.unreplied_prompts.clear();
         self.entries.drain().map(|(sid, _)| sid).collect()
+    }
+}
+
+/// Computes the initial activity label for re-arming a timed-out unreplied prompt when an
+/// unsolicited live stdout notification arrives (ignoring metadata-only updates).
+#[must_use]
+pub(crate) fn rearm_label_for_notification(method: &str, value: &Value) -> Option<String> {
+    match method {
+        "session/update" => {
+            let update = value.get("params").and_then(|p| p.get("update"))?;
+            crate::agent_rpc_waiter::compute_update_activity_label(update, "Working…").or_else(
+                || {
+                    matches!(
+                        update.get("sessionUpdate").and_then(Value::as_str),
+                        Some("plan" | "user_message_chunk")
+                    )
+                    .then(|| "Working…".to_owned())
+                },
+            )
+        }
+        "session/request_permission" | "elicitation/create" | "session/create_elicitation" => {
+            Some("Waiting for input…".to_owned())
+        }
+        _ => None,
     }
 }
 

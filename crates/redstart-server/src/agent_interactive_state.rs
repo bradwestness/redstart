@@ -31,6 +31,8 @@ pub(crate) struct InteractiveStdoutOutcome {
     pub(crate) membership_changed: bool,
     /// Session ID newly added to `loaded_set` by a `session/load` or `session/resume` reply.
     pub(crate) loaded_sid: Option<String>,
+    /// Session ID evicted due to a `session not found` RPC error.
+    pub(crate) evicted_sid: Option<String>,
 }
 
 #[derive(Default)]
@@ -95,10 +97,20 @@ impl InteractiveState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_stdout_response(
         &mut self,
         resp_id: &Value,
         val: &Value,
+    ) -> InteractiveStdoutOutcome {
+        self.observe_stdout_response_with(resp_id, val, |_| false)
+    }
+
+    pub(crate) fn observe_stdout_response_with(
+        &mut self,
+        resp_id: &Value,
+        val: &Value,
+        still_unreplied: impl Fn(&str) -> bool,
     ) -> InteractiveStdoutOutcome {
         if resp_id.is_null() {
             return InteractiveStdoutOutcome::default();
@@ -139,6 +151,7 @@ impl InteractiveState {
                 clear_pending_sid: None,
                 membership_changed: false,
                 loaded_sid: None,
+                evicted_sid: None,
             };
         }
         if let Some(pos) = self
@@ -149,11 +162,13 @@ impl InteractiveState {
         {
             let (cleared, changed) = self.handle_session_rpc_result(&sid, val, has_err);
             let loaded_sid = (!cleared && changed).then(|| sid.clone());
+            let evicted_sid = cleared.then(|| sid.clone());
             return InteractiveStdoutOutcome {
                 created: None,
                 clear_pending_sid: cleared.then_some(sid),
                 membership_changed: changed,
                 loaded_sid,
+                evicted_sid,
             };
         }
         if let Some(pos) = self
@@ -164,28 +179,39 @@ impl InteractiveState {
         {
             let (evicted, changed) = self.handle_session_rpc_result(&sid, val, has_err);
             let finish_info = extract_turn_finish_info(val);
-            let has_more_prompts = self.pending_prompt_ids.iter().any(|(_, s)| s == &sid);
+            let has_more_prompts =
+                self.pending_prompt_ids.iter().any(|(_, s)| s == &sid) || still_unreplied(&sid);
             let is_cancelled_or_error = has_err
                 || finish_info.as_ref().is_some_and(|(reason, is_err)| {
                     *is_err
                         || reason.eq_ignore_ascii_case("cancelled")
                         || reason.eq_ignore_ascii_case("canceled")
                 });
-            if is_cancelled_or_error && !has_more_prompts {
-                self.bg_tools.remove_session(&sid);
-            }
+            let bg_changed =
+                if !has_more_prompts && (is_cancelled_or_error || finish_info.is_some()) {
+                    self.bg_tools.finish_prompt(&sid, is_cancelled_or_error)
+                } else {
+                    false
+                };
             let finished = finish_info.is_some() && !has_more_prompts;
+            let evicted_sid = evicted.then(|| sid.clone());
             return InteractiveStdoutOutcome {
                 created: None,
                 clear_pending_sid: (evicted || finished).then_some(sid),
-                membership_changed: changed,
+                membership_changed: changed || bg_changed,
                 loaded_sid: None,
+                evicted_sid,
             };
         }
         InteractiveStdoutOutcome::default()
     }
 
-    pub(crate) fn observe_background_tool_update(&mut self, val: &Value, now: Instant) -> bool {
+    pub(crate) fn observe_background_tool_update(
+        &mut self,
+        val: &Value,
+        has_active_prompt: bool,
+        now: Instant,
+    ) -> bool {
         let Some(sid) = extract_param_session_id(val) else {
             return false;
         };
@@ -206,20 +232,17 @@ impl InteractiveState {
         else {
             return false;
         };
-        let status = upd
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let is_terminal = matches!(
-            status.as_str(),
-            "completed" | "failed" | "error" | "cancelled" | "canceled"
-        );
-        let name = upd.get("name").and_then(Value::as_str).unwrap_or("");
-        let title = upd.get("title").and_then(Value::as_str).unwrap_or("");
+        let retain_on_complete = has_active_prompt || self.has_pending_prompt(sid);
         self.bg_tools
-            .observe(sid, tool_id, name, title, is_terminal, now)
+            .observe_update(sid, tool_id, upd, retain_on_complete, now)
+    }
+
+    pub(crate) fn has_pending_prompt(&self, session_id: &str) -> bool {
+        self.pending_prompt_ids.iter().any(|(_, s)| s == session_id)
+    }
+
+    pub(crate) fn finish_prompt_bg_tools(&mut self, session_id: &str, clear_all: bool) -> bool {
+        self.bg_tools.finish_prompt(session_id, clear_all)
     }
 
     pub(crate) fn unregister_pending_prompt(&mut self, session_id: &str, id: &Value) {

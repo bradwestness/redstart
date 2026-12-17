@@ -480,13 +480,12 @@ impl AgentHandle {
             || self.sessions.has_open_background_tool(session_id)
     }
 
-    /// Short-circuits `session/load` requests for sessions with an active turn or open
-    /// background tool (`run_workflow`, `invoke_subagent`, `schedule`).
+    /// Short-circuits `session/load` for sessions with an active turn, unreplied prompt, or bg tool.
     #[must_use]
     pub fn try_handle_active_session_load(&self, line: &str) -> Option<String> {
+        let now = Instant::now();
         crate::agent_load_tracker::try_short_circuit_active_session_load(line, |sid| {
-            self.sessions.turns().has_active_turn(sid)
-                || self.sessions.has_open_background_tool(sid)
+            self.sessions.lock_world().is_load_blocked_at(sid, now)
         })
         .map(|r| self.canonical.augment_short_circuited_load_response(r))
     }
@@ -616,7 +615,11 @@ impl AgentHandle {
         line: String,
     ) -> Result<bool> {
         check_single_line(&line)?;
-        if self.sessions.turns().has_active_turn(session_id) {
+        if self
+            .sessions
+            .lock_world()
+            .is_load_blocked_at(session_id, Instant::now())
+        {
             return Ok(false);
         }
         let permit = self

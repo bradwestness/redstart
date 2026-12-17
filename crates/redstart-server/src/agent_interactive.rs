@@ -114,7 +114,7 @@ impl AgentInteractiveTracker {
                     }
                 }
                 "session/update" if !is_loading => {
-                    self.lock().observe_background_tool_update(&val, now);
+                    self.lock().observe_background_tool_update(&val, false, now);
                 }
                 _ => {}
             }

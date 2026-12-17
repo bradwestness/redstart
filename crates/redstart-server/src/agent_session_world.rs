@@ -14,14 +14,17 @@ use tokio::time::Instant as TokioInstant;
 
 use crate::agent_auto_close_state::AutoCloseState;
 use crate::agent_frame_security::frame_has_json_escapes;
-use crate::agent_interactive::{CreatedSessionEvent, InteractiveKind, PendingInteractiveState};
+#[cfg(test)]
+use crate::agent_interactive::CreatedSessionEvent;
+use crate::agent_interactive::{InteractiveKind, PendingInteractiveState};
 use crate::agent_interactive_state::InteractiveState;
 use crate::agent_live_empty::LiveEmptyState;
 use crate::agent_protocol_world::{AgentProtocolWorld, ProtocolResetOutcome};
 pub use crate::agent_session_snapshot::AgentSessionSnapshot;
 pub(crate) use crate::agent_session_snapshot::{
-    SessionWorldEffect, StdoutWorldOutcome, build_session_snapshot, push_bg_tool_catalog_effect,
-    push_live_state_catalog_effect, push_stdin_catalog_effect, push_user_created_catalog_effect,
+    SessionWorldEffect, StdoutWorldOutcome, apply_created_session_event, build_child_reset_effects,
+    build_session_snapshot, finish_stdout_bg_cleanup, push_bg_tool_catalog_effect,
+    push_live_state_catalog_effect, push_stdin_catalog_effect, push_turn_stdout_effects,
 };
 use crate::agent_turn_world::TurnWorldState;
 use crate::catalog_rev::{CatalogChangeReason, CatalogRevClock};
@@ -108,22 +111,7 @@ impl AgentSessionWorld {
         self.live_empty.reset();
         self.interactive.reset();
         let protocol_reset = self.protocol.reset_for_child();
-        let mut effects = Vec::new();
-        if !interrupted.is_empty() {
-            effects.push(SessionWorldEffect::EmitChildExited {
-                session_ids: interrupted,
-            });
-        }
-        if self.pending.reset() {
-            effects.push(SessionWorldEffect::NotifyAttentionChanged { session_id: None });
-        }
-        effects.push(SessionWorldEffect::BroadcastCatalogChanged {
-            rev: 0,
-            reason: CatalogChangeReason::ChildReset,
-            session_id: None,
-            session: None,
-        });
-        effects.push(SessionWorldEffect::NotifyIdle);
+        let effects = build_child_reset_effects(interrupted, self.pending.reset());
         (self.child_gen, effects, protocol_reset)
     }
 
@@ -192,7 +180,17 @@ impl AgentSessionWorld {
         (changed, effects)
     }
 
-    /// Atomically records an inbound `session/load` iff `session_id` has no active turn.
+    #[must_use]
+    pub(crate) fn is_load_blocked_at(&mut self, session_id: &str, now: Instant) -> bool {
+        self.turns.has_active_turn(session_id)
+            || self.turns.has_unreplied_prompt(session_id)
+            || self
+                .interactive
+                .has_open_background_tool_at(session_id, now)
+    }
+
+    /// Atomically records an inbound `session/load` iff `session_id` has no active turn, unreplied
+    /// prompt, or open background tool.
     pub(crate) fn try_record_load_if_idle(
         &mut self,
         session_id: &str,
@@ -200,9 +198,10 @@ impl AgentSessionWorld {
         line: &str,
         now: Instant,
     ) -> (bool, bool, Vec<SessionWorldEffect>) {
-        if !self
-            .turns
-            .try_record_load_if_idle(session_id, req_id, TokioInstant::from_std(now))
+        if self.is_load_blocked_at(session_id, now)
+            || !self
+                .turns
+                .try_record_load_if_idle(session_id, req_id, TokioInstant::from_std(now))
         {
             return (false, false, Vec::new());
         }
@@ -241,10 +240,18 @@ impl AgentSessionWorld {
                 }
                 false
             }
-            "session/update"
-                if !is_loading && self.interactive.observe_background_tool_update(val, now) =>
-            {
-                if let Some(sid) = crate::agent_rpc_waiter::extract_param_session_id(val) {
+            "session/update" if !is_loading => {
+                let sid = crate::agent_rpc_waiter::extract_param_session_id(val);
+                let has_prompt = sid.is_some_and(|s| {
+                    self.turns.has_unreplied_prompt(s) || self.turns.has_in_flight_prompts(s)
+                });
+                if !self
+                    .interactive
+                    .observe_background_tool_update(val, has_prompt, now)
+                {
+                    return false;
+                }
+                if let Some(sid) = sid {
                     let still_active = self.turns.has_active_turn(sid)
                         || self.interactive.has_open_background_tool_at(sid, now);
                     push_bg_tool_catalog_effect(
@@ -293,23 +300,19 @@ impl AgentSessionWorld {
         now: Instant,
     ) -> StdoutWorldOutcome {
         let mut effects = Vec::new();
-        let turn_out = self
-            .turns
-            .observe_stdout_value(val, TokioInstant::from_std(now));
-        if let Some(sid) = &turn_out.finished_sid {
-            if let Some(finish) = turn_out.finished_info {
-                effects.push(SessionWorldEffect::EmitTurnFinished {
-                    session_id: sid.clone(),
-                    finish: Box::new(finish),
-                });
-            }
-            self.push_turn_finished_catalog(sid, &mut effects);
-        }
+        let turn_out =
+            self.turns
+                .observe_stdout_value(val, is_loading_hint, TokioInstant::from_std(now));
+        let finished_clear_all = push_turn_stdout_effects(
+            turn_out.finished_sid.as_deref(),
+            turn_out.finished_info,
+            turn_out.rearmed_sid,
+            turn_out.notify_idle,
+            &self.interactive,
+            &mut effects,
+        );
         for sid in turn_out.clear_pending_sids {
             self.clear_pending_sid(sid, &mut effects);
-        }
-        if turn_out.notify_idle {
-            effects.push(SessionWorldEffect::NotifyIdle);
         }
 
         let is_loading = is_loading_hint || turn_out.loading_sid.is_some();
@@ -326,33 +329,22 @@ impl AgentSessionWorld {
             }
             None
         } else if let Some(resp_id) = val.get("id") {
-            let outcome = self.interactive.observe_stdout_response(resp_id, val);
+            let turns = &self.turns;
+            let outcome = self
+                .interactive
+                .observe_stdout_response_with(resp_id, val, |s| turns.has_unreplied_prompt(s));
             if outcome.membership_changed {
                 changed = true;
             }
             if let Some((ev, sid, is_native_new)) = outcome.created {
-                match &ev {
-                    CreatedSessionEvent::User(new_sid) => {
-                        self.auto_close.note_session_created_at(new_sid, now);
-                        let cwd = self.live_empty.session_cwd(new_sid);
-                        effects.push(SessionWorldEffect::EmitUserSessionCreated {
-                            session_id: new_sid.clone(),
-                            cwd: cwd.clone(),
-                        });
-                        push_user_created_catalog_effect(new_sid.clone(), cwd, &mut effects);
-                    }
-                    CreatedSessionEvent::InternalBg { req_id, session_id } => {
-                        let _ = self
-                            .auto_close
-                            .pin_bg_created_if_waiting(req_id, session_id);
-                        effects.push(SessionWorldEffect::EmitSessionAgent {
-                            session_id: session_id.clone(),
-                        });
-                    }
-                }
-                if self.interactive.mark_loaded(&sid, is_native_new) {
-                    changed = true;
-                }
+                apply_created_session_event(
+                    &ev,
+                    now,
+                    &mut self.auto_close,
+                    &self.live_empty,
+                    &mut effects,
+                );
+                changed |= self.interactive.mark_loaded(&sid, is_native_new);
                 Some(ev)
             } else {
                 if let Some(sid) = outcome.loaded_sid {
@@ -362,6 +354,9 @@ impl AgentSessionWorld {
                         Some("live_local"),
                         &mut effects,
                     );
+                }
+                if let Some(sid) = outcome.evicted_sid {
+                    self.turns.turns.clear_unreplied_prompts(&sid);
                 }
                 if let Some(sid) = outcome.clear_pending_sid {
                     self.clear_pending_sid(sid, &mut effects);
@@ -373,6 +368,15 @@ impl AgentSessionWorld {
         };
         #[cfg(not(test))]
         let _ = created;
+        changed |= finish_stdout_bg_cleanup(
+            turn_out.late_replied_sid,
+            turn_out.finished_sid.as_deref(),
+            finished_clear_all,
+            now,
+            &self.turns,
+            &mut self.interactive,
+            &mut effects,
+        );
         if changed {
             self.bump_rev();
         }
