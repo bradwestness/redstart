@@ -299,3 +299,68 @@ input.rs-hub-steer-input {
   font-size: 0.76rem !important;
   height: auto !important;
 }
+
+.rs-agent-hub-body.is-loading .rs-agent-hub-content {
+  opacity: 0.55;
+  transition: opacity 120ms ease;
+}
+
+.rs-hub-shimmer {
+  display: flex;
+  flex-direction: column;
+}
+
+.rs-hub-shimmer-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.95rem;
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.rs-hub-shimmer-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
+  padding: 0.65rem 0.95rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--rs-border) 70%, transparent);
+}
+
+.rs-hub-shimmer-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  width: 1.25rem;
+  padding-top: 0.15rem;
+  flex-shrink: 0;
+}
+
+.rs-hub-shimmer-track {
+  width: 2px;
+  flex: 1;
+  min-height: 1.4rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--rs-border) 85%, transparent);
+}
+
+.rs-hub-shimmer-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.rs-hub-shimmer-top {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.rs-hub-shimmer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.08rem;
+}

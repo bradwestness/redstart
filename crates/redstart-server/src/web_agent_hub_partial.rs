@@ -60,7 +60,41 @@ pub(crate) fn render_agent_hub_dialog() -> Markup {
                 }
                 div class="rs-agent-hub-feedback" id="rs-agent-hub-feedback" hidden {}
                 div class="rs-agent-hub-body" id="rs-agent-hub-body" {
-                    div class="rs-muted" style="padding:1rem;" { "Loading session tree & active DAGs…" }
+                    (render_agent_hub_loading_shimmer())
+                }
+            }
+        }
+    }
+}
+
+fn render_agent_hub_loading_shimmer() -> Markup {
+    const ROW_WIDTHS: [(u8, u8); 4] = [(44, 62), (56, 48), (38, 70), (50, 54)];
+    html! {
+        div class="rs-hub-shimmer" role="status" aria-label="Loading Agent Hub" {
+            div class="rs-hub-shimmer-filters" {
+                span class="rs-shimmer-pill" style="width:4.4rem;" {}
+                span class="rs-shimmer-pill" style="width:4.8rem;" {}
+                span class="rs-shimmer-pill" style="width:4.2rem;" {}
+                span class="rs-shimmer-pill" style="width:4.4rem;" {}
+            }
+            @for (title_w, meta_w) in ROW_WIDTHS {
+                div class="rs-hub-shimmer-row" {
+                    div class="rs-hub-shimmer-rail" {
+                        span class="rs-shimmer-dot" {}
+                        span class="rs-hub-shimmer-track" {}
+                    }
+                    div class="rs-hub-shimmer-body" {
+                        div class="rs-hub-shimmer-top" {
+                            span class="rs-shimmer-pill" style="width:3.6rem;height:1.05rem;" {}
+                            span class="rs-shimmer-line" style=(format!("width:{title_w}%;height:0.78rem;")) {}
+                            span class="rs-shimmer-pill" style="width:3.8rem;height:1.05rem;margin-left:auto;" {}
+                        }
+                        span class="rs-shimmer-line" style=(format!("width:{meta_w}%;height:0.64rem;")) {}
+                        div class="rs-hub-shimmer-actions" {
+                            span class="rs-shimmer-pill" style="width:3.4rem;height:1.2rem;" {}
+                            span class="rs-shimmer-pill" style="width:3.2rem;height:1.2rem;" {}
+                        }
+                    }
                 }
             }
         }

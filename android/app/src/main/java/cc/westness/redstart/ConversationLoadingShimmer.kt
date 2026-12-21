@@ -360,3 +360,84 @@ internal fun AccountQuotaLoadingShimmer(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+internal fun AgentHubLoadingShimmer(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "agentHubShimmer")
+    val shift by transition.animateFloat(
+        initialValue = -320f,
+        targetValue = 980f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "agentHubShimmerShift",
+    )
+    val base = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.10f)
+    val highlight = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f)
+    val brush = Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(shift - 260f, 0f),
+        end = Offset(shift, 120f),
+    )
+    val rowShapes = listOf(
+        Pair(0.54f, 0.68f),
+        Pair(0.66f, 0.52f),
+        Pair(0.46f, 0.74f),
+        Pair(0.60f, 0.58f),
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("agentHubLoadingShimmer")
+            .semantics { contentDescription = "Loading Agent Hub" }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        rowShapes.forEach { (titleFraction, metaFraction) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    ShimmerBar(brush = brush, modifier = Modifier.size(12.dp), radiusDp = 999)
+                    ShimmerBar(brush = brush, modifier = Modifier.width(2.dp).height(34.dp), radiusDp = 999)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ShimmerBar(brush = brush, modifier = Modifier.width(46.dp).height(14.dp), radiusDp = 999)
+                        ShimmerBar(
+                            brush = brush,
+                            modifier = Modifier.weight(1f).fillMaxWidth(titleFraction).height(12.dp),
+                            radiusDp = 6,
+                        )
+                        ShimmerBar(brush = brush, modifier = Modifier.width(52.dp).height(14.dp), radiusDp = 999)
+                    }
+                    ShimmerBar(
+                        brush = brush,
+                        modifier = Modifier.fillMaxWidth(metaFraction).height(10.dp),
+                        radiusDp = 5,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ShimmerBar(brush = brush, modifier = Modifier.width(54.dp).height(20.dp), radiusDp = 999)
+                        ShimmerBar(brush = brush, modifier = Modifier.width(48.dp).height(20.dp), radiusDp = 999)
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        }
+    }
+}

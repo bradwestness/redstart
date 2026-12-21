@@ -4,9 +4,12 @@ import {
   closeAgentHub,
   handleAgentHubAction,
   isAgentHubShortcut,
+  refreshAgentHubPartial,
+  renderAgentHubLoadingShimmer,
   resetAgentHubForTest,
   submitAgentHubSteer,
 } from '@rs/agent_hub';
+import { makeMockDocument, makeMockEl, withBrowserEnv } from './test_env.ts';
 import { setEnvConfigForTest } from '@rs/dom';
 import { appHooks } from '@rs/state';
 
@@ -212,3 +215,64 @@ Deno.test('agent_hub fences stale fork completion after modal close or jump and 
     resetAgentHubForTest();
   }
 });
+
+Deno.test(
+  'agent_hub renders accessible loading shimmer on initial load and toggles is-loading on refresh',
+  async () => {
+    const shimmer = renderAgentHubLoadingShimmer();
+    assert(shimmer.includes('class="rs-hub-shimmer"'));
+    assert(shimmer.includes('role="status"'));
+    assert(shimmer.includes('aria-label="Loading Agent Hub"'));
+    assert(shimmer.includes('rs-hub-shimmer-row'));
+
+    const body = makeMockEl('div', 'rs-agent-hub-body');
+    const doc = makeMockDocument({ 'rs-agent-hub-body': body });
+    const origFetch = globalThis.fetch;
+    let resolveFetch!: (resp: Response) => void;
+    globalThis.fetch = (() =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })) as typeof fetch;
+
+    setEnvConfigForTest({ basePrefix: '', token: '' });
+    try {
+      await withBrowserEnv({ document: doc }, async () => {
+        resetAgentHubForTest();
+        const p1 = refreshAgentHubPartial('all');
+        assert(body.innerHTML.includes('rs-hub-shimmer'));
+        assertStrictEqual(body.classList.contains('is-loading'), true);
+
+        resolveFetch(
+          new Response(
+            '<div class="rs-agent-hub-content" data-active-count="2">loaded</div>',
+            { status: 200, headers: { 'Content-Type': 'text/html' } },
+          ),
+        );
+        assertStrictEqual(await p1, true);
+        assertStrictEqual(body.classList.contains('is-loading'), false);
+        assert(body.innerHTML.includes('loaded'));
+
+        // Simulate existing rendered content: second refresh preserves DOM and toggles is-loading.
+        const existing = makeMockEl('div');
+        existing.classList.add('rs-agent-hub-content');
+        body.appendChild(existing);
+        const p2 = refreshAgentHubPartial('active');
+        assertStrictEqual(body.classList.contains('is-loading'), true);
+        assert(!body.innerHTML.includes('rs-hub-shimmer'));
+
+        resolveFetch(
+          new Response(
+            '<div class="rs-agent-hub-content" data-active-count="1">refreshed</div>',
+            { status: 200, headers: { 'Content-Type': 'text/html' } },
+          ),
+        );
+        assertStrictEqual(await p2, true);
+        assertStrictEqual(body.classList.contains('is-loading'), false);
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+      setEnvConfigForTest(null);
+      resetAgentHubForTest();
+    }
+  },
+);

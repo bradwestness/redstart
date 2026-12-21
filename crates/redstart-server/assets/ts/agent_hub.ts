@@ -58,6 +58,34 @@ function setHubFeedback(message: string | null, isError = false): void {
   el.classList.toggle('is-error', isError);
 }
 
+export function renderAgentHubLoadingShimmer(): string {
+  const rows: ReadonlyArray<[number, number]> = [
+    [44, 62],
+    [56, 48],
+    [38, 70],
+    [50, 54],
+  ];
+  const rowHtml = rows.map(([titleW, metaW]) =>
+    '<div class="rs-hub-shimmer-row">' +
+    '<div class="rs-hub-shimmer-rail"><span class="rs-shimmer-dot"></span><span class="rs-hub-shimmer-track"></span></div>' +
+    '<div class="rs-hub-shimmer-body">' +
+    `<div class="rs-hub-shimmer-top"><span class="rs-shimmer-pill" style="width:3.6rem;height:1.05rem;"></span>` +
+    `<span class="rs-shimmer-line" style="width:${titleW}%;height:0.78rem;"></span>` +
+    `<span class="rs-shimmer-pill" style="width:3.8rem;height:1.05rem;margin-left:auto;"></span></div>` +
+    `<span class="rs-shimmer-line" style="width:${metaW}%;height:0.64rem;"></span>` +
+    '<div class="rs-hub-shimmer-actions"><span class="rs-shimmer-pill" style="width:3.4rem;height:1.2rem;"></span>' +
+    '<span class="rs-shimmer-pill" style="width:3.2rem;height:1.2rem;"></span></div>' +
+    '</div></div>'
+  ).join('');
+  return '<div class="rs-hub-shimmer" role="status" aria-label="Loading Agent Hub">' +
+    '<div class="rs-hub-shimmer-filters">' +
+    '<span class="rs-shimmer-pill" style="width:4.4rem;"></span>' +
+    '<span class="rs-shimmer-pill" style="width:4.8rem;"></span>' +
+    '<span class="rs-shimmer-pill" style="width:4.2rem;"></span>' +
+    '<span class="rs-shimmer-pill" style="width:4.4rem;"></span>' +
+    `</div>${rowHtml}</div>`;
+}
+
 export async function refreshAgentHubPartial(
   filter: AgentHubFilterKey = activeFilter,
 ): Promise<boolean> {
@@ -65,6 +93,11 @@ export async function refreshAgentHubPartial(
   const body = $('rs-agent-hub-body');
   if (!body) return false;
   const seq = ++loadSeq;
+  const hasContent = Boolean(body.querySelector?.('.rs-agent-hub-content'));
+  if (!hasContent) {
+    body.innerHTML = renderAgentHubLoadingShimmer();
+  }
+  body.classList?.add('is-loading');
   try {
     const resp = await fetch(buildAgentHubPartialUrl(filter, state.sessionId), {
       method: 'GET',
@@ -84,6 +117,8 @@ export async function refreshAgentHubPartial(
       setHubFeedback(`Failed to load Agent Hub: ${getErrorMessage(err)}`, true);
     }
     return false;
+  } finally {
+    if (seq === loadSeq) body.classList?.remove('is-loading');
   }
 }
 
