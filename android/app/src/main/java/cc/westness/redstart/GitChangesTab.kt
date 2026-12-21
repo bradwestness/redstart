@@ -32,6 +32,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
+import uniffi.redstart_core.CoreLspDiagnosticsSnapshot
 
 private const val CHANGES_TREE_VIEW_PREF_KEY = "changes_tree_view"
 
@@ -100,6 +101,7 @@ internal fun GitChangesTab(
     onOpenAllChanges: (String) -> Unit = {},
     tabState: GitChangesTabState = rememberGitChangesTabState(cwd = ""),
     gitActionsHost: GitActionsHost? = null,
+    workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
 ) {
     if (gitStatus == null) {
         Text(
@@ -178,6 +180,7 @@ internal fun GitChangesTab(
     val collapsedSections = tabState.collapsedSections
     val collapsedTreeDirs = tabState.collapsedTreeDirs
     val (stagedCount, hasUnstaged) = remember(displayStatus.files) { countChangeBuckets(displayStatus.files) }
+    val diagByPath = remember(workspaceDiagnostics) { WorkspaceDiagnosticsApi.byRelativePath(workspaceDiagnostics) }
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val addColor = gitChangeColor(GitChangeKind.ADDED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -263,6 +266,7 @@ internal fun GitChangesTab(
                 totalRemoved = displayStatus.files.sumOf { it.removed },
                 addColor = addColor,
                 delColor = delColor,
+                workspaceDiagnostics = workspaceDiagnostics,
             )
             GitChangesFilterToolbar(
                 query = filterQuery,
@@ -341,6 +345,7 @@ internal fun GitChangesTab(
                                             row = row,
                                             addColor = addColor,
                                             delColor = delColor,
+                                            fileDiagnostics = diagByPath[WorkspaceDiagnosticsApi.normalizePath(row.file.path)],
                                             onClick = { onOpenDiff(row.file.path) },
                                             trailingActions = gitActionsHost?.let { host ->
                                                 {
@@ -375,6 +380,7 @@ internal fun GitChangesTab(
                                         displayStatus = statusForChangeSection(file, section.key),
                                         addColor = addColor,
                                         delColor = delColor,
+                                        fileDiagnostics = diagByPath[WorkspaceDiagnosticsApi.normalizePath(file.path)],
                                         onClick = { onOpenDiff(file.path) },
                                         trailingActions = gitActionsHost?.let { host ->
                                             {

@@ -341,6 +341,10 @@ object SessionHistoryReconciler {
         )
     }
 
+    fun withWorkspaceCwd(current: RedstartUiState, targetCwd: String): RedstartUiState =
+        if (targetCwd == current.cwd) current
+        else current.copy(cwd = targetCwd, workspaceDiagnostics = null)
+
     fun rollbackSessionSelection(
         current: RedstartUiState,
         previousState: RedstartUiState,
@@ -348,6 +352,7 @@ object SessionHistoryReconciler {
     ): RedstartUiState = current.copy(
         sessionId = previousState.sessionId,
         cwd = previousState.cwd,
+        workspaceDiagnostics = previousState.workspaceDiagnostics,
         items = previousState.items,
         isLoadingSession = false,
         planSteps = previousState.planSteps,
@@ -374,6 +379,7 @@ object SessionHistoryReconciler {
         bannerMessage: String? = null,
     ): RedstartUiState = current.copy(
         cwd = cwd,
+        workspaceDiagnostics = if (cwd != current.cwd) null else current.workspaceDiagnostics,
         sessionId = sessionId,
         sessions = sessions,
         sessionCatalogMeta = current.sessionCatalogMeta + (

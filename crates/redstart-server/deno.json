@@ -85,6 +85,7 @@
     "@rs/dynamic_panels": "./assets/ts/dynamic_panels.ts",
     "@rs/inspector": "./assets/ts/inspector.ts",
     "@rs/inspector_files": "./assets/ts/inspector_files.ts",
+    "@rs/lsp_badges": "./assets/ts/lsp_badges.ts",
     "@rs/schedules_cron": "./assets/ts/schedules_cron.ts",
     "@rs/schedules": "./assets/ts/schedules.ts",
     "@rs/tts": "./assets/ts/tts.ts",

@@ -329,8 +329,10 @@ object SessionHostApi {
         if (current.sessionId != snapshot.sessionId) return current
         val items = appendLiveDeltas(snapshot.items, liveDeltas)
         val nextUsage = current.sessionUsage ?: snapshot.usage
+        val nextCwd = snapshot.cwd?.takeIf { it.isNotBlank() } ?: current.cwd
         return current.copy(
-            cwd = snapshot.cwd?.takeIf { it.isNotBlank() } ?: current.cwd,
+            cwd = nextCwd,
+            workspaceDiagnostics = if (nextCwd != current.cwd) null else current.workspaceDiagnostics,
             items = items,
             isLoadingSession = false,
             planSteps = if (livePlan.isNotEmpty()) livePlan else snapshot.plan,

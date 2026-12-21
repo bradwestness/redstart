@@ -112,6 +112,7 @@ mod tests {
             waits: None,
             correlation: None,
             mesh: None,
+            lsp: None,
         }
     }
 

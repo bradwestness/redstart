@@ -71,6 +71,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "inspector",
     "inspector_files",
     "interactive_state",
+    "lsp_badges",
     "markdown",
     "markdown_extras",
     "markdown_inline",

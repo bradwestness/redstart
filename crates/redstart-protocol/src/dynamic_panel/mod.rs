@@ -142,6 +142,7 @@ pub enum PanelLiveSourceKind {
     GpuProcesses,
     HomelabServices,
     RunDag,
+    LspDiagnostics,
 }
 
 impl PanelLiveSourceKind {
@@ -154,6 +155,7 @@ impl PanelLiveSourceKind {
             Self::GpuProcesses => "gpu_processes",
             Self::HomelabServices => "homelab_services",
             Self::RunDag => "run_dag",
+            Self::LspDiagnostics => "lsp_diagnostics",
         }
     }
 }

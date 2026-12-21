@@ -200,6 +200,7 @@ private fun WorkspaceSheetHost(
         files = state.workspaceFiles,
         fileQuery = state.workspaceFileQuery,
         hostStats = state.hostStats,
+        workspaceDiagnostics = state.workspaceDiagnostics,
         activePreview = state.activeFilePreview,
         loadingPreviewTitle = state.loadingFilePreviewTitle,
         previewError = state.filePreviewError,

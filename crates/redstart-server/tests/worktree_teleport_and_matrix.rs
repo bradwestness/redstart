@@ -567,6 +567,7 @@ async fn teleport_and_matrix_enforce_sandbox_caps_sha256_hop_limits_and_mcp_appr
         waits: None,
         correlation: None,
         mesh: None,
+        lsp: None,
     };
     let call = json!({
         "jsonrpc": "2.0",

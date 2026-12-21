@@ -43,6 +43,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "matrix_verify",
     "encrypted_pty",
     "dynamic_panels",
+    "lsp_intelligence",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

@@ -30,6 +30,7 @@ internal class WorkspaceInspectorCoordinator(
 ) {
     private val jobsLock = Any()
     private var refreshJob: Job? = null
+    private var diagnosticsJob: Job? = null
     private var fileSearchJob: Job? = null
     private var previewJob: Job? = null
     private var schedulesJob: Job? = null
@@ -40,6 +41,7 @@ internal class WorkspaceInspectorCoordinator(
             slots.resetHost()
             buildList {
                 refreshJob?.let(::add); refreshJob = null
+                diagnosticsJob?.let(::add); diagnosticsJob = null
                 fileSearchJob?.let(::add); fileSearchJob = null
                 previewJob?.let(::add); previewJob = null
                 schedulesJob?.let(::add); schedulesJob = null
@@ -97,31 +99,25 @@ internal class WorkspaceInspectorCoordinator(
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY, block = block)
         val prev = synchronized(jobsLock) {
             if (!slots.isHostCurrent(expectedGen) || expectedEpoch != currentEpoch()) {
-                job.cancel()
-                return false
+                job.cancel(); return false
             }
             swapSlot(job)
         }
-        prev?.cancel()
-        job.start()
-        return true
+        prev?.cancel(); job.start(); return true
     }
 
     private fun launchScheduleMutation(expectedGen: Long, expectedEpoch: Long, block: suspend () -> Unit): Boolean {
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { block() }
         val registered = synchronized(jobsLock) {
             if (!slots.isHostCurrent(expectedGen) || expectedEpoch != currentEpoch()) {
-                job.cancel()
-                false
+                job.cancel(); false
             } else {
-                scheduleMutationJobs.add(job)
-                true
+                scheduleMutationJobs.add(job); true
             }
         }
         if (!registered) return false
         job.invokeOnCompletion { synchronized(jobsLock) { scheduleMutationJobs.remove(job) } }
-        job.start()
-        return true
+        job.start(); return true
     }
 
     private fun isStateCurrent(cur: RedstartUiState, reqEpoch: Long, reqHostId: String, reqUrl: String): Boolean =
@@ -135,13 +131,8 @@ internal class WorkspaceInspectorCoordinator(
     private fun setLoadingIfCurrent(gen: Long, myEpoch: Long, reqHostId: String, reqUrl: String): Boolean {
         var applied = false
         state.update { cur ->
-            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || !slots.isHostCurrent(gen)) {
-                applied = false
-                cur
-            } else {
-                applied = true
-                cur.copy(workspaceLoading = true)
-            }
+            if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || !slots.isHostCurrent(gen)) cur
+            else { applied = true; cur.copy(workspaceLoading = true) }
         }
         return applied
     }
@@ -199,6 +190,19 @@ internal class WorkspaceInspectorCoordinator(
         if (!launched) {
             state.update { cur ->
                 if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) cur.copy(workspaceLoading = false) else cur
+            }
+        } else {
+            refreshDiagnosticsAsync(gen, myEpoch, reqUrl, reqToken, reqHostId, reqCwd)
+        }
+    }
+
+    private fun refreshDiagnosticsAsync(gen: Long, myEpoch: Long, reqUrl: String, reqToken: String?, reqHostId: String, reqCwd: String) {
+        launchSingleJob(gen, myEpoch, { next -> diagnosticsJob.also { diagnosticsJob = next } }) {
+            val diag = WorkspaceDiagnosticsApi.fetch(reqUrl, reqToken, reqCwd) ?: return@launchSingleJob
+            if (!isActive) return@launchSingleJob
+            state.update { cur ->
+                if (!isStateCurrent(cur, myEpoch, reqHostId, reqUrl) || cur.cwd != reqCwd) cur
+                else cur.copy(workspaceDiagnostics = diag)
             }
         }
     }

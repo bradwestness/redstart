@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import uniffi.redstart_core.CoreLspDiagnosticsSnapshot
+import uniffi.redstart_core.CoreLspFileDiagnostics
 
 @Composable
 internal fun GitChangesBranchHeader(
@@ -244,6 +246,7 @@ internal fun GitChangeSectionHeader(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun GitChangesSummaryBar(
     fileCount: Int,
@@ -251,6 +254,7 @@ internal fun GitChangesSummaryBar(
     totalRemoved: Int,
     addColor: Color,
     delColor: Color,
+    workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -272,11 +276,12 @@ internal fun GitChangesSummaryBar(
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (totalAdded > 0 || totalRemoved > 0) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LspWorkspaceSummaryBadges(diagnostics = workspaceDiagnostics)
+                if (totalAdded > 0 || totalRemoved > 0) {
                     if (totalAdded > 0) {
                         Text("+$totalAdded", style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = addColor)
                     }
@@ -338,12 +343,14 @@ internal fun GitChangeTreeDirRow(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 internal fun GitChangeTreeFileRow(
     row: ChangedTreeRow.FileRow,
     addColor: Color,
     delColor: Color,
     onClick: () -> Unit,
+    fileDiagnostics: CoreLspFileDiagnostics? = null,
     trailingActions: (@Composable () -> Unit)? = null,
 ) {
     val isDeleted = classifyGitStatus(row.displayStatus) == GitChangeKind.DELETED
@@ -368,6 +375,7 @@ internal fun GitChangeTreeFileRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        LspFileDiagnosticBadges(fileDiag = fileDiagnostics)
         GitFileStatTrailing(file = row.file, addColor = addColor, delColor = delColor)
         trailingActions?.invoke()
     }
@@ -381,6 +389,7 @@ internal fun GitChangeFileRow(
     addColor: Color,
     delColor: Color,
     onClick: () -> Unit,
+    fileDiagnostics: CoreLspFileDiagnostics? = null,
     trailingActions: (@Composable () -> Unit)? = null,
 ) {
     val isDeleted = classifyGitStatus(displayStatus) == GitChangeKind.DELETED
@@ -412,6 +421,7 @@ internal fun GitChangeFileRow(
                 )
             }
         }
+        LspFileDiagnosticBadges(fileDiag = fileDiagnostics)
         GitFileStatTrailing(file = file, addColor = addColor, delColor = delColor)
         trailingActions?.invoke()
     }

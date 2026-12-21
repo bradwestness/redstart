@@ -4,6 +4,7 @@ import cc.westness.redstart.ui.theme.ThemePreference
 import uniffi.redstart_core.AgentCapabilitiesInfo
 import uniffi.redstart_core.AuthMethodInfo
 import uniffi.redstart_core.ConfigOptionInfo
+import uniffi.redstart_core.CoreLspDiagnosticsSnapshot
 import uniffi.redstart_core.CoreSessionPanel
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.PromptResourceAttachment
@@ -125,6 +126,7 @@ data class RedstartUiState(
     val gitHistoryPath: String? = null,
     val workspaceFiles: List<String> = emptyList(),
     val workspaceFileQuery: String = "",
+    val workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     val hostStats: HostStatsUi? = null,
     val activeFilePreview: FilePreviewUi? = null,
     val loadingFilePreviewTitle: String? = null,

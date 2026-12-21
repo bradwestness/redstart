@@ -44,6 +44,7 @@ pub(crate) struct RouterState {
     pub(crate) matrix_runs: crate::fleet_matrix::MatrixRunStore,
     pub(crate) remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry,
     pub(crate) pty_registry: crate::pty_registry::PtySessionRegistry,
+    pub(crate) lsp: Arc<crate::lsp_manager::LspManager>,
     pub(crate) _mesh_refresh: std::sync::Arc<crate::mesh_registry::MeshRefreshHandle>,
 }
 
@@ -98,6 +99,24 @@ pub(crate) fn init_router_state_with_auth(
     uploads_dir: Option<PathBuf>,
     tailscale_auth: crate::auth::TailscaleAuthConfig,
     start_mesh_refresh: bool,
+) -> RouterState {
+    init_router_state_with_lsp(
+        state,
+        db_override,
+        uploads_dir,
+        tailscale_auth,
+        start_mesh_refresh,
+        Arc::new(crate::lsp_manager::LspManager::new()),
+    )
+}
+
+pub(crate) fn init_router_state_with_lsp(
+    state: AppState,
+    db_override: Option<ServerDb>,
+    uploads_dir: Option<PathBuf>,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+    start_mesh_refresh: bool,
+    lsp: Arc<crate::lsp_manager::LspManager>,
 ) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(256);
     let db = Arc::new(OnceCell::new_with(db_override));
@@ -183,6 +202,7 @@ pub(crate) fn init_router_state_with_auth(
         matrix_runs: crate::fleet_matrix::MatrixRunStore::default(),
         remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry::default(),
         pty_registry: crate::pty_registry::PtySessionRegistry::new(),
+        lsp,
         _mesh_refresh: Arc::new(mesh_refresh),
     }
 }

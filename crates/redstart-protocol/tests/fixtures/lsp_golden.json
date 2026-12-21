@@ -1,0 +1,29 @@
+{
+  "language_cases": [
+    { "path": "crates/redstart-server/src/lib.rs", "expected": "rust" },
+    { "path": "assets/ts/dynamic_panels.ts", "expected": "typescript" },
+    { "path": "scripts/review_loop.py", "expected": "python" },
+    { "path": "android/MainActivity.kt", "expected": "kotlin" },
+    { "path": "cmd/main.go", "expected": "go" },
+    { "path": "README.md", "expected": null }
+  ],
+  "severity_filter_cases": [
+    { "raw": "error", "expected": "error" },
+    { "raw": "WARN", "expected": "warning" },
+    { "raw": "info", "expected": "info" },
+    { "raw": "hint", "expected": "hint" },
+    { "raw": "unknown", "expected": null }
+  ],
+  "uri_relative_cases": [
+    {
+      "uri": "file:///workspace/repo/src/main.rs",
+      "root": "/workspace/repo",
+      "expected": "src/main.rs"
+    },
+    {
+      "uri": "file:///workspace/repo/src/my%20file.ts",
+      "root": "/workspace/repo",
+      "expected": "src/my file.ts"
+    }
+  ]
+}

@@ -339,6 +339,7 @@ done"#,
             cwd: dir.path().to_string_lossy().into_owned(),
         }),
         mesh: None,
+        lsp: None,
     };
 
     // Post a shared_blackboard artifact under the prefix before joining.

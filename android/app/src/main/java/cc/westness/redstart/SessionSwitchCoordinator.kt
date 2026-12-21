@@ -180,9 +180,11 @@ internal class SessionSwitchCoordinator(
         rt.catalogRevTracker.beginSnapshotSession(session.id, expectedEpoch = myEpoch)
         rt.replayBuffer.begin(session.id)
         rt.state.update {
-            SessionHistoryReconciler.clearSessionAttention(it, session.id).clearUsage().copy(
+            SessionHistoryReconciler.withWorkspaceCwd(
+                SessionHistoryReconciler.clearSessionAttention(it, session.id).clearUsage(),
+                targetCwd,
+            ).copy(
                 sessionId = session.id,
-                cwd = targetCwd,
                 items = emptyList(),
                 isLoadingSession = true,
                 planSteps = emptyList(),
@@ -388,9 +390,8 @@ internal class SessionSwitchCoordinator(
                 committed = true
                 val sessions = mergeSessionsPreservingActive(state.sessions, state.sessions, forkedId, targetCwd)
                 val next = if (sameSession) {
-                    state.withBanner("Forked session").copy(
+                    SessionHistoryReconciler.withWorkspaceCwd(state.withBanner("Forked session"), targetCwd).copy(
                         sessionId = forkedId,
-                        cwd = targetCwd,
                         sessions = sessions,
                         isLoadingSession = false,
                         isGenerating = false,

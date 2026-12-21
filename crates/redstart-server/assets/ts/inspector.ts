@@ -37,6 +37,7 @@ import {
   renderFilesPanel,
   resetInspectorFilesForTest,
 } from '@rs/inspector_files';
+import { resetLspBadgesForTest, syncLspDiagnosticsBadges } from '@rs/lsp_badges';
 import { renderSlashPopup } from '@rs/mentions';
 import * as ps from '@rs/panel_store';
 import { appHooks, state } from '@rs/state';
@@ -222,6 +223,7 @@ export function syncGitStatusFromChangesDom(
   state.gitStatus = { is_repo: true, files: items };
   renderChangesPill();
   maybeRenderFilesPanel();
+  if (items.length > 0) void syncLspDiagnosticsBadges(changesPanel, state.cwd);
 }
 function invalidatePendingChangesHtmx(panel?: HTMLElement | null): void {
   ps.dispatchPanelAction({ type: 'inspector_panel_bumped', tab: 'changes' });
@@ -382,6 +384,7 @@ export function resetInspectorForTest(): void {
   resetChangesPollForTest();
   resetInspectorFilesForTest();
   resetDynamicPanelsForTest();
+  resetLspBadgesForTest();
 }
 
 appHooks.loadHtmxPanel = loadHtmxPanel;

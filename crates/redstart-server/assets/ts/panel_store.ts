@@ -6,6 +6,7 @@ export const PANEL_EFFECT_SLOTS = {
   WS_FILES: 'ws-files',
   CHANGES_POLL: 'changes-poll',
   DYNAMIC_PANELS_BADGE: 'dynamic-panels-badge',
+  LSP_DIAGNOSTICS: 'lsp-diagnostics',
   SERVER_UPDATE_BG: 'server-update-bg',
   SERVER_UPDATE_RESTART: 'server-update-restart',
 } as const;
