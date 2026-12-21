@@ -88,6 +88,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "nudges",
     "panel_resizers",
     "panel_store",
+    "panels_strip",
     "phase3",
     "phase3_composer",
     "plan",

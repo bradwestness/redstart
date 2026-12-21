@@ -373,6 +373,10 @@ fun RedstartApp(
                                 .trackComposerKeyboardBounds(keyboardDismissState),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            DynamicPanelsStrip(
+                                panels = state.sessionPanels,
+                                onOpenPanel = { pid -> vm.refreshSessionPanels(); modals.openWorkspace(4, pid) },
+                            )
                             ComposerDock(
                                 state = state,
                                 vm = vm,

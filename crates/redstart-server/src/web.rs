@@ -245,6 +245,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-plan-bar" id="rs-plan-bar" hidden {}
+                        div class="rs-panels-strip" id="rs-panels-strip" hidden {}
 
                         footer class="rs-composer-dock" {
                             div class="rs-live-progress" id="rs-live-progress" hidden {}

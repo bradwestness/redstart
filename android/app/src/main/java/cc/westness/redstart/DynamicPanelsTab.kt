@@ -3,15 +3,17 @@ package cc.westness.redstart
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountTree
@@ -37,7 +39,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -97,6 +98,8 @@ internal fun mapPanelIcon(name: String): ImageVector = when (name) {
 @Composable
 internal fun DynamicPanelsTab(
     panels: List<CoreSessionPanel>,
+    focusPanelId: String? = null,
+    onConsumeFocusPanel: () -> Unit = {},
     onRefresh: () -> Unit,
     onToggleChecklist: (panelId: String, checklistId: String, itemId: String, checked: Boolean) -> Unit,
     onInvokeAction: (panelId: String, actionId: String, value: String?) -> Unit,
@@ -106,8 +109,23 @@ internal fun DynamicPanelsTab(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var pendingConfirm by remember { mutableStateOf<PendingPanelActionConfirm?>(null) }
+    var highlightedPanelId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
     val latestRefresh by rememberUpdatedState(onRefresh)
+    val latestConsumeFocus by rememberUpdatedState(onConsumeFocusPanel)
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(focusPanelId, panels) {
+        val targetId = focusPanelId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val idx = panels.indexOfFirst { it.panelId == targetId }
+        if (idx >= 0) {
+            listState.animateScrollToItem(idx)
+            highlightedPanelId = targetId
+            latestConsumeFocus()
+            delay(1800L)
+            if (highlightedPanelId == targetId) highlightedPanelId = null
+        }
+    }
 
     LaunchedEffect(panels) {
         val pending = pendingConfirm
@@ -159,38 +177,36 @@ internal fun DynamicPanelsTab(
         return
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        panels.forEach { panel ->
-            key(panel.sessionId, panel.panelId) {
-                DynamicPanelCard(
-                    panel = panel,
-                    onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
-                    onToggleChecklist = { cid, iid, checked -> onToggleChecklist(panel.panelId, cid, iid, checked) },
-                    onTriggerAction = { actionId, value, confirmPrompt, onDispatched ->
-                        if (!confirmPrompt.isNullOrBlank()) {
-                            pendingConfirm = PendingPanelActionConfirm(
-                                sessionId = panel.sessionId,
-                                panelId = panel.panelId,
-                                actionId = actionId,
-                                prompt = confirmPrompt,
-                                value = value,
-                                onDispatched = onDispatched,
-                            )
-                        } else {
-                            onInvokeAction(panel.panelId, actionId, value)
-                            onDispatched?.invoke()
-                        }
-                    },
-                    onDismiss = { onDismissPanel(panel.panelId) },
-                    onOpenFile = onOpenFile,
-                )
-            }
+        items(panels, key = { "${it.sessionId}:${it.panelId}" }) { panel ->
+            DynamicPanelCard(
+                panel = panel,
+                highlighted = highlightedPanelId == panel.panelId,
+                onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+                onToggleChecklist = { cid, iid, checked -> onToggleChecklist(panel.panelId, cid, iid, checked) },
+                onTriggerAction = { actionId, value, confirmPrompt, onDispatched ->
+                    if (!confirmPrompt.isNullOrBlank()) {
+                        pendingConfirm = PendingPanelActionConfirm(
+                            sessionId = panel.sessionId,
+                            panelId = panel.panelId,
+                            actionId = actionId,
+                            prompt = confirmPrompt,
+                            value = value,
+                            onDispatched = onDispatched,
+                        )
+                    } else {
+                        onInvokeAction(panel.panelId, actionId, value)
+                        onDispatched?.invoke()
+                    }
+                },
+                onDismiss = { onDismissPanel(panel.panelId) },
+                onOpenFile = onOpenFile,
+            )
         }
     }
 }
@@ -226,6 +242,7 @@ private fun DynamicPanelsEmptyState() {
 @Composable
 private fun DynamicPanelCard(
     panel: CoreSessionPanel,
+    highlighted: Boolean = false,
     onCopyText: (String) -> Unit,
     onToggleChecklist: (checklistId: String, itemId: String, checked: Boolean) -> Unit,
     onTriggerAction: PanelActionTrigger,
@@ -235,7 +252,10 @@ private fun DynamicPanelCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            width = if (highlighted) 2.dp else 1.dp,
+            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(

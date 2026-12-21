@@ -3,6 +3,16 @@ import { apiGet, apiPost, authHeaders } from '@rs/api';
 import { $, getBasePrefix, getShellEl, isRecord } from '@rs/dom';
 import { abortActiveHostXhr, type HtmxPanelElement } from '@rs/host_stats';
 import * as ps from '@rs/panel_store';
+import {
+  bindPanelsStripEvents,
+  consumePendingPanelFocus,
+  extractPanelStripItemsFromDeck,
+  extractPanelStripItemsFromJson,
+  focusDynamicPanelCard,
+  renderPanelsStrip,
+  resetPanelsStripForTest,
+  setPendingPanelFocus,
+} from '@rs/panels_strip';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { previewFile } from '@rs/viewer';
 
@@ -193,6 +203,7 @@ export async function syncDynamicPanelsForSession(): Promise<void> {
   ps.panelEffects.cancel(ps.PANEL_EFFECT_SLOTS.DYNAMIC_PANELS_BADGE);
   if (!sid) {
     setPanelsBadgeCount(0);
+    renderPanelsStrip([]);
     stopLivePoll();
     if (state.inspectorTab === 'panels') requestDynamicPanelsPartial(true);
     return;
@@ -211,6 +222,7 @@ export async function syncDynamicPanelsForSession(): Promise<void> {
       if (!ctx.isCurrent() || (state.sessionId || '').trim() !== sid) return;
       const count = isRecord(res) && typeof res.count === 'number' ? res.count : 0;
       setPanelsBadgeCount(count);
+      renderPanelsStrip(extractPanelStripItemsFromJson(res));
     } catch { /* transient network error or abort; leave badge as-is */ }
   });
 }
@@ -420,6 +432,12 @@ export function bindDynamicPanelsEvents(): void {
   const container = $('rs-inspector-panel-panels');
   if (!container) return;
   panelsBound = true;
+  bindPanelsStripEvents((panelId) => {
+    setPendingPanelFocus(panelId);
+    appHooks.openWorkspaceInspector(true);
+    appHooks.switchInspectorTab('panels');
+    if (!focusDynamicPanelCard(panelId)) requestDynamicPanelsPartial(true);
+  });
   container.addEventListener('click', (ev) => void handlePanelClick(ev));
   container.addEventListener('change', (ev) => void handlePanelChange(ev));
   container.addEventListener('input', (ev) => handlePanelInput(ev));
@@ -458,6 +476,8 @@ export function bindDynamicPanelsEvents(): void {
     state.inspectorPanelSigs.panels = expectedPanelsSig();
     const count = Number.parseInt(deck?.dataset.panelsCount || '0', 10);
     setPanelsBadgeCount(Number.isFinite(count) ? count : 0);
+    renderPanelsStrip(extractPanelStripItemsFromDeck(deck));
+    consumePendingPanelFocus();
     syncDynamicPanelsLivePolling();
   });
   if (!boundVisibilityDocs.has(document)) {
@@ -468,6 +488,7 @@ export function bindDynamicPanelsEvents(): void {
 
 export function resetDynamicPanelsForTest(): void {
   panelsBound = false;
+  resetPanelsStripForTest();
   stopLivePoll();
   lastKnownPanelCount = 0;
   panelsInFlight = false;

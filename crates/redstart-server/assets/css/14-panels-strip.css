@@ -1,0 +1,118 @@
+/* Collapsible pinned-panel chip strip above the composer & card focus highlight. */
+
+.rs-panels-strip {
+  width: min(
+    calc(100% - var(--rs-content-gutter) * 2 - var(--rs-timeline-gutter, 0px)),
+    var(--rs-content-max)
+  );
+  margin: 0 auto 0.45rem;
+  padding: 0.42rem 0.72rem;
+  border-radius: var(--rs-radius-md);
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  animation: rs-panel-in var(--rs-dur-med) var(--rs-ease) both;
+}
+
+.rs-panels-strip[hidden] {
+  display: none !important;
+}
+
+button.rs-panels-strip-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rs-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+button.rs-panels-strip-hdr:hover {
+  color: var(--rs-text);
+}
+
+.rs-panels-strip-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.rs-panels-strip-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--rs-muted);
+  transition: transform var(--rs-dur-fast) ease;
+}
+
+.rs-panels-strip:not(.is-collapsed) .rs-panels-strip-chev {
+  transform: rotate(90deg);
+}
+
+.rs-panels-strip-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+button.rs-panels-strip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  width: auto;
+  max-width: 240px;
+  margin: 0;
+  padding: 0.24rem 0.56rem;
+  border-radius: 6px;
+  border: 1px solid var(--rs-border);
+  background: color-mix(in srgb, var(--rs-bg) 55%, var(--rs-surface));
+  color: var(--rs-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color var(--rs-dur-fast) ease, background-color var(--rs-dur-fast) ease;
+}
+
+button.rs-panels-strip-chip:hover {
+  border-color: color-mix(in srgb, var(--rs-accent) 60%, var(--rs-border));
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
+}
+
+.rs-panels-strip-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--rs-accent);
+  flex-shrink: 0;
+}
+
+.rs-panels-strip-chip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rs-panels-strip-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--rs-accent);
+  flex-shrink: 0;
+}
+
+.rs-panel-card.is-highlighted {
+  border-color: var(--rs-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rs-accent) 28%, transparent);
+  transition: border-color var(--rs-dur-fast) ease, box-shadow var(--rs-dur-fast) ease;
+}

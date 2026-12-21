@@ -118,6 +118,9 @@ fn render_panel_card(panel: &SessionPanelRecord, dark: bool) -> Markup {
     html! {
         article class="rs-panel-card"
             data-panel-id=(panel.panel_id)
+            data-panel-title=(panel.title)
+            data-panel-icon=(panel.icon.as_str())
+            data-panel-live=(if panel.live_binding.is_some() { "true" } else { "false" })
             data-panel-rev=(panel.revision)
             data-panel-placement=(panel.placement.as_str()) {
             header class="rs-panel-card-hdr" {
