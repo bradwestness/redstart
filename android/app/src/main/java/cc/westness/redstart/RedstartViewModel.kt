@@ -51,6 +51,10 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     private val workspaceInspector = WorkspaceInspectorCoordinator(
         viewModelScope, _state, connectionEpoch::get, coreActor.domainSlots("inspector"), hostManager::updateHostMeta,
     )
+    private val panelsCoordinator = DynamicPanelsCoordinator(
+        viewModelScope, _state, connectionEpoch::get, coreActor.domainSlots("panels"),
+        onRefreshQueue = { sid -> sessionRefresher.refreshQueueForSession(sid) },
+    )
     internal val attentionCoordinator = AttentionInboxCoordinator(
         scope = viewModelScope,
         state = _state,
@@ -140,6 +144,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         silentSnapshotGate = silentSnapshotGate,
         hostManager = hostManager,
         workspaceInspector = workspaceInspector,
+        panelsCoordinator = panelsCoordinator,
         attentionCoordinator = attentionCoordinator,
         voiceCoordinator = voiceCoordinator,
         bgIndexer = bgIndexer,
@@ -264,7 +269,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         rt.connectJob?.cancel()
         rt.selectSessionJob?.cancel()
         silentSnapshotGate.cancelAndReset()
-        workspaceInspector.cancelAll(); gitActions.resetForHostChange()
+        workspaceInspector.cancelAll(); panelsCoordinator.resetForHostChange(); gitActions.resetForHostChange()
         attentionCoordinator.clear(); fleet.clear()
         hostManager.cancelDiscovery()
         rt.searchJob?.cancel()
@@ -439,7 +444,11 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     internal fun saveHostProfile(input: HostEditInput, connectAfter: Boolean = false): Boolean = settingsAndTriggers.saveHostProfile(input, connectAfter)
     fun deleteHostProfile(hostId: String) = settingsAndTriggers.deleteHostProfile(hostId)
 
-    fun refreshWorkspace() { gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(); worktrees.refreshAll() }
+    fun refreshWorkspace() { gitActions.invalidatePendingPoll(); workspaceInspector.refreshWorkspace(); panelsCoordinator.refreshPanels(); worktrees.refreshAll() }
+    fun refreshSessionPanels() = panelsCoordinator.refreshPanels()
+    fun togglePanelChecklist(panelId: String, checklistId: String, itemId: String, checked: Boolean) = panelsCoordinator.toggleChecklistItem(panelId, checklistId, itemId, checked)
+    fun invokePanelAction(panelId: String, actionId: String, value: String? = null) = panelsCoordinator.invokeAction(panelId, actionId, value)
+    fun dismissSessionPanel(panelId: String) = panelsCoordinator.dismissPanel(panelId)
     fun searchWorkspaceFiles(query: String) = workspaceInspector.searchWorkspaceFiles(query)
     fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
     suspend fun browseDirectories(path: String, hostId: String? = null): DirectoryListUi? = workspaceInspector.browseDirectories(path, hostId)

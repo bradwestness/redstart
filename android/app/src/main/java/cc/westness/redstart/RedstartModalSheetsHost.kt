@@ -255,6 +255,11 @@ private fun WorkspaceSheetHost(
         } else {
             null
         },
+        panels = state.sessionPanels,
+        onRefreshPanels = vm::refreshSessionPanels,
+        onTogglePanelChecklist = vm::togglePanelChecklist,
+        onInvokePanelAction = vm::invokePanelAction,
+        onDismissPanel = vm::dismissSessionPanel,
         onDismiss = { modals.showWorkspaceSheet = false },
     )
 }

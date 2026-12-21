@@ -186,6 +186,7 @@ internal fun ViewModelRuntime.refreshSessionsAndWorktrees(expectedEpoch: Long? =
 
 internal fun ViewModelRuntime.teardownActiveHostScopedResourcesLocked() {
     workspaceInspector.cancelAll()
+    panelsCoordinator.resetForHostChange()
     gitActions.resetForHostChange()
     worktrees.cancelAndReset()
     attentionCoordinator.clear()

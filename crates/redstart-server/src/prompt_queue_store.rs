@@ -234,8 +234,8 @@ pub async fn enqueue_prompt(
     Ok(rec)
 }
 
-async fn insert_record_bounded(
-    pool: &SqlitePool,
+async fn insert_record_bounded_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     rec: &QueuedPromptRecord,
     max_per_session: i64,
     max_global: i64,
@@ -250,21 +250,17 @@ async fn insert_record_bounded(
     ) {
         return Err(EnqueueError::PayloadTooLarge);
     }
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| EnqueueError::Db(e.into()))?;
     let session_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM queued_prompts WHERE session_id = ?1")
             .bind(&rec.session_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|e| EnqueueError::Db(e.into()))?;
     if session_count >= max_per_session {
         return Err(EnqueueError::SessionLimitReached);
     }
     let total_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queued_prompts")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| EnqueueError::Db(e.into()))?;
     if total_count >= max_global {
@@ -291,11 +287,48 @@ async fn insert_record_bounded(
         .bind(rec.created_at)
         .bind(rec.requeue_count)
         .bind(i64::from(rec.dispatched_once))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| EnqueueError::Db(e.into()))?;
+    Ok(())
+}
+
+async fn insert_record_bounded(
+    pool: &SqlitePool,
+    rec: &QueuedPromptRecord,
+    max_per_session: i64,
+    max_global: i64,
+    ignore_conflict: bool,
+) -> std::result::Result<(), EnqueueError> {
+    if !validate_queue_payload_bounds(
+        &rec.session_id,
+        &rec.agent_id,
+        &rec.cwd,
+        &rec.text,
+        &rec.blocks_json,
+    ) {
+        return Err(EnqueueError::PayloadTooLarge);
+    }
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| EnqueueError::Db(e.into()))?;
+    insert_record_bounded_in_tx(&mut tx, rec, max_per_session, max_global, ignore_conflict).await?;
     tx.commit().await.map_err(|e| EnqueueError::Db(e.into()))?;
     Ok(())
+}
+
+/// Inserts a prompt inside an existing `BEGIN IMMEDIATE` transaction while enforcing per-session,
+/// global, and payload-size caps atomically alongside caller mutations.
+pub(crate) async fn enqueue_prompt_bounded_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    input: &EnqueuePromptInput<'_>,
+    max_per_session: i64,
+    max_global: i64,
+) -> std::result::Result<QueuedPromptRecord, EnqueueError> {
+    let rec = build_record_from_input(input);
+    insert_record_bounded_in_tx(tx, &rec, max_per_session, max_global, false).await?;
+    Ok(rec)
 }
 
 /// Atomically checks per-session and global queue caps plus per-item payload size inside a single

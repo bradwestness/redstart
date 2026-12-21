@@ -262,6 +262,7 @@ internal class ConnectionSessionBootstrap(
         rt.refreshSessionsAndWorktrees(expectedEpoch = epoch)
         rt.gitActions.invalidatePendingPoll()
         rt.workspaceInspector.refreshWorkspace(expectedEpoch = epoch)
+        rt.panelsCoordinator.refreshPanels(expectedEpoch = epoch)
         rt.sessionRefresher.syncActiveTurns(expectedEpoch = epoch)
         rt.attentionCoordinator.refresh(expectedEpoch = epoch)
         rt.fleet.pullSyncedPrefsAsync()

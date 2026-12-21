@@ -307,6 +307,10 @@ fun RedstartApp(
                             },
                             onToggleUsage = { modals.showUsageSheet = !modals.showUsageSheet },
                             onToggleVoiceReplies = vm::toggleVoiceReplies,
+                            onOpenPanels = {
+                                vm.refreshSessionPanels()
+                                modals.openWorkspace(4)
+                            },
                             onToggleWorkspace = {
                                 if (modals.showWorkspaceSheet) {
                                     modals.showWorkspaceSheet = false

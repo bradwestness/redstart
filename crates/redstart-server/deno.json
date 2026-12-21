@@ -82,6 +82,7 @@
     "@rs/ws_messages": "./assets/ts/ws_messages.ts",
     "@rs/ws": "./assets/ts/ws.ts",
     "@rs/host_stats": "./assets/ts/host_stats.ts",
+    "@rs/dynamic_panels": "./assets/ts/dynamic_panels.ts",
     "@rs/inspector": "./assets/ts/inspector.ts",
     "@rs/inspector_files": "./assets/ts/inspector_files.ts",
     "@rs/schedules_cron": "./assets/ts/schedules_cron.ts",

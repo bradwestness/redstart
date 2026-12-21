@@ -1,0 +1,79 @@
+{
+  "panel_id_cases": [
+    { "id": "bench-scorecard", "valid": true },
+    { "id": "review_v2.1", "valid": true },
+    { "id": "  trimmed-ok  ", "valid": true },
+    { "id": "", "valid": false },
+    { "id": "bad/path", "valid": false },
+    { "id": "has space", "valid": false },
+    { "id": "panel?q=1", "valid": false }
+  ],
+  "sparkline_cases": [
+    {
+      "name": "empty",
+      "values": [],
+      "expected": []
+    },
+    {
+      "name": "single_point",
+      "values": [42.0],
+      "expected": []
+    },
+    {
+      "name": "constant_series",
+      "values": [5.0, 5.0, 5.0],
+      "expected": [
+        { "x": 0.0, "y": 0.5 },
+        { "x": 0.5, "y": 0.5 },
+        { "x": 1.0, "y": 0.5 }
+      ]
+    },
+    {
+      "name": "linear_ramp",
+      "values": [10.0, 20.0, 50.0],
+      "expected": [
+        { "x": 0.0, "y": 0.0 },
+        { "x": 0.5, "y": 0.25 },
+        { "x": 1.0, "y": 1.0 }
+      ]
+    }
+  ],
+  "action_prompt_cases": [
+    {
+      "panel_title": "Benchmarks",
+      "panel_id": "bench-1",
+      "action_id": "rerun",
+      "action_label": "Re-run failed",
+      "value": null,
+      "expected": "[Panel action: Benchmarks (`bench-1`) -> `rerun` (Re-run failed)]"
+    },
+    {
+      "panel_title": "Deploy",
+      "panel_id": "deploy",
+      "action_id": "target_env",
+      "action_label": "Environment",
+      "value": "staging",
+      "expected": "[Panel action: Deploy (`deploy`) -> `target_env` (Environment)]\nSelected/submitted value: staging"
+    }
+  ],
+  "checklist_prompt_cases": [
+    {
+      "panel_title": "PR Review",
+      "panel_id": "pr-review",
+      "checklist_id": "checks",
+      "item_id": "c1",
+      "item_label": "Verify auth boundary",
+      "checked": true,
+      "expected": "[Panel checklist update: PR Review (`pr-review`) -> `checks` / `c1` (Verify auth boundary) is now checked]"
+    },
+    {
+      "panel_title": "PR Review",
+      "panel_id": "pr-review",
+      "checklist_id": "checks",
+      "item_id": "c1",
+      "item_label": "Verify auth boundary",
+      "checked": false,
+      "expected": "[Panel checklist update: PR Review (`pr-review`) -> `checks` / `c1` (Verify auth boundary) is now unchecked]"
+    }
+  ]
+}

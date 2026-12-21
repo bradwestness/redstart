@@ -42,6 +42,9 @@ internal class RawNotificationDispatcher(
                 )
                 rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }
             }
+            is CoreRawNotification.PanelsChanged -> {
+                rt.panelsCoordinator.handlePanelsChanged(epoch, classified.sessionId, classified.reason)
+            }
             is CoreRawNotification.PhoneBridge -> handleRawPhoneBridge(epoch, classified.rawParamsJson)
             CoreRawNotification.Ignored -> Unit
         }

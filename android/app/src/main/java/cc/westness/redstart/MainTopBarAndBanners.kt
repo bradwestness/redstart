@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ internal fun RedstartTopBar(
     onOpenAttention: () -> Unit,
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
+    onOpenPanels: () -> Unit = {},
     onToggleWorkspace: () -> Unit,
 ) {
     TopAppBar(
@@ -85,6 +87,7 @@ internal fun RedstartTopBar(
                 onOpenAttention = onOpenAttention,
                 onToggleUsage = onToggleUsage,
                 onToggleVoiceReplies = onToggleVoiceReplies,
+                onOpenPanels = onOpenPanels,
                 onToggleWorkspace = onToggleWorkspace,
             )
         },
@@ -99,6 +102,7 @@ private fun RedstartTopBarActions(
     onOpenAttention: () -> Unit,
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
+    onOpenPanels: () -> Unit,
     onToggleWorkspace: () -> Unit,
 ) {
     if (state.isConnected || state.attentionInbox.counts.total > 0 || state.fleet.inboxTotalCount > 0) {
@@ -120,6 +124,7 @@ private fun RedstartTopBarActions(
             tint = if (state.voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    TopBarPanelsButton(state = state, onClick = onOpenPanels)
     if (state.isConnected) {
         IconButton(onClick = onToggleWorkspace) {
             Icon(
@@ -127,6 +132,28 @@ private fun RedstartTopBarActions(
                 contentDescription = if (showWorkspaceSheet) "Hide workspace panel" else "Show workspace panel",
                 tint = if (showWorkspaceSheet) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun TopBarPanelsButton(
+    state: RedstartUiState,
+    onClick: () -> Unit,
+) {
+    if (!state.isConnected || state.sessionPanels.isEmpty()) return
+    IconButton(onClick = onClick) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.Dashboard,
+                contentDescription = "Open dynamic panels (${state.sessionPanels.size})",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).size(10.dp),
+            ) {}
         }
     }
 }

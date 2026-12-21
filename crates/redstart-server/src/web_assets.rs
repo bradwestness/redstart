@@ -51,6 +51,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "diff_split",
     "diff_table",
     "dom",
+    "dynamic_panels",
     "effect_slots",
     "elicitation",
     "elicitation_card",

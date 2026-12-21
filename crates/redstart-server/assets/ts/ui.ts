@@ -10,6 +10,12 @@ import { initChangesPill } from '@rs/changes_pill';
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
 import { $, escapeHtml, getShellEl, isRecord, lucideSvg } from '@rs/dom';
+import {
+  bindDynamicPanelsEvents,
+  handlePanelsChangedAction,
+  requestDynamicPanelsPartial,
+  syncDynamicPanelsLivePolling,
+} from '@rs/dynamic_panels';
 import { initFleetCommandCenter, pushFleetPrefs, syncFleetPrefsFromHost } from '@rs/fleet';
 import { initFleetMatrixUi } from '@rs/fleet_matrix';
 import { handleFleetOpPhoneAction, syncPendingFleetOps } from '@rs/fleet_ops';
@@ -96,7 +102,10 @@ export function syncWorkspaceToggleIcon(skipPolling = false): void {
     btn.title = open ? 'Hide workspace panel' : 'Show workspace panel';
     btn.setAttribute('aria-label', btn.title);
   }
-  if (!skipPolling) hostStats.syncHostLivePolling();
+  if (!skipPolling) {
+    hostStats.syncHostLivePolling();
+    syncDynamicPanelsLivePolling();
+  }
 }
 
 export function openWorkspaceInspector(skipPolling = false): void {
@@ -121,6 +130,7 @@ export function applyThemePref(pref: string): void {
   );
   refreshAllSvgCardsForTheme();
   hostStats.refreshHostPanelForTheme();
+  if (state.inspectorTab === 'panels') requestDynamicPanelsPartial(true);
 }
 
 export function exportCurrentTranscript(): void {
@@ -172,7 +182,8 @@ export function handlePhoneBridgeAction(
   if (
     handleFleetOpPhoneAction(params) ||
     handleMcpHubPhoneAction(params) ||
-    handlePtyPhoneBridgeAction(params, showPhoneBridgeToast)
+    handlePtyPhoneBridgeAction(params, showPhoneBridgeToast) ||
+    handlePanelsChangedAction(params)
   ) return true;
   const label = typeof params.label === 'string' && params.label ? params.label : '';
   if (params.action === 'speak' && params.text) {
@@ -435,7 +446,7 @@ export function initWebUi(): void {
   webUiInitialized = true;
   const urlParams = new URLSearchParams(globalThis.location?.search ?? '');
   const initialTab = urlParams.get('tab');
-  if (initialTab && ['changes', 'files', 'history', 'host'].includes(initialTab)) {
+  if (initialTab && ['changes', 'files', 'history', 'host', 'panels'].includes(initialTab)) {
     state.inspectorTab = initialTab;
     $('rs-inspector-tabs')?.querySelectorAll<HTMLElement>('.rs-chip').forEach((c) =>
       c.classList.toggle('active', c.dataset.tab === initialTab)
@@ -473,6 +484,7 @@ export function initWebUi(): void {
   initSessionHandoffUi();
   initFleetMatrixUi();
   bindPrivateShell();
+  bindDynamicPanelsEvents();
   void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));

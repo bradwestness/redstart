@@ -16,7 +16,7 @@ use crate::workspace::{collect_host_stats, git_file_diff, git_status_summary};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MCP_LEGACY_PROTOCOL_VERSION: &str = "2024-11-05";
-const MCP_INSTRUCTIONS: &str = "You are running inside Redstart (a persistent local ACP host). Always prefer redstart-server's `save_schedule` / `list_schedules` for recurring or cron-scheduled tasks: they persist indefinitely on the host (no 7-day expiry), survive restarts, and notify the user's phone when ready — use them instead of built-in ephemeral session timers. Use `memory_search` / `memory_store` for shared cross-agent workstation notes, `homelab_services` / `host_stats` / `gpu_processes` for live host telemetry, and `notify_phone` / `send_file_to_phone` / `expose_preview` / `copy_to_phone_clipboard` / `speak_on_phone` / `suggest_terminal_command` for phone handoff.";
+const MCP_INSTRUCTIONS: &str = "You are running inside Redstart (a persistent local ACP host). Always prefer redstart-server's `save_schedule` / `list_schedules` for recurring or cron-scheduled tasks: they persist indefinitely on the host (no 7-day expiry), survive restarts, and notify the user's phone when ready — use them instead of built-in ephemeral session timers. Use `upsert_panel` / `remove_panel` / `list_panels` to pin declarative workspace panels (metrics, tables, interactive checklists, Mermaid diagrams, code snippets, action controls, or live host bindings) synced across the user's Web UI and Android app. Use `memory_search` / `memory_store` for shared cross-agent workstation notes, `homelab_services` / `host_stats` / `gpu_processes` for live host telemetry, and `notify_phone` / `send_file_to_phone` / `expose_preview` / `copy_to_phone_clipboard` / `speak_on_phone` / `suggest_terminal_command` for phone handoff.";
 
 /// Shared runtime services available to MCP tool handlers.
 pub struct McpContext<'a> {
@@ -358,6 +358,7 @@ fn tool_definitions() -> Value {
         crate::mcp_fleet::attach_host_param_to_tools(arr);
         arr.extend(crate::mcp_fleet::fleet_tool_definitions());
         arr.extend(crate::run_waits_mcp::durable_wait_tool_definitions());
+        arr.extend(crate::mcp_panels::panel_tool_definitions());
     }
     tools
 }
@@ -672,6 +673,9 @@ async fn dispatch_extension_tool(
     }
     if let Some(res) = crate::run_waits_mcp::try_call_durable_wait_tool(name, args, cwd, ctx).await
     {
+        return res;
+    }
+    if let Some(res) = crate::mcp_panels::try_call_panel_tool(name, args, ctx).await {
         return res;
     }
     Err(format!("unknown tool `{name}`"))

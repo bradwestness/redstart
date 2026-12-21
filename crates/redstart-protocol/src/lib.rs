@@ -1,6 +1,7 @@
 pub mod code_fold;
 pub mod diff_domain;
 pub mod diff_structured;
+pub mod dynamic_panel;
 mod elicitation;
 mod handshake;
 mod pairing;
@@ -16,7 +17,6 @@ mod tool_detail;
 pub mod unified_menu;
 mod usage;
 mod user_chunk;
-
 pub use elicitation::{
     ElicitationField, ElicitationOption, ElicitationPrompt, QueuedPromptSnapshotItem,
     build_elicitation_response, is_safe_elicitation_url, parse_elicitation_complete,
