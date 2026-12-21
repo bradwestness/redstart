@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use redstart_protocol::clamp_pty_dimensions;
+use redstart_protocol::pty_status::PtyStatusUpdate;
 use tokio::sync::mpsc;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -40,6 +41,7 @@ impl Drop for EphemeralRcDir {
 #[derive(Debug)]
 pub enum PtyOutputEvent {
     Data(Vec<u8>),
+    Status(PtyStatusUpdate),
     Exited(i32),
 }
 
@@ -250,12 +252,19 @@ fn spawn_pty_reader_thread(
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let clean_bytes = scrubber.filter_chunk(&buf[..n]);
+                        let status_events = scrubber.take_status_events();
                         buf[..n].zeroize();
                         if !clean_bytes.is_empty()
                             && tx.blocking_send(PtyOutputEvent::Data(clean_bytes)).is_err()
                         {
                             kill_and_reap_child(&mut child);
                             return;
+                        }
+                        for status in status_events {
+                            if tx.blocking_send(PtyOutputEvent::Status(status)).is_err() {
+                                kill_and_reap_child(&mut child);
+                                return;
+                            }
                         }
                     }
                 }

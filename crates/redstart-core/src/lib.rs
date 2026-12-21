@@ -12,6 +12,7 @@ mod markdown_inline_images;
 mod markdown_links;
 mod pty_client;
 mod pty_screen;
+mod raw_notification;
 #[cfg(test)]
 mod rpc_lifecycle_tests;
 mod timeline_reducer;
@@ -36,6 +37,7 @@ pub use markdown_inline_images::split_multiline_with_inline_images;
 pub use markdown_links::*;
 pub use pty_client::*;
 pub use pty_screen::*;
+pub use raw_notification::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once};

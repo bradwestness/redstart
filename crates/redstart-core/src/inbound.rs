@@ -12,7 +12,7 @@ use tracing::warn;
 use crate::inbound_responses::{
     InboundReply, extract_session_id, handle_response_frame, usage_to_event,
 };
-use crate::timeline_reducer::{ParsedInteractiveResolved, parse_interactive_resolved};
+use crate::raw_notification::{ParsedInteractiveResolved, parse_interactive_resolved};
 use crate::{
     AuthMethodInfo, ConfigOptionChoice, ConfigOptionInfo, ElicitationFieldInfo,
     ElicitationOptionInfo, MAX_FFI_ERROR_CHARS, MAX_FFI_RAW_NOTIFICATION_CHARS, McpServerConfig,

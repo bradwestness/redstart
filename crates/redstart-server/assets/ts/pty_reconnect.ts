@@ -7,9 +7,11 @@
  */
 
 import {
+  finishPtyHandshake,
   PTY_PROTOCOL_VERSION,
   type PtyCipher,
   type PtyClientHello,
+  type PtyFrame,
   type PtyHandshakeKeypair,
   type PtyServerHello,
   sanitizeSuggestedCommand,
@@ -20,12 +22,18 @@ export interface PtyResumeCreds {
   resumeToken: string;
 }
 
+export interface PtyTabHelloOptions {
+  label?: string;
+  persistent?: boolean;
+}
+
 export function buildPtyClientHello(
   localKp: PtyHandshakeKeypair,
   cols: number,
   rows: number,
   cwd: string,
   resumeCreds: PtyResumeCreds | null,
+  tabOpts?: PtyTabHelloOptions,
 ): PtyClientHello {
   return {
     type: 'client_hello',
@@ -35,6 +43,8 @@ export function buildPtyClientHello(
     cols,
     rows,
     ...(cwd ? { cwd } : {}),
+    ...(tabOpts?.label ? { label: tabOpts.label } : {}),
+    ...(tabOpts?.persistent ? { persistent: true } : {}),
     ...(resumeCreds
       ? { resume_session_id: resumeCreds.sessionId, resume_token: resumeCreds.resumeToken }
       : {}),
@@ -80,6 +90,11 @@ export function parsePtyServerHandshake(rawJson: string): ParsedServerHandshake 
       fingerprint: parsed.fingerprint,
       ...(parsed.resumed !== undefined ? { resumed: Boolean(parsed.resumed) } : {}),
       ...(typeof parsed.grace_secs === 'number' ? { grace_secs: parsed.grace_secs } : {}),
+      ...(typeof parsed.session_id === 'string' && parsed.session_id
+        ? { session_id: parsed.session_id }
+        : {}),
+      ...(typeof parsed.label === 'string' && parsed.label ? { label: parsed.label } : {}),
+      ...(parsed.persistent !== undefined ? { persistent: Boolean(parsed.persistent) } : {}),
     },
   };
 }
@@ -134,11 +149,45 @@ export interface PtyToastBridge {
   }): void;
 }
 
+export interface PtyTabsChangedNotification {
+  sessionId?: string;
+  label?: string;
+  status?: string | null;
+  detail?: string | null;
+  needsAttention: boolean;
+}
+
 export function dispatchPtyPhoneBridgeAction(
   params: Record<string, unknown>,
   showToast: PtyToastBridge,
-  onOpen: (opts: { cwd?: string; suggestedCommand: string; reason?: string }) => void,
+  onOpen: (
+    opts: { cwd?: string; suggestedCommand?: string; reason?: string; sessionId?: string },
+  ) => void,
+  onTabsChanged?: (info: PtyTabsChangedNotification) => void,
 ): boolean {
+  if (params.action === 'pty_tabs_changed') {
+    const info: PtyTabsChangedNotification = {
+      sessionId: typeof params.session_id === 'string' ? params.session_id : undefined,
+      label: typeof params.label === 'string' ? params.label : undefined,
+      status: typeof params.status === 'string' ? params.status : null,
+      detail: typeof params.detail === 'string' ? params.detail : null,
+      needsAttention: Boolean(params.needs_attention),
+    };
+    onTabsChanged?.(info);
+    if (info.needsAttention && info.sessionId) {
+      const title = info.status === 'error'
+        ? `Private Shell error${info.label ? `: ${info.label}` : ''}`
+        : `Private Shell needs input${info.label ? `: ${info.label}` : ''}`;
+      showToast({
+        icon: 'terminal',
+        title: title.slice(0, 80),
+        preview: (info.detail || 'Open Private Shell to inspect this tab.').slice(0, 180),
+        actionLabel: 'Open tab',
+        onAction: () => onOpen({ sessionId: info.sessionId }),
+      });
+    }
+    return true;
+  }
   if (params.action !== 'suggest_terminal_command' || typeof params.command !== 'string') {
     return false;
   }
@@ -205,6 +254,9 @@ export class PtyReconnectController {
 
   setCredentials(sessionId: string, resumeToken: string): void {
     if (!sessionId || !resumeToken) return;
+    if (this.creds && this.creds.sessionId !== sessionId) {
+      this.cancelPendingReconnect();
+    }
     this.creds = { sessionId, resumeToken };
   }
 
@@ -315,10 +367,118 @@ export class PtyReconnectController {
     return true;
   }
 
+  cancelPendingTimer(): void {
+    this.cancelTimer();
+  }
+
+  private cancelPendingReconnect(): void {
+    this.clearHandshakeTimeout();
+    this.cancelTimer();
+    this.attempt = 0;
+    this.disconnectedAt = null;
+    this.reconnecting = false;
+    this.pendingCallbacks = null;
+  }
+
   private cancelTimer(): void {
     if (this.timerId !== null) {
       clearTimeout(this.timerId);
       this.timerId = null;
     }
   }
+}
+
+export interface PtySocketSessionHooks {
+  isCurrent: () => boolean;
+  isResume: () => boolean;
+  getCipher: () => PtyCipher | null;
+  onHandshakeComplete: (hello: PtyServerHello, cipher: PtyCipher, fingerprint: string) => void;
+  onFrame: (frame: PtyFrame) => void;
+  onRetryableError: () => void;
+  onFatalError: (msg: string) => void;
+  onSocketError: () => void;
+  onSocketClosed: () => void;
+}
+
+export function bindPtySocketSession(
+  socket: WebSocket,
+  hello: PtyClientHello,
+  localKp: PtyHandshakeKeypair,
+  hooks: PtySocketSessionHooks,
+): void {
+  let handshakeReceived = false;
+  let handshakeComplete = false;
+  let recvChain: Promise<void> = Promise.resolve();
+
+  const errMsg = (err: unknown): string =>
+    err instanceof Error && err.message ? err.message : String(err || 'Unknown error');
+
+  socket.onopen = () => {
+    if (!hooks.isCurrent()) return;
+    socket.send(JSON.stringify(hello));
+  };
+
+  socket.onmessage = (ev: MessageEvent) => {
+    if (!hooks.isCurrent()) return;
+    if (typeof ev.data === 'string') {
+      if (handshakeReceived || handshakeComplete) {
+        hooks.onFatalError('Protocol violation');
+        return;
+      }
+      handshakeReceived = true;
+      const rawText = ev.data;
+      recvChain = recvChain.then(async () => {
+        if (!hooks.isCurrent()) return;
+        const parsed = parsePtyServerHandshake(rawText);
+        if (parsed.kind === 'session_expired' || parsed.kind === 'invalid') {
+          hooks.onFatalError(parsed.message);
+          return;
+        }
+        if (parsed.kind === 'error') {
+          if (hooks.isResume()) hooks.onRetryableError();
+          else hooks.onFatalError(parsed.message);
+          return;
+        }
+        const sh = parsed.hello;
+        const finished = await finishPtyHandshake(localKp, 'client', sh.pub_key, sh.salt);
+        if (!hooks.isCurrent()) {
+          finished.cipher.destroy();
+          return;
+        }
+        if (sh.fingerprint !== finished.fingerprint) {
+          finished.cipher.destroy();
+          hooks.onFatalError('Fingerprint mismatch');
+          return;
+        }
+        handshakeComplete = true;
+        hooks.onHandshakeComplete(sh, finished.cipher, finished.fingerprint);
+      }).catch((err) => {
+        if (hooks.isCurrent()) hooks.onFatalError(`E2EE failed: ${errMsg(err)}`);
+      });
+      return;
+    }
+
+    if (ev.data instanceof ArrayBuffer) {
+      const wire = new Uint8Array(ev.data);
+      recvChain = recvChain.then(async () => {
+        const activeCipher = hooks.getCipher();
+        if (!hooks.isCurrent() || !activeCipher) return;
+        const frame = await activeCipher.openFrame(wire);
+        if (hooks.isCurrent()) hooks.onFrame(frame);
+      }).catch((err) => {
+        if (hooks.isCurrent()) hooks.onFatalError(`Decrypt error: ${errMsg(err)}`);
+      });
+    }
+  };
+
+  socket.onerror = () => {
+    if (hooks.isCurrent()) hooks.onSocketError();
+  };
+
+  socket.onclose = () => {
+    if (!hooks.isCurrent()) return;
+    void recvChain.finally(() => {
+      if (hooks.isCurrent()) hooks.onSocketClosed();
+    });
+  };
 }

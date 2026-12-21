@@ -14,22 +14,19 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use redstart_protocol::{MAX_PTY_WIRE_FRAME_BYTES, clamp_pty_dimensions};
+use redstart_protocol::clamp_pty_dimensions;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio_tungstenite::connect_async_with_config;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use zeroize::{Zeroize, Zeroizing};
 
 use self::pty_reconnect::{
-    ReconnectSupervisorConfig, ResumeCreds, build_pty_ws_request, compute_grace_window,
-    run_supervised_pty_session,
+    CompletedHandshake, HandshakeTarget, PtyHandshakeError, ReconnectSupervisorConfig, ResumeCreds,
+    build_pty_ws_request, compute_grace_window, open_pty_websocket, run_supervised_pty_session,
 };
-use self::pty_transport::{PTY_CONNECT_TIMEOUT, perform_client_handshake};
+use self::pty_transport::perform_client_handshake;
 use crate::pty_screen::{PtyParserState, PtyScreenSnapshot};
-use crate::{MAX_FFI_ERROR_CHARS, RedstartError, ensure_rustls_provider, truncate_chars};
+use crate::{RedstartError, ensure_rustls_provider};
 
 const MAX_PTY_INPUT_CHUNK_BYTES: usize = 32 * 1024;
-const MAX_PTY_WS_MESSAGE_BYTES: usize = MAX_PTY_WIRE_FRAME_BYTES + 1024;
 pub(super) const PTY_OUTBOUND_CHANNEL_CAPACITY: usize = 128;
 const PTY_CLOSE_REAPER_DELAY: Duration = Duration::from_millis(350);
 
@@ -37,9 +34,11 @@ const PTY_CLOSE_REAPER_DELAY: Duration = Duration::from_millis(350);
 #[uniffi::export(callback_interface)]
 pub trait PtyEventListener: Send + Sync {
     fn on_connected(&self, shell: String, cwd: String, fingerprint: String);
+    fn on_tab_attached(&self, session_id: String, label: String, persistent: bool);
     fn on_reconnecting(&self, attempt: u32, reason: String);
     fn on_screen_updated(&self, snapshot: PtyScreenSnapshot);
     fn on_foreground_process_changed(&self, process: Option<String>);
+    fn on_program_status_changed(&self, status: Option<String>, detail: Option<String>);
     fn on_exited(&self, exit_code: i32);
     fn on_error(&self, message: String);
     fn on_closed(&self);
@@ -89,7 +88,7 @@ impl Drop for RedstartPtyClient {
         if let Ok(mut guard) = self.conn.lock()
             && let Some(active) = guard.take()
         {
-            graceful_close_connection(active);
+            graceful_close_connection(active, true);
         }
         self.clear_parser();
     }
@@ -121,114 +120,58 @@ impl RedstartPtyClient {
         })
     }
 
-    /// Connects to `/ws/pty`, completes the ephemeral ECDH handshake, and starts encrypted I/O
-    /// with automatic detach/resume reconnection on unexpected network interruptions.
+    /// Connects to `/ws/pty`, completes the ephemeral ECDH handshake, and starts encrypted I/O.
     pub async fn connect(&self) -> Result<(), RedstartError> {
+        self.connect_tab(None, false, None, None).await
+    }
+
+    /// Connects or attaches to a labeled, optionally persistent Private Shell tab (or resumes an
+    /// existing tab via `(resume_session_id, resume_token)` from cross-device handoff).
+    pub async fn connect_tab(
+        &self,
+        label: Option<String>,
+        persistent: bool,
+        resume_session_id: Option<String>,
+        resume_token: Option<String>,
+    ) -> Result<(), RedstartError> {
         let request = build_pty_ws_request(&self.url, self.token.as_deref())?;
         ensure_rustls_provider();
 
         let my_epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.reconnect_wake.notify_waiters();
-        self.abort_prior_connection(my_epoch);
+        self.abort_prior_connection(my_epoch, false);
 
         let mut ws_stream = open_pty_websocket(request).await?;
-
         if self.epoch.load(Ordering::SeqCst) != my_epoch {
             return Err(RedstartError::NotConnected);
         }
 
-        let (cols, rows) = self
-            .parser
-            .lock()
-            .map_or((80, 24), |guard| guard.dimensions());
-        let handshake =
-            perform_client_handshake(&mut ws_stream, cols, rows, self.cwd.clone(), None)
-                .await
-                .map_err(pty_transport::PtyHandshakeError::into_redstart_error)?;
+        let (cols, rows) = self.parser.lock().map_or((80, 24), |g| g.dimensions());
+        let resume = resume_session_id.zip(resume_token);
+        let handshake = perform_client_handshake(
+            &mut ws_stream,
+            cols,
+            rows,
+            HandshakeTarget {
+                cwd: self.cwd.clone(),
+                label,
+                persistent,
+                resume,
+            },
+        )
+        .await
+        .map_err(PtyHandshakeError::into_redstart_error)?;
 
         if self.epoch.load(Ordering::SeqCst) != my_epoch {
             return Err(RedstartError::NotConnected);
         }
+        self.finish_connect_setup(my_epoch, cols, rows, ws_stream, handshake)
+    }
 
-        self.clear_parser();
-
-        let (ws_tx, ws_rx) = ws_stream.split();
-        let (outbound_tx, outbound_rx) =
-            mpsc::channel::<PtyOutbound>(PTY_OUTBOUND_CHANNEL_CAPACITY);
-        let (start_tx, start_rx) = oneshot::channel::<()>();
-        let closed_notified = Arc::new(AtomicBool::new(false));
-        let conn_resume_creds = Arc::new(StdMutex::new(None));
-        let runtime_handle = tokio::runtime::Handle::current();
-
-        let supervisor_cfg = ReconnectSupervisorConfig {
-            url: self.url.clone(),
-            token: self.token.clone(),
-            cwd: self.cwd.clone(),
-            my_epoch,
-            epoch: Arc::clone(&self.epoch),
-            conn: Arc::clone(&self.conn),
-            parser: Arc::clone(&self.parser),
-            resume_creds: Arc::clone(&conn_resume_creds),
-            reconnect_wake: Arc::clone(&self.reconnect_wake),
-            listener: Arc::clone(&self.listener),
-            closed_notified: Arc::clone(&closed_notified),
-            lifecycle_mu: Arc::clone(&self.lifecycle_mu),
-            grace_window: compute_grace_window(handshake.grace_secs),
-        };
-        let task = tokio::spawn(run_supervised_pty_session(
-            start_rx,
-            ws_tx,
-            ws_rx,
-            outbound_rx,
-            handshake.cipher,
-            supervisor_cfg,
-        ));
-
-        let catchup_tx = outbound_tx.clone();
-        let closed_flag = Arc::clone(&closed_notified);
-        {
-            let Ok(mut guard) = self.conn.lock() else {
-                task.abort();
-                return Err(RedstartError::ConnectionFailed {
-                    reason: "internal PTY connection lock poisoned".to_owned(),
-                });
-            };
-            if self.epoch.load(Ordering::SeqCst) != my_epoch {
-                task.abort();
-                return Err(RedstartError::NotConnected);
-            }
-            *guard = Some(ActivePtyConnection {
-                epoch: my_epoch,
-                outbound_tx: Some(outbound_tx),
-                resume_creds: conn_resume_creds,
-                closed_notified,
-                runtime_handle,
-                task,
-            });
-        }
-
-        let (cur_cols, cur_rows) = self
-            .parser
-            .lock()
-            .map_or((cols, rows), |guard| guard.dimensions());
-        if (cur_cols, cur_rows) != (cols, rows) {
-            let _ = catchup_tx.try_send(PtyOutbound::Resize {
-                cols: cur_cols,
-                rows: cur_rows,
-            });
-        }
-
-        if !self.notify_connected(
-            my_epoch,
-            &closed_flag,
-            handshake.shell,
-            handshake.cwd,
-            handshake.fingerprint,
-        ) {
-            return Err(RedstartError::NotConnected);
-        }
-        let _ = start_tx.send(());
-        Ok(())
+    /// Detaches from the current PTY connection WITHOUT sending `PtyFrame::Close`, allowing a
+    /// persistent tab to remain running on the host while switching tabs or hiding the UI.
+    pub fn detach(&self) {
+        self.teardown_local(false);
     }
 
     /// Immediately wakes an in-progress reconnect backoff sleep (e.g., when network returns or
@@ -337,6 +280,12 @@ impl RedstartPtyClient {
     /// Named `disconnect` in the `UniFFI` surface because `close` collides with Kotlin's
     /// `AutoCloseable.close()` generated on every `UniFFI` object.
     pub fn disconnect(&self) {
+        self.teardown_local(true);
+    }
+}
+
+impl RedstartPtyClient {
+    fn teardown_local(&self, send_explicit_close: bool) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.reconnect_wake.notify_waiters();
         let prev = self.conn.lock().ok().and_then(|mut guard| guard.take());
@@ -344,9 +293,8 @@ impl RedstartPtyClient {
             .as_ref()
             .map(|active| Arc::clone(&active.closed_notified));
         if let Some(active) = prev {
-            graceful_close_connection(active);
+            graceful_close_connection(active, send_explicit_close);
         }
-
         self.clear_parser();
         if let Some(flag) = closed_flag {
             let _lifecycle = self.lifecycle_mu.lock();
@@ -355,9 +303,109 @@ impl RedstartPtyClient {
             }
         }
     }
-}
 
-impl RedstartPtyClient {
+    fn finish_connect_setup(
+        &self,
+        my_epoch: u64,
+        cols: u16,
+        rows: u16,
+        ws_stream: tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        handshake: CompletedHandshake,
+    ) -> Result<(), RedstartError> {
+        self.clear_parser();
+        let (ws_tx, ws_rx) = ws_stream.split();
+        let (outbound_tx, outbound_rx) =
+            mpsc::channel::<PtyOutbound>(PTY_OUTBOUND_CHANNEL_CAPACITY);
+        let (start_tx, start_rx) = oneshot::channel::<()>();
+        let closed_notified = Arc::new(AtomicBool::new(false));
+        let conn_resume_creds = Arc::new(StdMutex::new(None));
+        let runtime_handle = tokio::runtime::Handle::current();
+
+        let CompletedHandshake {
+            cipher,
+            shell,
+            cwd,
+            fingerprint,
+            grace_secs,
+            session_id,
+            label,
+            persistent,
+            ..
+        } = handshake;
+        let supervisor_cfg = ReconnectSupervisorConfig {
+            url: self.url.clone(),
+            token: self.token.clone(),
+            cwd: self.cwd.clone(),
+            my_epoch,
+            epoch: Arc::clone(&self.epoch),
+            conn: Arc::clone(&self.conn),
+            parser: Arc::clone(&self.parser),
+            resume_creds: Arc::clone(&conn_resume_creds),
+            reconnect_wake: Arc::clone(&self.reconnect_wake),
+            listener: Arc::clone(&self.listener),
+            closed_notified: Arc::clone(&closed_notified),
+            lifecycle_mu: Arc::clone(&self.lifecycle_mu),
+            grace_window: compute_grace_window(grace_secs),
+        };
+        let task = tokio::spawn(run_supervised_pty_session(
+            start_rx,
+            ws_tx,
+            ws_rx,
+            outbound_rx,
+            cipher,
+            supervisor_cfg,
+        ));
+        let catchup_tx = outbound_tx.clone();
+        let closed_flag = Arc::clone(&closed_notified);
+        {
+            let Ok(mut guard) = self.conn.lock() else {
+                task.abort();
+                return Err(RedstartError::ConnectionFailed {
+                    reason: "internal PTY connection lock poisoned".to_owned(),
+                });
+            };
+            if self.epoch.load(Ordering::SeqCst) != my_epoch {
+                task.abort();
+                return Err(RedstartError::NotConnected);
+            }
+            *guard = Some(ActivePtyConnection {
+                epoch: my_epoch,
+                outbound_tx: Some(outbound_tx),
+                resume_creds: conn_resume_creds,
+                closed_notified,
+                runtime_handle,
+                task,
+            });
+        }
+        let (cur_cols, cur_rows) = self.parser.lock().map_or((cols, rows), |g| g.dimensions());
+        if (cur_cols, cur_rows) != (cols, rows) {
+            let _ = catchup_tx.try_send(PtyOutbound::Resize {
+                cols: cur_cols,
+                rows: cur_rows,
+            });
+        }
+        let connected_ok = {
+            let _lifecycle = self.lifecycle_mu.lock();
+            if self.epoch.load(Ordering::SeqCst) == my_epoch && !closed_flag.load(Ordering::SeqCst)
+            {
+                self.listener.on_connected(shell.clone(), cwd, fingerprint);
+                if let Some(sid) = session_id {
+                    self.listener
+                        .on_tab_attached(sid, label.unwrap_or(shell), persistent);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if !connected_ok {
+            return Err(RedstartError::NotConnected);
+        }
+        let _ = start_tx.send(());
+        Ok(())
+    }
     /// Rust-side alias for [`Self::disconnect`].
     pub fn close(&self) {
         self.disconnect();
@@ -371,7 +419,7 @@ impl RedstartPtyClient {
             .ok_or(RedstartError::NotConnected)
     }
 
-    fn abort_prior_connection(&self, my_epoch: u64) {
+    fn abort_prior_connection(&self, my_epoch: u64, send_explicit_close: bool) {
         let prev = self.conn.lock().ok().and_then(|mut guard| {
             if guard.as_ref().is_some_and(|c| c.epoch < my_epoch) {
                 guard.take()
@@ -380,24 +428,7 @@ impl RedstartPtyClient {
             }
         });
         if let Some(active) = prev {
-            graceful_close_connection(active);
-        }
-    }
-
-    fn notify_connected(
-        &self,
-        my_epoch: u64,
-        closed_flag: &AtomicBool,
-        shell: String,
-        cwd: String,
-        fingerprint: String,
-    ) -> bool {
-        let _lifecycle = self.lifecycle_mu.lock();
-        if self.epoch.load(Ordering::SeqCst) == my_epoch && !closed_flag.load(Ordering::SeqCst) {
-            self.listener.on_connected(shell, cwd, fingerprint);
-            true
-        } else {
-            false
+            graceful_close_connection(active, send_explicit_close);
         }
     }
 
@@ -421,36 +452,7 @@ impl RedstartPtyClient {
     }
 }
 
-pub(super) async fn open_pty_websocket(
-    request: tokio_tungstenite::tungstenite::http::Request<()>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    RedstartError,
-> {
-    let mut ws_config = WebSocketConfig::default();
-    ws_config.max_message_size = Some(MAX_PTY_WS_MESSAGE_BYTES);
-    ws_config.max_frame_size = Some(MAX_PTY_WS_MESSAGE_BYTES);
-
-    match tokio::time::timeout(
-        PTY_CONNECT_TIMEOUT,
-        connect_async_with_config(request, Some(ws_config), false),
-    )
-    .await
-    {
-        Ok(Ok((ws_stream, _))) => Ok(ws_stream),
-        Ok(Err(err)) => Err(RedstartError::ConnectionFailed {
-            reason: truncate_chars(&err.to_string(), MAX_FFI_ERROR_CHARS),
-        }),
-        Err(_) => Err(RedstartError::ConnectionFailed {
-            reason: format!(
-                "PTY connection timed out after {} seconds",
-                PTY_CONNECT_TIMEOUT.as_secs()
-            ),
-        }),
-    }
-}
-
-fn graceful_close_connection(active: ActivePtyConnection) {
+fn graceful_close_connection(active: ActivePtyConnection, send_explicit_close: bool) {
     let ActivePtyConnection {
         outbound_tx,
         resume_creds,
@@ -461,7 +463,8 @@ fn graceful_close_connection(active: ActivePtyConnection) {
     if let Ok(mut creds) = resume_creds.lock() {
         creds.take();
     }
-    if let Some(tx) = outbound_tx
+    if send_explicit_close
+        && let Some(tx) = outbound_tx
         && tx.try_send(PtyOutbound::Close).is_ok()
     {
         runtime_handle.spawn(async move {

@@ -122,7 +122,25 @@ impl PtyHandshakeKeypair {
             cwd,
             resume_session_id: None,
             resume_token: None,
+            label: None,
+            persistent: None,
         }
+    }
+
+    /// Builds a `PtyClientHello` requesting a labeled, optionally persistent Private Shell tab.
+    #[must_use]
+    pub fn build_tab_client_hello(
+        &self,
+        cols: u16,
+        rows: u16,
+        cwd: Option<String>,
+        label: Option<String>,
+        persistent: bool,
+    ) -> PtyClientHello {
+        let mut hello = self.build_client_hello(cols, rows, cwd);
+        hello.label = label;
+        hello.persistent = Some(persistent);
+        hello
     }
 
     /// Builds a `PtyClientHello` requesting resumption of a detached PTY session with a fresh

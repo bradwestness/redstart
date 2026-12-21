@@ -58,6 +58,7 @@ internal class RedstartModalState(
     var showPrivateShell by mutableStateOf(false)
     var privateShellCwd by mutableStateOf<String?>(null)
     var privateShellSuggestion by mutableStateOf<PendingSuggestedTerminalCommand?>(null)
+    var privateShellSessionId by mutableStateOf<String?>(null)
     var unifiedFilters by mutableStateOf(UnifiedFilterState(tab = initialTab))
     var unifiedSnapshot by mutableStateOf<FleetSessionsSnapshotUi?>(null)
     var unifiedRefreshTick by mutableIntStateOf(0)
@@ -108,9 +109,14 @@ internal class RedstartModalState(
         showWorkspaceSheet = true
     }
 
-    fun openPrivateShell(cwd: String? = null, suggestion: PendingSuggestedTerminalCommand? = null) {
+    fun openPrivateShell(
+        cwd: String? = null,
+        suggestion: PendingSuggestedTerminalCommand? = null,
+        sessionId: String? = null,
+    ) {
         privateShellCwd = cwd ?: suggestion?.cwd
         privateShellSuggestion = suggestion
+        privateShellSessionId = sessionId?.takeIf { it.isNotBlank() }
         showWorkspaceSheet = false
         showPrivateShell = true
     }
@@ -135,6 +141,7 @@ internal class RedstartModalState(
         showMatrixSheet = false
         showPrivateShell = false
         privateShellSuggestion = null
+        privateShellSessionId = null
         showMcpHubSheet = false
     }
 
@@ -147,6 +154,7 @@ internal class RedstartModalState(
         showMatrixSheet = false
         showPrivateShell = false
         privateShellSuggestion = null
+        privateShellSessionId = null
         invalidatePendingUnifiedRefresh()
         catalogRevTracker.resetFleetRev()
         remoteMetaCoordinator.reset()

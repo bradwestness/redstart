@@ -284,7 +284,9 @@ fun RedstartApp(
                         pendingChatDownloadPath = modals.pendingChatDownloadPath,
                         onDismissChatDownload = { modals.pendingChatDownloadPath = null },
                         onConfirmChatDownload = triggerHostFileDownload,
-                        onOpenPrivateShell = modals::openPrivateShell,
+                        onOpenPrivateShell = { cwd, suggestion ->
+                            modals.openPrivateShell(cwd = cwd, suggestion = suggestion)
+                        },
                     )
                 }
                 Scaffold(
@@ -310,6 +312,9 @@ fun RedstartApp(
                             onOpenPanels = {
                                 vm.refreshSessionPanels()
                                 modals.openWorkspace(4)
+                            },
+                            onOpenPrivateShellTab = { sid ->
+                                modals.openPrivateShell(cwd = state.cwd, sessionId = sid)
                             },
                             onToggleWorkspace = {
                                 if (modals.showWorkspaceSheet) {
@@ -337,6 +342,9 @@ fun RedstartApp(
                             onOpenAttention = {
                                 vm.refreshAttentionInbox()
                                 modals.showAttentionSheet = true
+                            },
+                            onOpenPrivateShellTab = { sid ->
+                                modals.openPrivateShell(cwd = state.cwd, sessionId = sid)
                             },
                         )
                         RedstartModalSheetsHost(

@@ -44,6 +44,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "encrypted_pty",
     "dynamic_panels",
     "lsp_intelligence",
+    "pty_multi_tab_osc7501",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

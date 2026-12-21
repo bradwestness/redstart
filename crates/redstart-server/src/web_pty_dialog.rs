@@ -44,6 +44,7 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
                         strong { "Private Shell" }
                         span class="rs-pty-badge" id="rs-pty-fp" title="Ephemeral ECDH P-256 + AES-256-GCM verification fingerprint" { "E2EE" }
                         span class="rs-pty-status" id="rs-pty-status" { "Disconnected" }
+                        span class="rs-pty-prog-pill" id="rs-pty-prog-status" hidden {}
                     }
                     div class="rs-pty-subtitle rs-muted rs-mono" id="rs-pty-cwd" {
                         "Agent-blind · E2EE · No history · Never logged or persisted"
@@ -68,6 +69,7 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
                     }
                 }
             }
+            div class="rs-pty-tabbar" id="rs-pty-tabbar" role="tablist" aria-label="Private Shell tabs" {}
             div class="rs-pty-close-confirm" id="rs-pty-close-confirm" role="alertdialog" aria-label="Confirm closing active Private Shell" hidden {
                 span class="rs-pty-close-confirm-msg" id="rs-pty-close-confirm-msg" {
                     "A process is still running in this shell. Closing will terminate it."
@@ -91,29 +93,35 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
                     button type="button" class="rs-icon-btn" id="rs-pty-suggest-dismiss-btn" title="Dismiss suggestion" aria-label="Dismiss suggestion" { (lucide(ICON_X, 14)) }
                 }
             }
-            div class="rs-pty-insecure" id="rs-pty-insecure" hidden {
-                div class="rs-pty-insecure-card" {
-                    span class="rs-pty-shield" { (lucide(ICON_SHIELD_LOCK, 28)) }
-                    strong { "Secure Context Required for Private Shell" }
-                    p class="rs-muted" {
-                        "End-to-end encrypted PTY requires HTTPS/WSS (Tailscale HTTPS) or local loopback ("
-                        code { "localhost" }
-                        " / "
-                        code { "127.0.0.1" }
-                        ") so browser WebCrypto is available and transport cannot be intercepted on LAN."
-                    }
-                    pre class="rs-mono rs-pty-setup-cmd" { "tailscale serve --bg https / http://127.0.0.1:9123" }
-                    p class="rs-muted" style="font-size:0.78rem;margin:0;" {
-                        "Then reopen Redstart using your host’s "
-                        code { "https://<host>.<tailnet>.ts.net" }
-                        " URL."
-                    }
-                }
-            }
+            (render_pty_insecure_card())
             div class="rs-pty-stage" id="rs-pty-stage" {}
             footer class="rs-pty-footer" {
                 span class="rs-muted" { "Agent-blind interactive PTY · Esc passes through · Type exit or Ctrl+D to close" }
                 span class="rs-muted rs-mono" id="rs-pty-dims" {}
+            }
+        }
+    }
+}
+
+fn render_pty_insecure_card() -> Markup {
+    html! {
+        div class="rs-pty-insecure" id="rs-pty-insecure" hidden {
+            div class="rs-pty-insecure-card" {
+                span class="rs-pty-shield" { (lucide(ICON_SHIELD_LOCK, 28)) }
+                strong { "Secure Context Required for Private Shell" }
+                p class="rs-muted" {
+                    "End-to-end encrypted PTY requires HTTPS/WSS (Tailscale HTTPS) or local loopback ("
+                    code { "localhost" }
+                    " / "
+                    code { "127.0.0.1" }
+                    ") so browser WebCrypto is available and transport cannot be intercepted on LAN."
+                }
+                pre class="rs-mono rs-pty-setup-cmd" { "tailscale serve --bg https / http://127.0.0.1:9123" }
+                p class="rs-muted" style="font-size:0.78rem;margin:0;" {
+                    "Then reopen Redstart using your host’s "
+                    code { "https://<host>.<tailnet>.ts.net" }
+                    " URL."
+                }
             }
         }
     }

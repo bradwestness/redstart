@@ -8,28 +8,49 @@
 //! - Pre-rotation fallback token (`prev_token_hash`) is strictly single-use and expires after
 //!   `PREV_TOKEN_TTL` (15 s) or upon explicit client `Keepalive` confirmation.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use redstart_protocol::pty_status::{PtyStatusUpdate, PtyTabSummary, sanitize_pty_label};
 use subtle::ConstantTimeEq as _;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, oneshot};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::pty_session::{PtyOutputEvent, PtySession};
+use crate::pty_session::PtySession;
+
+#[path = "pty_pump.rs"]
+mod pty_pump;
+#[path = "pty_ring.rs"]
+mod pty_ring;
+
+pub(crate) use pty_pump::{
+    PtyTabEvent, WsPhoneEventStream, broadcast_pty_tabs_changed, reap_if_detached_and_exited,
+    run_session_output_pump, spawn_grace_timer,
+};
+pub(crate) use pty_ring::ZeroizingRingBuffer;
 
 /// Maximum RAM-only buffered stdout bytes retained while a PTY is detached (256 KiB).
 pub const MAX_DETACHED_BUFFER_BYTES: usize = 256 * 1024;
 /// Backpressure threshold while an attached WebSocket is actively consuming output.
-const ATTACHED_BACKPRESSURE_BYTES: usize = 128 * 1024;
+pub(crate) const ATTACHED_BACKPRESSURE_BYTES: usize = 128 * 1024;
 /// Maximum plaintext bytes per outbound `PtyFrame::Data` chunk (well under 64 KiB frame cap).
 const REPLAY_CHUNK_BYTES: usize = 32 * 1024;
 /// Maximum window during which a pre-rotation resume token may be retried once if the rotated
 /// `SessionToken` frame was lost in transit before the client acknowledged it.
 const PREV_TOKEN_TTL: Duration = Duration::from_secs(15);
+/// Maximum validity of a single-use authenticated cross-device handoff token (30 s).
+const HANDOFF_TOKEN_TTL: Duration = Duration::from_secs(30);
 
 /// Next outbound item available for an attached WebSocket writer.
 pub enum NextOutbound {
-    Data { head_offset: u64, bytes: Vec<u8> },
+    Data {
+        head_offset: u64,
+        bytes: Vec<u8>,
+    },
+    Status {
+        seq: u64,
+        update: Option<PtyStatusUpdate>,
+    },
     Exited(i32),
     SupersededOrTerminated,
 }
@@ -39,110 +60,6 @@ impl Drop for NextOutbound {
         if let Self::Data { bytes, .. } = self {
             bytes.zeroize();
         }
-    }
-}
-
-/// Fixed-capacity circular byte buffer that never reallocates and zeroizes on every pop/evict/drop.
-pub(crate) struct ZeroizingRingBuffer {
-    buf: Box<[u8]>,
-    head: usize,
-    len: usize,
-    head_offset: u64,
-}
-
-impl ZeroizingRingBuffer {
-    pub(crate) fn new(cap: usize) -> Self {
-        Self {
-            buf: vec![0u8; cap].into_boxed_slice(),
-            head: 0,
-            len: 0,
-            head_offset: 0,
-        }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub(crate) fn head_offset(&self) -> u64 {
-        self.head_offset
-    }
-
-    pub(crate) fn push(&mut self, data: &[u8]) {
-        let cap = self.buf.len();
-        if data.is_empty() || cap == 0 {
-            return;
-        }
-        if data.len() >= cap {
-            let skipped = (self.len as u64).saturating_add((data.len() - cap) as u64);
-            self.buf.zeroize();
-            self.head = 0;
-            self.len = cap;
-            self.head_offset = self.head_offset.saturating_add(skipped);
-            self.buf.copy_from_slice(&data[data.len() - cap..]);
-            return;
-        }
-        let overflow = self.len.saturating_add(data.len()).saturating_sub(cap);
-        if overflow > 0 {
-            self.consume_front(overflow);
-        }
-        let tail = (self.head + self.len) % cap;
-        let first = (cap - tail).min(data.len());
-        self.buf[tail..tail + first].copy_from_slice(&data[..first]);
-        let rest = data.len() - first;
-        if rest > 0 {
-            self.buf[..rest].copy_from_slice(&data[first..]);
-        }
-        self.len += data.len();
-    }
-
-    pub(crate) fn peek_chunk(&self, max_len: usize) -> (u64, Vec<u8>) {
-        let cap = self.buf.len();
-        let count = self.len.min(max_len);
-        let mut out = Vec::with_capacity(count);
-        if count > 0 && cap > 0 {
-            let first = (cap - self.head).min(count);
-            out.extend_from_slice(&self.buf[self.head..self.head + first]);
-            let rest = count - first;
-            if rest > 0 {
-                out.extend_from_slice(&self.buf[..rest]);
-            }
-        }
-        (self.head_offset, out)
-    }
-
-    pub(crate) fn consume_front(&mut self, n: usize) {
-        let cap = self.buf.len();
-        let actual = n.min(self.len);
-        if actual == 0 || cap == 0 {
-            return;
-        }
-        let first = (cap - self.head).min(actual);
-        self.buf[self.head..self.head + first].zeroize();
-        let rest = actual - first;
-        if rest > 0 {
-            self.buf[..rest].zeroize();
-        }
-        self.head = (self.head + actual) % cap;
-        self.len -= actual;
-        self.head_offset = self.head_offset.saturating_add(actual as u64);
-    }
-
-    pub(crate) fn clear_and_zeroize(&mut self) {
-        self.head_offset = self.head_offset.saturating_add(self.len as u64);
-        self.buf.zeroize();
-        self.head = 0;
-        self.len = 0;
-    }
-}
-
-impl Drop for ZeroizingRingBuffer {
-    fn drop(&mut self) {
-        self.clear_and_zeroize();
     }
 }
 
@@ -156,6 +73,14 @@ pub(crate) struct SessionAttachmentState {
     pub(crate) resume_token_hash: [u8; 32],
     pub(crate) prev_token_hash: Option<[u8; 32]>,
     pub(crate) prev_token_expires_at: Option<Instant>,
+    pub(crate) handoff_token_hash: Option<[u8; 32]>,
+    pub(crate) handoff_expires_at: Option<Instant>,
+    pub(crate) label: String,
+    pub(crate) persistent: bool,
+    pub(crate) created_at_ms: u64,
+    pub(crate) last_activity_ms: u64,
+    pub(crate) program_status: Option<PtyStatusUpdate>,
+    pub(crate) status_seq: u64,
     pub(crate) terminated: bool,
 }
 
@@ -166,12 +91,20 @@ impl SessionAttachmentState {
         }
         self.prev_token_expires_at = None;
     }
+
+    fn clear_handoff_token(&mut self) {
+        if let Some(mut tok) = self.handoff_token_hash.take() {
+            tok.zeroize();
+        }
+        self.handoff_expires_at = None;
+    }
 }
 
 impl Drop for SessionAttachmentState {
     fn drop(&mut self) {
         self.resume_token_hash.zeroize();
         self.clear_prev_token();
+        self.clear_handoff_token();
         if let Some(handle) = self.grace_abort.take() {
             handle.abort();
         }
@@ -201,10 +134,16 @@ impl ManagedPtySession {
         token_hash: &[u8; 32],
         cancel_tx: oneshot::Sender<()>,
         permit: OwnedSemaphorePermit,
+        label: Option<&str>,
+        persistent: bool,
     ) -> Self {
         let shell_label = pty.shell_label().to_owned();
         let cwd_display = pty.cwd_display();
         let stdin_tx = pty.stdin_sender();
+        let resolved_label = label
+            .and_then(sanitize_pty_label)
+            .unwrap_or_else(|| shell_label.clone());
+        let now_ms = now_epoch_ms();
         Self {
             session_id,
             owner_key,
@@ -222,12 +161,91 @@ impl ManagedPtySession {
                 resume_token_hash: *token_hash,
                 prev_token_hash: None,
                 prev_token_expires_at: None,
+                handoff_token_hash: None,
+                handoff_expires_at: None,
+                label: resolved_label,
+                persistent,
+                created_at_ms: now_ms,
+                last_activity_ms: now_ms,
+                program_status: None,
+                status_seq: 0,
                 terminated: false,
             }),
             output_notify: Notify::new(),
             space_notify: Notify::new(),
             permit: Mutex::new(Some(permit)),
         }
+    }
+
+    /// Returns a read-only metadata summary of this PTY tab (never contains secrets or output).
+    #[must_use]
+    pub fn tab_summary(&self) -> Option<PtyTabSummary> {
+        let fg = self.foreground_process();
+        let state = self.state.lock().ok()?;
+        if state.terminated || state.exited_code.is_some() {
+            return None;
+        }
+        Some(PtyTabSummary {
+            session_id: self.session_id.clone(),
+            label: state.label.clone(),
+            shell: self.shell_label.clone(),
+            cwd: self.cwd_display.clone(),
+            attached: state.attached,
+            persistent: state.persistent,
+            foreground_process: fg,
+            program_status: state.program_status.as_ref().map(|s| s.status),
+            status_detail: state.program_status.as_ref().and_then(|s| s.detail.clone()),
+            created_at_ms: state.created_at_ms,
+            last_activity_ms: state.last_activity_ms,
+        })
+    }
+
+    /// Returns `(status_seq, current_program_status)` snapshot.
+    #[must_use]
+    pub fn program_status_snapshot(&self) -> (u64, Option<PtyStatusUpdate>) {
+        self.state
+            .lock()
+            .map_or((0, None), |s| (s.status_seq, s.program_status.clone()))
+    }
+
+    /// Updates this tab's user label and/or persistence flag.
+    pub fn update_meta(
+        &self,
+        label: Option<&str>,
+        persistent: Option<bool>,
+    ) -> Option<PtyTabSummary> {
+        {
+            let mut state = self.state.lock().ok()?;
+            if state.terminated {
+                return None;
+            }
+            if let Some(raw_label) = label
+                && let Some(clean) = sanitize_pty_label(raw_label)
+            {
+                state.label = clean;
+            }
+            if let Some(p) = persistent {
+                state.persistent = p;
+                if p && let Some(handle) = state.grace_abort.take() {
+                    handle.abort();
+                }
+            }
+        }
+        self.tab_summary()
+    }
+
+    /// Installs a short-lived single-use authenticated handoff token hash for cross-device attach.
+    pub(crate) fn install_handoff_token(&self, token_hash: &[u8; 32]) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state.terminated || state.exited_code.is_some() {
+            return false;
+        }
+        state.clear_handoff_token();
+        state.handoff_token_hash = Some(*token_hash);
+        state.handoff_expires_at = Some(Instant::now() + HANDOFF_TOKEN_TTL);
+        true
     }
 
     /// Returns the bounded stdin sender for forwarding decrypted client keystrokes.
@@ -262,21 +280,21 @@ impl ManagedPtySession {
             .and_then(|g| g.as_ref().and_then(PtySession::foreground_process))
     }
 
-    /// Waits until the next outbound stdout chunk, exit notification, or supersession/termination
-    /// for attachment generation `my_gen`.
-    pub async fn wait_for_outbound(&self, my_gen: u64) -> NextOutbound {
+    /// Waits until the next outbound stdout chunk, OSC 7501 status update, exit notification,
+    /// or supersession/termination for attachment generation `my_gen`.
+    pub async fn wait_for_outbound(&self, my_gen: u64, last_status_seq: u64) -> NextOutbound {
         loop {
             let notified = self.output_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            match self.peek_next_outbound(my_gen) {
+            match self.peek_next_outbound(my_gen, last_status_seq) {
                 Some(item) => return item,
                 None => notified.await,
             }
         }
     }
 
-    fn peek_next_outbound(&self, my_gen: u64) -> Option<NextOutbound> {
+    fn peek_next_outbound(&self, my_gen: u64, last_status_seq: u64) -> Option<NextOutbound> {
         let Ok(state) = self.state.lock() else {
             return Some(NextOutbound::SupersededOrTerminated);
         };
@@ -286,6 +304,12 @@ impl ManagedPtySession {
         if !state.pending_buf.is_empty() {
             let (head_offset, bytes) = state.pending_buf.peek_chunk(REPLAY_CHUNK_BYTES);
             return Some(NextOutbound::Data { head_offset, bytes });
+        }
+        if state.status_seq > last_status_seq {
+            return Some(NextOutbound::Status {
+                seq: state.status_seq,
+                update: state.program_status.clone(),
+            });
         }
         state.exited_code.map(NextOutbound::Exited)
     }
@@ -334,19 +358,27 @@ impl ManagedPtySession {
         if state.prev_token_expires_at.is_some_and(|exp| now >= exp) {
             state.clear_prev_token();
         }
+        if state.handoff_expires_at.is_some_and(|exp| now >= exp) {
+            state.clear_handoff_token();
+        }
         let cur_matches = bool::from(incoming_hash.ct_eq(&state.resume_token_hash));
         let prev_matches = state
             .prev_token_hash
             .as_ref()
             .is_some_and(|prev| bool::from(incoming_hash.ct_eq(prev)));
-        if state.terminated || (!cur_matches && !prev_matches) {
+        let handoff_matches = state
+            .handoff_token_hash
+            .as_ref()
+            .is_some_and(|h| bool::from(incoming_hash.ct_eq(h)));
+        if state.terminated
+            || state.exited_code.is_some()
+            || (!cur_matches && !prev_matches && !handoff_matches)
+        {
             return None;
         }
         state.clear_prev_token();
+        state.clear_handoff_token();
         if cur_matches {
-            // Retain the just-rotated token once for a short bounded delivery window in case the
-            // new `SessionToken` frame is lost in transit; consuming via `prev_matches` leaves it
-            // cleared so fallback retries are strictly single-use.
             state.prev_token_hash = Some(*incoming_hash);
             state.prev_token_expires_at = Some(now + PREV_TOKEN_TTL);
         }
@@ -377,6 +409,7 @@ impl ManagedPtySession {
             state.pending_buf.clear_and_zeroize();
             state.resume_token_hash.zeroize();
             state.clear_prev_token();
+            state.clear_handoff_token();
         }
         if let Ok(mut tx) = self.stdin_tx.lock() {
             tx.take();
@@ -393,65 +426,10 @@ impl ManagedPtySession {
     }
 }
 
-pub(crate) async fn run_session_output_pump(
-    managed: Arc<ManagedPtySession>,
-    mut raw_out_rx: mpsc::Receiver<PtyOutputEvent>,
-) {
-    while let Some(mut event) = raw_out_rx.recv().await {
-        match &mut event {
-            PtyOutputEvent::Data(bytes) => {
-                if !push_bytes_with_backpressure(&managed, bytes).await {
-                    bytes.zeroize();
-                    break;
-                }
-                bytes.zeroize();
-            }
-            PtyOutputEvent::Exited(code) => {
-                let code = *code;
-                if let Ok(mut state) = managed.state.lock() {
-                    if state.terminated {
-                        break;
-                    }
-                    state.exited_code = Some(code);
-                }
-                managed.output_notify.notify_one();
-                return;
-            }
-        }
-    }
-    if let Ok(mut state) = managed.state.lock()
-        && !state.terminated
-        && state.exited_code.is_none()
-    {
-        state.exited_code = Some(-1);
-        drop(state);
-        managed.output_notify.notify_one();
-    }
-}
-
-async fn push_bytes_with_backpressure(managed: &ManagedPtySession, bytes: &[u8]) -> bool {
-    loop {
-        let notified = managed.space_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        let wait_needed = {
-            let Ok(mut state) = managed.state.lock() else {
-                return false;
-            };
-            if state.terminated {
-                return false;
-            }
-            if state.attached && state.pending_buf.len() >= ATTACHED_BACKPRESSURE_BYTES {
-                true
-            } else {
-                state.pending_buf.push(bytes);
-                false
-            }
-        };
-        if !wait_needed {
-            managed.output_notify.notify_one();
-            return true;
-        }
-        notified.await;
-    }
+pub(crate) fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
 }

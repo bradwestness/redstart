@@ -133,9 +133,13 @@ private fun WorkspaceAndUsageSheetsHost(
             token = state.token,
             cwd = modals.privateShellCwd ?: state.cwd,
             initialSuggestion = modals.privateShellSuggestion,
+            preferredSessionId = modals.privateShellSessionId,
+            tabsChangedSeq = state.ptyTabsChangedSeq,
+            onTabsUpdated = vm::syncPtyTabsAttention,
             onDismiss = {
                 modals.showPrivateShell = false
                 modals.privateShellSuggestion = null
+                modals.privateShellSessionId = null
             },
         )
     }
