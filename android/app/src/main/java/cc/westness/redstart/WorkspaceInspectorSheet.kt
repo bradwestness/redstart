@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import uniffi.redstart_core.CoreLspDiagnosticsSnapshot
 import uniffi.redstart_core.CoreSessionPanel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,6 +86,7 @@ fun WorkspaceInspectorBottomSheet(
     onOpenTeleport: (() -> Unit)? = null,
     onOpenMatrix: (() -> Unit)? = null,
     onOpenPrivateShell: (() -> Unit)? = null,
+    workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     panels: List<CoreSessionPanel> = emptyList(),
     onRefreshPanels: () -> Unit = onRefresh,
     onTogglePanelChecklist: (panelId: String, checklistId: String, itemId: String, checked: Boolean) -> Unit = { _, _, _, _ -> },
@@ -232,6 +234,7 @@ fun WorkspaceInspectorBottomSheet(
                 when (selectedTab) {
                     0 -> GitChangesTab(
                         gitStatus = gitStatus,
+                        workspaceDiagnostics = workspaceDiagnostics,
                         onOpenDiff = onOpenDiff,
                         onOpenAllChanges = onOpenAllChanges,
                         tabState = changesTabState,

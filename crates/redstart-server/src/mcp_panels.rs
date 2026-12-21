@@ -21,7 +21,7 @@ pub fn panel_tool_definitions() -> Vec<Value> {
         json!({
             "name": "upsert_panel",
             "description": format!(
-                "Creates or updates a persistent, declarative Dynamic Workspace Panel synced live to the user's Redstart Web UI and Android app (max {MAX_PANELS_PER_SESSION} panels per session). Use this to pin live scorecards, benchmark tables, PR review checklists, Mermaid diagrams, code snippets, interactive buttons/pickers/inputs, or zero-token live host bindings (`git_status`, `host_stats`, `gpu_processes`, `homelab_services`, `run_dag`). Never injects raw HTML/JS."
+                "Creates or updates a persistent, declarative Dynamic Workspace Panel synced live to the user's Redstart Web UI and Android app (max {MAX_PANELS_PER_SESSION} panels per session). Use this to pin live scorecards, benchmark tables, PR review checklists, Mermaid diagrams, code snippets, interactive buttons/pickers/inputs, or zero-token live host bindings (`git_status`, `host_stats`, `gpu_processes`, `homelab_services`, `run_dag`, `lsp_diagnostics`). Never injects raw HTML/JS."
             ),
             "inputSchema": {
                 "type": "object",
@@ -45,9 +45,9 @@ pub fn panel_tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "description": "Optional server-evaluated live host binding that stays fresh between agent turns at zero token cost.",
                         "properties": {
-                            "source": { "type": "string", "enum": ["git_status", "host_stats", "gpu_processes", "homelab_services", "run_dag"] },
+                            "source": { "type": "string", "enum": ["git_status", "host_stats", "gpu_processes", "homelab_services", "run_dag", "lsp_diagnostics"] },
                             "refresh_secs": { "type": "integer", "description": "Auto-refresh interval in seconds (clamped 5..300)." },
-                            "cwd": { "type": "string", "description": "Optional workspace path for git_status/host_stats." }
+                            "cwd": { "type": "string", "description": "Optional workspace path for git_status/host_stats/lsp_diagnostics." }
                         },
                         "required": ["source"]
                     },

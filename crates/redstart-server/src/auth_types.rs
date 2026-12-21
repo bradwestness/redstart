@@ -395,9 +395,15 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
             .union(CapabilitySet::WORKSPACE)
             .union(CapabilitySet::HOST_OPS),
         "teleport_worktree" => CapabilitySet::FLEET_EXEC.union(CapabilitySet::WORKSPACE),
-        "git_diff" | "git_summary" | "transfer_workspace_file" | "send_file_to_phone" => {
-            CapabilitySet::WORKSPACE
-        }
+        "git_diff"
+        | "git_summary"
+        | "transfer_workspace_file"
+        | "send_file_to_phone"
+        | "lsp_diagnostics"
+        | "lsp_hover"
+        | "lsp_definition"
+        | "lsp_references"
+        | "lsp_symbols" => CapabilitySet::WORKSPACE,
         "delegate_prompt"
         | "ask_council"
         | "manage_session"

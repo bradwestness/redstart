@@ -92,6 +92,7 @@ async fn resolve_session_panels(
         running_agents,
         host_metrics: Some(&state.host_metrics),
         db: Some(db),
+        lsp: Some(&state.lsp),
     };
     let mut resolved = Vec::with_capacity(stored.len());
     for item in stored {

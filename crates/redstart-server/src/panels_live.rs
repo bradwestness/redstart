@@ -5,6 +5,7 @@
 //! and Android both stay thin, zero-token live renderers.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use redstart_protocol::dynamic_panel::{
     PanelBlock, PanelKeyValue, PanelLiveBinding, PanelLiveSourceKind, PanelMetric, PanelTone,
@@ -15,6 +16,7 @@ use crate::db::ServerDb;
 use crate::homelab::collect_homelab_services;
 use crate::homelab_telemetry::collect_gpu_processes;
 use crate::host_metrics::HostMetricsHistory;
+use crate::lsp_manager::LspManager;
 use crate::run_store::list_agent_runs;
 use crate::workspace::{collect_host_stats, git_status_summary};
 
@@ -25,7 +27,9 @@ const BINDING_CWD_ERR: &str = "live_binding.cwd escapes workspace directory or i
 #[must_use]
 pub const fn required_capability_for_live_source(source: PanelLiveSourceKind) -> CapabilitySet {
     match source {
-        PanelLiveSourceKind::GitStatus => CapabilitySet::WORKSPACE,
+        PanelLiveSourceKind::GitStatus | PanelLiveSourceKind::LspDiagnostics => {
+            CapabilitySet::WORKSPACE
+        }
         PanelLiveSourceKind::HostStats => CapabilitySet::FLEET_READ,
         PanelLiveSourceKind::GpuProcesses | PanelLiveSourceKind::HomelabServices => {
             CapabilitySet::HOST_OPS
@@ -42,6 +46,7 @@ pub struct LivePanelEvalContext<'a> {
     pub running_agents: Vec<String>,
     pub host_metrics: Option<&'a HostMetricsHistory>,
     pub db: Option<&'a ServerDb>,
+    pub lsp: Option<&'a Arc<LspManager>>,
 }
 
 /// Evaluates `binding` into live [`PanelBlock`]s plus an optional human-readable error note.
@@ -75,6 +80,12 @@ pub async fn resolve_live_binding(
         PanelLiveSourceKind::GpuProcesses => eval_gpu_processes().await,
         PanelLiveSourceKind::HomelabServices => eval_homelab_services().await,
         PanelLiveSourceKind::RunDag => eval_run_dag(ctx).await,
+        PanelLiveSourceKind::LspDiagnostics => {
+            match resolve_binding_cwd(binding.cwd.as_deref(), ctx.cwd).await {
+                Ok(target_cwd) => eval_lsp_diagnostics(&target_cwd, ctx).await,
+                Err(err) => (Vec::new(), Some(err)),
+            }
+        }
     }
 }
 
@@ -402,4 +413,83 @@ async fn eval_run_dag(ctx: &LivePanelEvalContext<'_>) -> (Vec<PanelBlock>, Optio
         }
         Err(err) => (Vec::new(), Some(format!("failed loading runs: {err}"))),
     }
+}
+
+fn live_metric(label: &str, value: String, delta: Option<String>, tone: PanelTone) -> PanelMetric {
+    PanelMetric {
+        label: label.to_owned(),
+        value,
+        delta,
+        tone,
+        sparkline: Vec::new(),
+    }
+}
+
+async fn eval_lsp_diagnostics(
+    cwd: &Path,
+    ctx: &LivePanelEvalContext<'_>,
+) -> (Vec<PanelBlock>, Option<String>) {
+    let Some(lsp) = ctx.lsp else {
+        return (Vec::new(), Some("host LSP manager unavailable".to_owned()));
+    };
+    let snap = match lsp.diagnostics(cwd, None, None, None).await {
+        Ok(s) => s,
+        Err(err) => return (Vec::new(), Some(err)),
+    };
+    if !snap.available {
+        let lang = snap.language.as_deref().unwrap_or("workspace");
+        return (
+            Vec::new(),
+            Some(format!("No language server active for `{lang}`.")),
+        );
+    }
+    let err_tone = if snap.total_errors > 0 {
+        PanelTone::Error
+    } else {
+        PanelTone::Ok
+    };
+    let warn_tone = if snap.total_warnings > 0 {
+        PanelTone::Warn
+    } else {
+        PanelTone::Neutral
+    };
+    let server = snap.server_name.unwrap_or_else(|| "lsp".to_owned());
+    let mut blocks = vec![PanelBlock::Metrics {
+        title: Some("LSP Diagnostics (Live)".to_owned()),
+        items: vec![
+            live_metric("Errors", snap.total_errors.to_string(), None, err_tone),
+            live_metric("Warnings", snap.total_warnings.to_string(), None, warn_tone),
+            live_metric(
+                "Files",
+                snap.files.len().to_string(),
+                snap.language,
+                PanelTone::Info,
+            ),
+            live_metric("Server", server, None, PanelTone::Neutral),
+        ],
+    }];
+    if !snap.items.is_empty() {
+        let rows = snap
+            .items
+            .iter()
+            .take(MAX_LIVE_TABLE_ROWS)
+            .map(|d| {
+                vec![
+                    d.severity.as_str().to_owned(),
+                    format!("{}:{}:{}", d.path, d.line, d.col),
+                    d.message.clone(),
+                ]
+            })
+            .collect();
+        blocks.push(PanelBlock::Table {
+            title: Some("Active Diagnostics".to_owned()),
+            columns: vec![
+                "Severity".to_owned(),
+                "Location".to_owned(),
+                "Message".to_owned(),
+            ],
+            rows,
+        });
+    }
+    (blocks, None)
 }

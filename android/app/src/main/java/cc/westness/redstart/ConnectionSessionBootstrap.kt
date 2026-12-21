@@ -62,7 +62,13 @@ internal class ConnectionSessionBootstrap(
         )
         checkConnectStillActive(epoch, mySelectGen)
         if (effectiveCwd != rt.state.value.cwd) {
-            rt.state.update { if (rt.isSelectionCurrent(mySelectGen, epoch) && it.activeHostId == connHostId) it.copy(cwd = effectiveCwd) else it }
+            rt.state.update {
+                if (rt.isSelectionCurrent(mySelectGen, epoch) && it.activeHostId == connHostId) {
+                    SessionHistoryReconciler.withWorkspaceCwd(it, effectiveCwd)
+                } else {
+                    it
+                }
+            }
         }
         val activeSession = openOrCreateSessionForConnect(
             nextClient, targetSession, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, epoch, mySelectGen,

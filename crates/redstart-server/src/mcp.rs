@@ -16,7 +16,7 @@ use crate::workspace::{collect_host_stats, git_file_diff, git_status_summary};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MCP_LEGACY_PROTOCOL_VERSION: &str = "2024-11-05";
-const MCP_INSTRUCTIONS: &str = "You are running inside Redstart (a persistent local ACP host). Always prefer redstart-server's `save_schedule` / `list_schedules` for recurring or cron-scheduled tasks: they persist indefinitely on the host (no 7-day expiry), survive restarts, and notify the user's phone when ready — use them instead of built-in ephemeral session timers. Use `upsert_panel` / `remove_panel` / `list_panels` to pin declarative workspace panels (metrics, tables, interactive checklists, Mermaid diagrams, code snippets, action controls, or live host bindings) synced across the user's Web UI and Android app. Use `memory_search` / `memory_store` for shared cross-agent workstation notes, `homelab_services` / `host_stats` / `gpu_processes` for live host telemetry, and `notify_phone` / `send_file_to_phone` / `expose_preview` / `copy_to_phone_clipboard` / `speak_on_phone` / `suggest_terminal_command` for phone handoff.";
+const MCP_INSTRUCTIONS: &str = "You are running inside Redstart (a persistent local ACP host). Always prefer redstart-server's `save_schedule` / `list_schedules` for recurring or cron-scheduled tasks: they persist indefinitely on the host (no 7-day expiry), survive restarts, and notify the user's phone when ready — use them instead of built-in ephemeral session timers. Use `lsp_diagnostics`, `lsp_hover`, `lsp_definition`, `lsp_references`, and `lsp_symbols` for fast semantic code intelligence via the host's pooled language servers instead of noisy full builds or grep guesswork. Use `upsert_panel` / `remove_panel` / `list_panels` to pin declarative workspace panels (metrics, tables, interactive checklists, Mermaid diagrams, code snippets, action controls, or live host bindings including `lsp_diagnostics`) synced across the user's Web UI and Android app. Use `memory_search` / `memory_store` for shared cross-agent workstation notes, `homelab_services` / `host_stats` / `gpu_processes` for live host telemetry, and `notify_phone` / `send_file_to_phone` / `expose_preview` / `copy_to_phone_clipboard` / `speak_on_phone` / `suggest_terminal_command` for phone handoff.";
 
 /// Shared runtime services available to MCP tool handlers.
 pub struct McpContext<'a> {
@@ -32,6 +32,7 @@ pub struct McpContext<'a> {
     pub waits: Option<&'a crate::run_waits::DurableWaitCoordinator>,
     pub correlation: Option<crate::mcp_context_tokens::McpCorrelationContext>,
     pub mesh: Option<&'a crate::mesh_registry::MeshRegistry>,
+    pub lsp: Option<&'a std::sync::Arc<crate::lsp_manager::LspManager>>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -359,6 +360,7 @@ fn tool_definitions() -> Value {
         arr.extend(crate::mcp_fleet::fleet_tool_definitions());
         arr.extend(crate::run_waits_mcp::durable_wait_tool_definitions());
         arr.extend(crate::mcp_panels::panel_tool_definitions());
+        arr.extend(crate::mcp_lsp::lsp_tool_definitions());
     }
     tools
 }
@@ -678,6 +680,9 @@ async fn dispatch_extension_tool(
     if let Some(res) = crate::mcp_panels::try_call_panel_tool(name, args, ctx).await {
         return res;
     }
+    if let Some(res) = crate::mcp_lsp::try_call_lsp_tool(name, args, cwd, ctx).await {
+        return res;
+    }
     Err(format!("unknown tool `{name}`"))
 }
 
@@ -956,17 +961,17 @@ pub(crate) fn truncate_mcp_text(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)]
-    async fn lists_tools_and_dispatches_phone_actions() {
-        let (tx, mut rx) = broadcast::channel::<String>(8);
-        let cwd = std::env::current_dir().expect("cwd");
-        let db = ServerDb::open_in_memory().await.expect("mem db");
-        let ctx = McpContext {
-            default_cwd: &cwd,
-            running_agents: vec!["Antigravity".to_owned()],
-            phone_action_tx: &tx,
-            db: Some(&db),
+    fn test_ctx<'a>(
+        default_cwd: &'a Path,
+        phone_action_tx: &'a broadcast::Sender<String>,
+        db: Option<&'a ServerDb>,
+        running_agents: Vec<String>,
+    ) -> McpContext<'a> {
+        McpContext {
+            default_cwd,
+            running_agents,
+            phone_action_tx,
+            db,
             scheduler: None,
             registry: None,
             host_metrics: None,
@@ -975,7 +980,17 @@ mod tests {
             waits: None,
             correlation: None,
             mesh: None,
-        };
+            lsp: None,
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn lists_tools_and_dispatches_phone_actions() {
+        let (tx, mut rx) = broadcast::channel::<String>(8);
+        let cwd = std::env::current_dir().expect("cwd");
+        let db = ServerDb::open_in_memory().await.expect("mem db");
+        let ctx = test_ctx(&cwd, &tx, Some(&db), vec!["Antigravity".to_owned()]);
 
         let list_resp = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -1080,20 +1095,7 @@ mod tests {
         db.append_session_message("sess-collab", "agent", "", "Looks solid overall.", false)
             .await
             .expect("append agent");
-        let ctx = McpContext {
-            default_cwd: &cwd,
-            running_agents: vec!["Antigravity".to_owned()],
-            phone_action_tx: &tx,
-            db: Some(&db),
-            scheduler: None,
-            registry: None,
-            host_metrics: None,
-            fleet_hop: 0,
-            pending_ops: None,
-            waits: None,
-            correlation: None,
-            mesh: None,
-        };
+        let ctx = test_ctx(&cwd, &tx, Some(&db), vec!["Antigravity".to_owned()]);
         let hist_resp = handle_mcp_request(
             &json!({
                 "jsonrpc": "2.0",
@@ -1121,20 +1123,7 @@ mod tests {
         let (tx, _rx) = broadcast::channel::<String>(4);
         let cwd = std::env::current_dir().expect("cwd");
         let db = ServerDb::open_in_memory().await.expect("mem db");
-        let ctx = McpContext {
-            default_cwd: &cwd,
-            running_agents: vec!["Antigravity".to_owned()],
-            phone_action_tx: &tx,
-            db: Some(&db),
-            scheduler: None,
-            registry: None,
-            host_metrics: None,
-            fleet_hop: 0,
-            pending_ops: None,
-            waits: None,
-            correlation: None,
-            mesh: None,
-        };
+        let ctx = test_ctx(&cwd, &tx, Some(&db), vec!["Antigravity".to_owned()]);
         let store_resp = handle_mcp_request(
             &json!({
                 "jsonrpc": "2.0",
@@ -1197,20 +1186,7 @@ mod tests {
     #[tokio::test]
     async fn initialize_returns_instructions_and_negotiates_protocol_version() {
         let (tx, _rx) = broadcast::channel(4);
-        let ctx = McpContext {
-            default_cwd: Path::new("."),
-            running_agents: vec![],
-            phone_action_tx: &tx,
-            db: None,
-            scheduler: None,
-            registry: None,
-            host_metrics: None,
-            fleet_hop: 0,
-            pending_ops: None,
-            waits: None,
-            correlation: None,
-            mesh: None,
-        };
+        let ctx = test_ctx(Path::new("."), &tx, None, vec![]);
         let resp_modern = handle_mcp_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
             &ctx,

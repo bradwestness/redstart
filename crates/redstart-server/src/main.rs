@@ -7,6 +7,8 @@ use clap::Parser;
 use redstart_server::agent_discovery::collect_configured_agent_specs;
 use redstart_server::config::{PairArgs, ProbeArgs, ServerCommand, ServerConfig};
 use redstart_server::env_file::{derive_web_url, read_saved_env_value, write_private_file};
+use redstart_server::lsp_manager::LspManager;
+use redstart_server::lsp_routes::build_router_with_auth_and_lsp;
 use redstart_server::mdns::MdnsAdvertiser;
 use redstart_server::pairing::{
     render_branded_svg_qr, render_terminal_qr, resolve_pairing_uri_with_port,
@@ -17,7 +19,7 @@ use redstart_server::prompt_queue_drain_guard::{
     wait_for_inflight_requeues,
 };
 use redstart_server::registry::{AgentRegistry, AgentSpec, discover_local_agents};
-use redstart_server::server::{AppState, build_router_with_auth};
+use redstart_server::server::AppState;
 use redstart_server::setup::run_setup;
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -106,7 +108,12 @@ async fn main() -> Result<()> {
         pairing: Some(pairing.clone()),
     };
 
-    let router = build_router_with_auth(state, config.effective_tailscale_auth_config());
+    let lsp = Arc::new(LspManager::new());
+    let router = build_router_with_auth_and_lsp(
+        state,
+        config.effective_tailscale_auth_config(),
+        Arc::clone(&lsp),
+    );
 
     let mdns = if config.no_mdns {
         None
@@ -130,7 +137,7 @@ async fn main() -> Result<()> {
     .await
     .context("HTTP server error")?;
 
-    shutdown_server_resources(mdns, &registry).await;
+    shutdown_server_resources(mdns, &registry, &lsp).await;
     Ok(())
 }
 
@@ -173,11 +180,16 @@ fn init_host_pairing_and_identity(
     pairing
 }
 
-async fn shutdown_server_resources(mdns: Option<MdnsAdvertiser>, registry: &AgentRegistry) {
+async fn shutdown_server_resources(
+    mdns: Option<MdnsAdvertiser>,
+    registry: &AgentRegistry,
+    lsp: &LspManager,
+) {
     if let Some(advertiser) = mdns {
         advertiser.shutdown();
     }
     redstart_server::homelab::cleanup_all_tailscale_previews().await;
+    lsp.shutdown_all().await;
     registry.shutdown_all();
     wait_for_inflight_requeues(std::time::Duration::from_secs(2)).await;
 }

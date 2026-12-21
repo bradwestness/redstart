@@ -257,6 +257,7 @@ pub(crate) fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::agent_quota_routes::routes())
         .merge(crate::attention_routes::routes())
         .merge(crate::panels_routes::routes())
+        .merge(crate::lsp_routes::routes())
         .merge(crate::pty_routes::routes())
         .merge(crate::push_routes::routes())
         .merge(crate::turn_telemetry_routes::routes())
@@ -618,6 +619,7 @@ async fn handle_mcp_http(
         waits: Some(&state.waits),
         correlation,
         mesh: Some(&state.mesh),
+        lsp: Some(&state.lsp),
     };
     match handle_mcp_request(&payload, &mcp_ctx).await {
         Some(resp) => Json(resp).into_response(),

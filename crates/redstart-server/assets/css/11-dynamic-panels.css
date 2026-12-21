@@ -418,3 +418,45 @@
 .rs-tone-info .rs-panel-sparkline {
   color: #38bdf8;
 }
+
+/* Inline LSP Diagnostics badges inside Changes inspector */
+.rs-lsp-summary-badges,
+.rs-lsp-file-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.rs-lsp-summary-badges {
+  margin-left: auto;
+}
+
+.rs-lsp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.16rem;
+  padding: 0.04rem 0.3rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.2;
+  font-family: var(--rs-mono, ui-monospace, monospace);
+}
+
+.rs-lsp-badge-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.rs-lsp-badge.err {
+  color: var(--rs-err, #f87171);
+  background: color-mix(in srgb, var(--rs-err, #f87171) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rs-err, #f87171) 35%, transparent);
+}
+
+.rs-lsp-badge.warn {
+  color: var(--rs-warn, #fbbf24);
+  background: color-mix(in srgb, var(--rs-warn, #fbbf24) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rs-warn, #fbbf24) 35%, transparent);
+}

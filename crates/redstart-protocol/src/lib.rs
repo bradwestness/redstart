@@ -4,6 +4,7 @@ pub mod diff_structured;
 pub mod dynamic_panel;
 mod elicitation;
 mod handshake;
+pub mod lsp;
 mod pairing;
 mod phase2;
 mod phase3;
@@ -1915,11 +1916,8 @@ mod tests {
         let neg_parsed = parse_permission_request(&neg_req).expect("negative id permission");
         assert_eq!(neg_parsed.request_id, None);
         assert_eq!(neg_parsed.request_id_json, "-5");
-        let neg_resp: Value = serde_json::from_str(&build_permission_response_raw_id(
-            &neg_parsed.request_id_json,
-            None,
-        ))
-        .expect("valid json");
+        let neg_raw = build_permission_response_raw_id(&neg_parsed.request_id_json, None);
+        let neg_resp: Value = serde_json::from_str(&neg_raw).expect("valid json");
         assert_eq!(neg_resp["id"], -5);
         assert_eq!(neg_resp["result"]["outcome"]["outcome"], "cancelled");
 
