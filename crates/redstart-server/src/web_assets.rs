@@ -31,6 +31,7 @@ macro_rules! ts_modules {
 
 /// Vanilla TypeScript ES modules compiled to JS at build time by `build.rs` (via `oxc`).
 const TS_MODULES: &[(&str, &str)] = ts_modules![
+    "agent_hub",
     "api",
     "attachments",
     "attention",

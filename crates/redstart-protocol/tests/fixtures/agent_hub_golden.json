@@ -1,0 +1,147 @@
+{
+  "generated_at_ms": 1700000000000,
+  "inputs": [
+    {
+      "node_id": "session:root-1",
+      "parent_ids": [],
+      "kind": "session",
+      "status": "idle",
+      "title": "Main Feature Session",
+      "subtitle": "/work/redstart",
+      "agent_id": "omp",
+      "session_id": "root-1",
+      "cwd": "/work/redstart",
+      "updated_at": 1000,
+      "telemetry": {
+        "turns": 3,
+        "model_id": "claude-sonnet-4",
+        "input_tokens": 4200,
+        "output_tokens": 1800,
+        "duration_ms": 8400,
+        "tokens_per_sec": 52.0,
+        "tool_calls": 6
+      },
+      "actions": {
+        "can_jump": true,
+        "can_steer": false,
+        "can_fork": true,
+        "can_wake_dag": false,
+        "can_rewind_retry": false,
+        "can_cancel": false
+      }
+    },
+    {
+      "node_id": "session:fork-a",
+      "parent_ids": ["session:root-1"],
+      "kind": "fork",
+      "status": "active_turn",
+      "title": "Fork A (Refactor)",
+      "agent_id": "omp",
+      "session_id": "fork-a",
+      "cwd": "/work/redstart",
+      "updated_at": 3000,
+      "actions": {
+        "can_jump": true,
+        "can_steer": true,
+        "can_fork": true,
+        "can_wake_dag": false,
+        "can_rewind_retry": false,
+        "can_cancel": true
+      }
+    },
+    {
+      "node_id": "session:fork-b",
+      "parent_ids": ["session:root-1"],
+      "kind": "fork",
+      "status": "idle",
+      "title": "Fork B (Alt Design)",
+      "agent_id": "omp",
+      "session_id": "fork-b",
+      "cwd": "/work/redstart",
+      "updated_at": 2000,
+      "actions": {
+        "can_jump": true,
+        "can_steer": false,
+        "can_fork": true,
+        "can_wake_dag": false,
+        "can_rewind_retry": false,
+        "can_cancel": false
+      }
+    },
+    {
+      "node_id": "run:dag-parent",
+      "parent_ids": ["session:fork-a"],
+      "kind": "dag_run",
+      "status": "waiting_children",
+      "title": "Fan-out Security Audit",
+      "subtitle": "Waiting on 2 children (quorum 2)",
+      "agent_id": "agy",
+      "session_id": "fork-a",
+      "run_id": "dag-parent",
+      "updated_at": 3100,
+      "actions": {
+        "can_jump": true,
+        "can_steer": false,
+        "can_fork": false,
+        "can_wake_dag": true,
+        "can_rewind_retry": false,
+        "can_cancel": true
+      }
+    },
+    {
+      "node_id": "run:dag-child-1",
+      "parent_ids": ["run:dag-parent"],
+      "kind": "dag_child",
+      "status": "running",
+      "title": "Audit Rust Server",
+      "agent_id": "claude",
+      "run_id": "dag-child-1",
+      "role": "security",
+      "updated_at": 3200,
+      "actions": {
+        "can_jump": false,
+        "can_steer": false,
+        "can_fork": false,
+        "can_wake_dag": false,
+        "can_rewind_retry": false,
+        "can_cancel": true
+      }
+    },
+    {
+      "node_id": "run:dag-child-2",
+      "parent_ids": ["run:dag-parent"],
+      "kind": "dag_child",
+      "status": "interrupted",
+      "title": "Audit Android Client",
+      "agent_id": "codex",
+      "run_id": "dag-child-2",
+      "role": "mobile",
+      "updated_at": 3150,
+      "actions": {
+        "can_jump": false,
+        "can_steer": false,
+        "can_fork": false,
+        "can_wake_dag": false,
+        "can_rewind_retry": true,
+        "can_cancel": false
+      }
+    }
+  ],
+  "expected_order": [
+    "session:root-1",
+    "session:fork-a",
+    "run:dag-parent",
+    "run:dag-child-1",
+    "run:dag-child-2",
+    "session:fork-b"
+  ],
+  "expected_counts": {
+    "total": 6,
+    "active": 3,
+    "waiting_children": 1,
+    "interrupted": 1,
+    "forks": 2,
+    "dag_runs": 3
+  },
+  "expected_min_lanes": 2
+}

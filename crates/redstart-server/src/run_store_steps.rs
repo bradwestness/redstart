@@ -435,6 +435,28 @@ pub async fn transition_interrupted_run(
     if rec.status != RunStatus::Interrupted {
         bail!("run `{clean_id}` is already {}", rec.status.as_str());
     }
+    transition_interrupted_run_tx(
+        &mut tx,
+        &mut rec,
+        target_status,
+        step_kind,
+        step_summary,
+        now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(rec))
+}
+
+/// Atomically transitions an `interrupted` run inside an already-open `BEGIN IMMEDIATE` transaction.
+pub(crate) async fn transition_interrupted_run_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    rec: &mut AgentRunRecord,
+    target_status: RunStatus,
+    step_kind: &str,
+    step_summary: &str,
+    now: i64,
+) -> Result<()> {
     let next_attempt = if target_status == RunStatus::Running {
         rec.attempt_count + 1
     } else {
@@ -450,8 +472,8 @@ pub async fn transition_interrupted_run(
     .bind(next_attempt)
     .bind(now)
     .bind(completed_at)
-    .bind(&clean_id)
-    .execute(&mut *tx)
+    .bind(&rec.run_id)
+    .execute(&mut **tx)
     .await?;
 
     let step_idx = rec.current_step + 1;
@@ -459,20 +481,19 @@ pub async fn transition_interrupted_run(
         "INSERT INTO run_steps (run_id, step_index, kind, summary, created_at)
          VALUES (?, ?, ?, ?, ?)",
     )
-    .bind(&clean_id)
+    .bind(&rec.run_id)
     .bind(step_idx)
     .bind(step_kind)
     .bind(sanitize_run_summary(step_summary, MAX_STEP_SUMMARY_BYTES))
     .bind(now)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
-    tx.commit().await?;
     rec.status = target_status;
     rec.attempt_count = next_attempt;
     rec.interrupt_reason = None;
     rec.updated_at = now;
     rec.completed_at = completed_at;
     rec.current_step = step_idx;
-    Ok(Some(rec))
+    Ok(())
 }

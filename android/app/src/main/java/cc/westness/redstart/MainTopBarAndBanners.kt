@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
@@ -49,6 +50,7 @@ internal fun RedstartTopBar(
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
     onOpenPanels: () -> Unit = {},
+    onOpenAgentHub: () -> Unit = {},
     onOpenPrivateShellTab: (String?) -> Unit = {},
     onToggleWorkspace: () -> Unit,
 ) {
@@ -90,6 +92,7 @@ internal fun RedstartTopBar(
                 onToggleUsage = onToggleUsage,
                 onToggleVoiceReplies = onToggleVoiceReplies,
                 onOpenPanels = onOpenPanels,
+                onOpenAgentHub = onOpenAgentHub,
                 onOpenPrivateShellTab = onOpenPrivateShellTab,
                 onToggleWorkspace = onToggleWorkspace,
             )
@@ -106,6 +109,7 @@ private fun RedstartTopBarActions(
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
     onOpenPanels: () -> Unit,
+    onOpenAgentHub: () -> Unit,
     onOpenPrivateShellTab: (String?) -> Unit,
     onToggleWorkspace: () -> Unit,
 ) {
@@ -128,6 +132,7 @@ private fun RedstartTopBarActions(
             tint = if (state.voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    TopBarAgentHubButton(state = state, onClick = onOpenAgentHub)
     TopBarPanelsButton(state = state, onClick = onOpenPanels)
     TopBarPtyAttentionButton(state = state, onOpenPrivateShellTab = onOpenPrivateShellTab)
     if (state.isConnected) {
@@ -137,6 +142,34 @@ private fun RedstartTopBarActions(
                 contentDescription = if (showWorkspaceSheet) "Hide workspace panel" else "Show workspace panel",
                 tint = if (showWorkspaceSheet) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun TopBarAgentHubButton(
+    state: RedstartUiState,
+    onClick: () -> Unit,
+) {
+    if (!state.isConnected) return
+    IconButton(onClick = onClick) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.AccountTree,
+                contentDescription = "Open Session Tree & Agent Hub",
+                tint = if (state.activeTurns.isNotEmpty()) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (state.activeTurns.isNotEmpty()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.TopEnd).size(9.dp),
+                ) {}
+            }
         }
     }
 }

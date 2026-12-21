@@ -2,15 +2,7 @@
 
 This is a living, prioritized roadmap organized into **Now / Next / Later** by impact, designed to leverage the full **Agent Client Protocol (ACP)** surface area across Web UI and Android. Completed work moves off this roadmap and into [`CHANGELOG.md`](CHANGELOG.md).
 
-## Now
-
-### Agent-Extensible Workspace & Shared Core Capabilities
-
-> **Architectural rule for this track:** All schemas, wire protocols, reducers, layout/rail topology, and state machines MUST live centrally in **`redstart-protocol`** and **`redstart-core`** (exported over UniFFI, with host-owned supervision and persistence in **`redstart-server`**) and be parity-locked with golden contract fixtures. Both the Web UI (Maud/HTMX + thin TS) and Android (Jetpack Compose Material 3) stay thin renderers over the same shared abstraction—never duplicating domain logic or state transitions per client.
-
-- **Visual Session Tree & Live DAG Agent Hub** — Unify session lineage (`omp`/ACP `_meta` forks, revisions, continuations, subagents) and durable multi-agent Run DAGs into one core topology/hub model and coordinate-free semantic rail graph in `redstart-protocol` + `redstart-core` (`ClientCoreActor` + UniFFI). Web UI (`Alt+A` / toolbar pill) and Android (active pill + bottom sheet) render the same precomputed tree, live status, and `turn_telemetry` summaries with one-tap transcript jump, mid-flight follow-up steering, fork/branch from turn, early DAG wake, rewind-retry, and cancel.
-
-## Later
+## Next
 
 - **Additional Contextual Feature-Discovery Nudges** — Extend the cross-platform coach-mark system with strictly contextual nudges for hidden gestures and collapsed powers: tap-to-comment inline diff review (first diff opened with hunks), Android mic slide-left hands-free PTT lock (after first hold-to-talk), clickable Changes Pill (`+N -M` turn-diff reviewer), isolated Git worktrees inside `+ New Session` (when running multiple sessions in the same repo), Android `+` Attach Document Scanner/OCR, and the multi-agent/multi-host Needs Attention Inbox.
 - **Native iOS / iPadOS Client** — Native SwiftUI client sharing the same `redstart-core` Rust UniFFI library, extending Redstart beyond the built-in Web PWA on Apple devices.

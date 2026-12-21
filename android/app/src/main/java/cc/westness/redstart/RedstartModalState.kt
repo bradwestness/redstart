@@ -51,6 +51,7 @@ internal class RedstartModalState(
     var showAuthSheet by mutableStateOf(false)
     var showUsageSheet by mutableStateOf(false)
     var showAttentionSheet by mutableStateOf(false)
+    var showAgentHubSheet by mutableStateOf(false)
     var showMcpHubSheet by mutableStateOf(false)
     var teleportTarget by mutableStateOf<TeleportRequestTarget?>(null)
     var handoffTarget by mutableStateOf<HandoffRequestTarget?>(null)

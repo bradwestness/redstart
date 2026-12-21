@@ -24,8 +24,8 @@ pub use ops::{
     list_dag_children_for_wave, list_stranded_remote_dag_children_before,
 };
 pub(crate) use ops::{
-    delete_dag_children_for_parent_tx, delete_terminal_dag_children_for_session_tx,
-    prune_orphan_dag_children,
+    cancel_waiting_dag_parent_tx, delete_dag_children_for_parent_tx,
+    delete_terminal_dag_children_for_session_tx, prune_orphan_dag_children,
 };
 
 pub const MAX_DAG_CHILDREN_PER_PARENT: usize = 12;

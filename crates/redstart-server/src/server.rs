@@ -258,6 +258,7 @@ pub(crate) fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::attention_routes::routes())
         .merge(crate::panels_routes::routes())
         .merge(crate::lsp_routes::routes())
+        .merge(crate::agent_hub_routes::routes())
         .merge(crate::pty_routes::routes())
         .merge(crate::pty_tab_routes::routes())
         .merge(crate::push_routes::routes())

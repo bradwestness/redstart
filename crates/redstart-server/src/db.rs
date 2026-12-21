@@ -234,6 +234,7 @@ impl ServerDb {
         crate::turn_telemetry_store::migrate_turn_telemetry_table(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
         crate::db_panels::migrate_panels_table(&self.pool).await?;
+        crate::db_session_lineage::migrate_session_lineage_table(&self.pool).await?;
         Ok(())
     }
 

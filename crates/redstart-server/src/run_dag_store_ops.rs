@@ -84,14 +84,26 @@ pub async fn cancel_waiting_dag_parent(
             parent.status.as_str()
         );
     }
+    let cancelled_children = cancel_waiting_dag_parent_tx(&mut tx, &mut parent, now).await?;
+    tx.commit().await?;
+    Ok(Some((parent, cancelled_children)))
+}
+
+/// Cancels a `waiting_children` parent run, its still-running DAG edges, and active local
+/// descendants inside an already-open `BEGIN IMMEDIATE` transaction.
+pub(crate) async fn cancel_waiting_dag_parent_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    parent: &mut AgentRunRecord,
+    now: i64,
+) -> Result<Vec<CancelledDagChild>> {
     sqlx::query(
         "UPDATE agent_runs SET status = 'cancelled', completed_at = ?, updated_at = ?
          WHERE run_id = ? AND status = 'waiting_children'",
     )
     .bind(now)
     .bind(now)
-    .bind(&clean_parent)
-    .execute(&mut *tx)
+    .bind(&parent.run_id)
+    .execute(&mut **tx)
     .await?;
     sqlx::query(
         "UPDATE run_dag_children SET status = 'cancelled', updated_at = ?, settled_at = ?
@@ -99,12 +111,12 @@ pub async fn cancel_waiting_dag_parent(
     )
     .bind(now)
     .bind(now)
-    .bind(&clean_parent)
-    .execute(&mut *tx)
+    .bind(&parent.run_id)
+    .execute(&mut **tx)
     .await?;
     insert_step_tx(
-        &mut tx,
-        &clean_parent,
+        tx,
+        &parent.run_id,
         "cancelled",
         "Cancelled waiting_children parent DAG run by user",
         None,
@@ -113,12 +125,11 @@ pub async fn cancel_waiting_dag_parent(
     )
     .await?;
 
-    let cancelled_children = cancel_local_descendants_tx(&mut tx, &clean_parent, now).await?;
-    tx.commit().await?;
+    let cancelled_children = cancel_local_descendants_tx(tx, &parent.run_id, now).await?;
     parent.status = RunStatus::Cancelled;
     parent.completed_at = Some(now);
     parent.updated_at = now;
-    Ok(Some((parent, cancelled_children)))
+    Ok(cancelled_children)
 }
 
 async fn cancel_local_descendants_tx(
