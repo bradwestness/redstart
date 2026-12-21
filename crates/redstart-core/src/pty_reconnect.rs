@@ -10,23 +10,55 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use redstart_protocol::{PtyCipherState, has_url_userinfo, is_secure_pty_url};
+use redstart_protocol::{
+    MAX_PTY_WIRE_FRAME_BYTES, PtyCipherState, has_url_userinfo, is_secure_pty_url,
+};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
+use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use zeroize::Zeroize;
 
 use super::pty_transport::{
-    IoExit, PtyHandshakeError, PtyIoContext, perform_client_handshake, run_pty_io_task,
+    IoExit, PTY_CONNECT_TIMEOUT, PtyIoContext, perform_client_handshake, run_pty_io_task,
 };
-use super::{
-    ActivePtyConnection, PTY_OUTBOUND_CHANNEL_CAPACITY, PtyEventListener, PtyOutbound,
-    open_pty_websocket,
-};
+use super::{ActivePtyConnection, PTY_OUTBOUND_CHANNEL_CAPACITY, PtyEventListener, PtyOutbound};
 use crate::pty_screen::PtyParserState;
 use crate::{MAX_FFI_ERROR_CHARS, RedstartError, truncate_chars};
+
+const MAX_PTY_WS_MESSAGE_BYTES: usize = MAX_PTY_WIRE_FRAME_BYTES + 1024;
+
+pub(super) async fn open_pty_websocket(
+    request: Request<()>,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    RedstartError,
+> {
+    let mut ws_config = WebSocketConfig::default();
+    ws_config.max_message_size = Some(MAX_PTY_WS_MESSAGE_BYTES);
+    ws_config.max_frame_size = Some(MAX_PTY_WS_MESSAGE_BYTES);
+
+    match tokio::time::timeout(
+        PTY_CONNECT_TIMEOUT,
+        connect_async_with_config(request, Some(ws_config), false),
+    )
+    .await
+    {
+        Ok(Ok((ws_stream, _))) => Ok(ws_stream),
+        Ok(Err(err)) => Err(RedstartError::ConnectionFailed {
+            reason: truncate_chars(&err.to_string(), MAX_FFI_ERROR_CHARS),
+        }),
+        Err(_) => Err(RedstartError::ConnectionFailed {
+            reason: format!(
+                "PTY connection timed out after {} seconds",
+                PTY_CONNECT_TIMEOUT.as_secs()
+            ),
+        }),
+    }
+}
 
 pub(super) fn build_pty_ws_request(
     url: &str,
@@ -70,6 +102,39 @@ const MIN_RECONNECT_GRACE: Duration = Duration::from_secs(10);
 const MAX_RECONNECT_GRACE: Duration = Duration::from_mins(15);
 const RECONNECT_GRACE_SLACK: Duration = Duration::from_secs(15);
 const RECONNECT_BACKOFF_MS: &[u64] = &[300, 1_000, 2_000, 4_000, 8_000, 10_000];
+
+pub(super) enum PtyHandshakeError {
+    SessionExpired(String),
+    Transient(String),
+}
+
+impl PtyHandshakeError {
+    pub(super) fn into_redstart_error(self) -> RedstartError {
+        let reason = match self {
+            Self::SessionExpired(msg) | Self::Transient(msg) => msg,
+        };
+        RedstartError::ConnectionFailed { reason }
+    }
+}
+
+pub(super) struct HandshakeTarget {
+    pub(super) cwd: Option<String>,
+    pub(super) label: Option<String>,
+    pub(super) persistent: bool,
+    pub(super) resume: Option<(String, String)>,
+}
+
+pub(super) struct CompletedHandshake {
+    pub(super) cipher: PtyCipherState,
+    pub(super) shell: String,
+    pub(super) cwd: String,
+    pub(super) fingerprint: String,
+    pub(super) resumed: bool,
+    pub(super) grace_secs: Option<u64>,
+    pub(super) session_id: Option<String>,
+    pub(super) label: Option<String>,
+    pub(super) persistent: bool,
+}
 
 pub(super) struct ResumeCreds {
     pub(super) session_id: String,
@@ -277,8 +342,12 @@ async fn try_resume_once(cfg: &ReconnectSupervisorConfig, sid: String, tok: Stri
         &mut ws_stream,
         cols,
         rows,
-        cfg.cwd.clone(),
-        Some((sid, tok)),
+        HandshakeTarget {
+            cwd: cfg.cwd.clone(),
+            label: None,
+            persistent: false,
+            resume: Some((sid, tok)),
+        },
     )
     .await
     {
@@ -312,7 +381,7 @@ async fn try_resume_once(cfg: &ReconnectSupervisorConfig, sid: String, tok: Stri
             rows: cur_rows,
         });
     }
-    if !cfg.notify_connected(handshake.shell, handshake.cwd, handshake.fingerprint) {
+    if !cfg.notify_connected(&handshake) {
         return ResumeStep::Aborted;
     }
     ResumeStep::Connected(Box::new((ws_tx, ws_rx, outbound_rx, handshake.cipher)))
@@ -373,10 +442,18 @@ impl ReconnectSupervisorConfig {
         }
     }
 
-    fn notify_connected(&self, shell: String, cwd: String, fingerprint: String) -> bool {
+    fn notify_connected(&self, hs: &CompletedHandshake) -> bool {
         let _lifecycle = self.lifecycle_mu.lock();
         if self.is_current_epoch() && !self.closed_notified.load(Ordering::SeqCst) {
-            self.listener.on_connected(shell, cwd, fingerprint);
+            self.listener
+                .on_connected(hs.shell.clone(), hs.cwd.clone(), hs.fingerprint.clone());
+            if let Some(ref sid) = hs.session_id {
+                self.listener.on_tab_attached(
+                    sid.clone(),
+                    hs.label.clone().unwrap_or_else(|| hs.shell.clone()),
+                    hs.persistent,
+                );
+            }
             true
         } else {
             false

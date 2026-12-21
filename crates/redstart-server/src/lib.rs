@@ -182,6 +182,7 @@ pub mod pty_registry;
 pub mod pty_routes;
 pub mod pty_security;
 pub mod pty_session;
+pub mod pty_tab_routes;
 pub mod push_dispatch;
 pub mod push_payload;
 pub mod push_routes;

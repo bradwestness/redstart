@@ -22,17 +22,75 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import uniffi.redstart_core.PtyColor
+import uniffi.redstart_core.PtyRow
 import uniffi.redstart_core.PtyScreenSnapshot
+import uniffi.redstart_core.PtySpan
+import uniffi.redstart_core.corePtyColorToArgb
 
 private val TERMINAL_BG_DARK = Color(0xFF0D1016)
 private val TERMINAL_FG_DARK = Color(0xFFE6EDF3)
+
+internal fun ptyColorToComposeColor(
+    color: PtyColor,
+    fallback: Color,
+    darkTheme: Boolean,
+    resolveArgb: (PtyColor, Boolean) -> UInt? = ::corePtyColorToArgb,
+): Color = resolveArgb(color, darkTheme)?.let { Color(it.toLong() and 0xFFFFFFFFL) } ?: fallback
+
+internal fun buildPtyRowAnnotatedString(
+    row: PtyRow,
+    defaultFg: Color,
+    defaultBg: Color,
+    cursorBg: Color,
+    cursorFg: Color,
+    darkTheme: Boolean,
+    resolveArgb: (PtyColor, Boolean) -> UInt? = ::corePtyColorToArgb,
+): AnnotatedString = buildAnnotatedString {
+    for (span in row.spans) {
+        val baseStyle = buildPtySpanStyle(span, defaultFg, defaultBg, darkTheme, resolveArgb)
+        val style = if (span.isCursor) {
+            baseStyle.copy(color = cursorFg, background = cursorBg)
+        } else {
+            baseStyle
+        }
+        pushStyle(style)
+        append(span.text)
+        pop()
+    }
+}
+
+private fun buildPtySpanStyle(
+    span: PtySpan,
+    defaultFg: Color,
+    defaultBg: Color,
+    darkTheme: Boolean,
+    resolveArgb: (PtyColor, Boolean) -> UInt?,
+): SpanStyle {
+    val rawFg = ptyColorToComposeColor(span.fg, defaultFg, darkTheme, resolveArgb)
+    val rawBg = ptyColorToComposeColor(span.bg, defaultBg, darkTheme, resolveArgb)
+    val fg = if (span.inverse) rawBg else rawFg
+    val bg = if (span.inverse) rawFg else rawBg
+    return SpanStyle(
+        color = fg,
+        background = if (bg == defaultBg) Color.Unspecified else bg,
+        fontWeight = if (span.bold) FontWeight.Bold else null,
+        fontStyle = if (span.italic) FontStyle.Italic else null,
+        textDecoration = if (span.underline) TextDecoration.Underline else null,
+    )
+}
 private val TERMINAL_BG_LIGHT = Color(0xFFF8F9FB)
 private val TERMINAL_FG_LIGHT = Color(0xFF181C24)
 

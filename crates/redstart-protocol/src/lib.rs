@@ -12,6 +12,7 @@ pub mod pty_crypto;
 #[cfg(test)]
 mod pty_crypto_tests;
 pub mod pty_frames;
+pub mod pty_status;
 pub mod stream_smooth;
 pub mod streaming_markdown;
 mod tool_detail;

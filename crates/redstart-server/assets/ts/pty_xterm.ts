@@ -485,3 +485,10 @@ export function bindPrivateShellControls(pane: HTMLElement, hooks: PrivateShellC
     hooks.onFocusTerminal();
   });
 }
+
+export function hidePtyPaneElement(): void {
+  const pane = $('rs-pty-pane');
+  if (!pane) return;
+  setPtyPaneMaximized(pane, false);
+  pane.hidden = true;
+}

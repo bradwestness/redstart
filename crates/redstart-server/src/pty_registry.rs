@@ -5,19 +5,24 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tracing::{info, warn};
-use zeroize::{Zeroize, Zeroizing};
+use axum::http::HeaderMap;
+use redstart_protocol::pty_status::PtyTabSummary;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, oneshot};
+use tracing::info;
+use zeroize::Zeroizing;
 
-use crate::auth::{AuthKind, AuthPrincipal};
-use crate::pty_buffer::run_session_output_pump;
+use crate::auth::{AuthPrincipal, CapabilitySet};
 pub use crate::pty_buffer::{MAX_DETACHED_BUFFER_BYTES, ManagedPtySession, NextOutbound};
+pub(crate) use crate::pty_buffer::{PtyTabEvent, WsPhoneEventStream};
+use crate::pty_buffer::{
+    broadcast_pty_tabs_changed, reap_if_detached_and_exited, run_session_output_pump,
+    spawn_grace_timer,
+};
+pub use crate::pty_security::owner_key_from_auth;
+use crate::pty_security::{generate_random_b64, hash_resume_token, is_secure_pty_principal};
 use crate::pty_session::PtySession;
 
 /// Maximum concurrent live or detached PTY sessions on a host.
@@ -43,51 +48,18 @@ pub struct AttachedPtySession {
     pub resumed: bool,
     pub shell: String,
     pub cwd: String,
+    pub label: String,
+    pub persistent: bool,
     pub session: Arc<ManagedPtySession>,
     pub cancel_rx: oneshot::Receiver<()>,
 }
 
-/// Computes a stable principal binding key so a resume token cannot be used across different
-/// authenticated identities. Returns `None` (fail closed) when no non-empty principal exists.
-#[must_use]
-pub fn owner_key_from_auth(auth: &AuthPrincipal) -> Option<String> {
-    match auth.kind {
-        AuthKind::TailscaleOwner | AuthKind::TailscalePeer => {
-            if let Some(login) = auth
-                .login
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(format!("ts-login:{}", login.to_ascii_lowercase()))
-            } else if let Some(stable_id) = auth
-                .stable_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(format!("ts-id:{stable_id}"))
-            } else {
-                auth.node_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|node| format!("ts-node:{}", node.to_ascii_lowercase()))
-            }
-        }
-        AuthKind::BearerToken | AuthKind::SessionCookie | AuthKind::QueryToken => {
-            Some("owner:token".to_owned())
-        }
-        AuthKind::NoAuthConfigured => Some("owner:local".to_owned()),
-        AuthKind::Unauthenticated => None,
-    }
-}
-
-struct PtySessionRegistryInner {
+pub(crate) struct PtySessionRegistryInner {
     grace_period: Duration,
     session_semaphore: Arc<Semaphore>,
     handshake_semaphore: Arc<Semaphore>,
-    sessions: Mutex<HashMap<String, Arc<ManagedPtySession>>>,
+    pub(crate) sessions: Mutex<HashMap<String, Arc<ManagedPtySession>>>,
+    pub(crate) tab_events_tx: broadcast::Sender<PtyTabEvent>,
 }
 
 impl Drop for PtySessionRegistryInner {
@@ -124,14 +96,37 @@ impl PtySessionRegistry {
     /// Creates a registry with a custom detach grace period (e.g., short deadlines in tests).
     #[must_use]
     pub fn with_grace(grace_period: Duration) -> Self {
+        let (tab_events_tx, _) = broadcast::channel::<PtyTabEvent>(128);
         Self {
             inner: Arc::new(PtySessionRegistryInner {
                 grace_period,
                 session_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_PTY_SESSIONS)),
                 handshake_semaphore: Arc::new(Semaphore::new(MAX_HANDSHAKE_CONCURRENCY)),
                 sessions: Mutex::new(HashMap::new()),
+                tab_events_tx,
             }),
         }
+    }
+
+    /// Subscribes an ACP WebSocket principal to owner-scoped `pty_tabs_changed` frames iff it
+    /// holds `CapabilitySet::ALL`, arrived over a secure PTY transport, and has an owner key.
+    pub(crate) fn subscribe_tab_events_for_ws(
+        &self,
+        auth: &AuthPrincipal,
+        headers: &HeaderMap,
+    ) -> Option<(String, broadcast::Receiver<PtyTabEvent>)> {
+        if !auth.is_authenticated()
+            || !auth.has(CapabilitySet::ALL)
+            || !is_secure_pty_principal(auth, headers)
+        {
+            return None;
+        }
+        let owner_key = owner_key_from_auth(auth)?;
+        Some((owner_key, self.inner.tab_events_tx.subscribe()))
+    }
+
+    fn broadcast_tabs_changed(&self, owner_key: &str, session_id: &str, reason: &str) {
+        broadcast_pty_tabs_changed(&self.inner.tab_events_tx, owner_key, session_id, reason);
     }
 
     /// Returns the configured detach grace period in whole seconds.
@@ -163,6 +158,29 @@ impl PtySessionRegistry {
         rows: u16,
         owner_key: String,
     ) -> Result<AttachedPtySession, PtyRegistryError> {
+        self.create_session_with_options(
+            requested_cwd,
+            fallback_cwd,
+            cols,
+            rows,
+            owner_key,
+            None,
+            false,
+        )
+    }
+
+    /// Spawns a fresh labeled, optionally persistent PTY session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_options(
+        &self,
+        requested_cwd: Option<&str>,
+        fallback_cwd: &Path,
+        cols: u16,
+        rows: u16,
+        owner_key: String,
+        label: Option<&str>,
+        persistent: bool,
+    ) -> Result<AttachedPtySession, PtyRegistryError> {
         let permit = Arc::clone(&self.inner.session_semaphore)
             .try_acquire_owned()
             .map_err(|_| PtyRegistryError::MaxSessionsReached)?;
@@ -183,15 +201,27 @@ impl PtySessionRegistry {
             &token_hash,
             cancel_tx,
             permit,
+            label,
+            persistent,
         ));
         let shell = managed.shell_label.clone();
         let cwd = managed.cwd_display.clone();
+        let resolved_label = managed
+            .state
+            .lock()
+            .map_or_else(|_| shell.clone(), |s| s.label.clone());
 
         if let Ok(mut map) = self.inner.sessions.lock() {
             map.insert(session_id.clone(), Arc::clone(&managed));
         }
 
-        tokio::spawn(run_session_output_pump(Arc::clone(&managed), raw_out_rx));
+        tokio::spawn(run_session_output_pump(
+            Arc::clone(&managed),
+            raw_out_rx,
+            self.inner.tab_events_tx.clone(),
+            Arc::downgrade(&self.inner),
+        ));
+        self.broadcast_tabs_changed(&managed.owner_key, &session_id, "created");
 
         Ok(AttachedPtySession {
             session_id,
@@ -200,6 +230,8 @@ impl PtySessionRegistry {
             resumed: false,
             shell,
             cwd,
+            label: resolved_label,
+            persistent,
             session: managed,
             cancel_rx,
         })
@@ -241,6 +273,11 @@ impl PtySessionRegistry {
         managed.resize(cols, rows);
         managed.output_notify.notify_one();
         managed.space_notify.notify_one();
+        let (label, persistent) = managed.state.lock().map_or_else(
+            |_| (managed.shell_label.clone(), false),
+            |s| (s.label.clone(), s.persistent),
+        );
+        self.broadcast_tabs_changed(&managed.owner_key, &managed.session_id, "attached");
 
         Ok(AttachedPtySession {
             session_id: managed.session_id.clone(),
@@ -249,6 +286,8 @@ impl PtySessionRegistry {
             resumed: true,
             shell: managed.shell_label.clone(),
             cwd: managed.cwd_display.clone(),
+            label,
+            persistent,
             session: managed,
             cancel_rx,
         })
@@ -267,7 +306,7 @@ impl PtySessionRegistry {
             return;
         };
 
-        let armed = {
+        let (armed, exited) = {
             let Ok(mut state) = managed.state.lock() else {
                 return;
             };
@@ -279,23 +318,34 @@ impl PtySessionRegistry {
             if let Some(prev) = state.grace_abort.take() {
                 prev.abort();
             }
-            let weak_inner = Arc::downgrade(&self.inner);
-            let sid = session_id.to_owned();
-            let grace = self.inner.grace_period;
-            let timer = tokio::spawn(async move {
-                tokio::time::sleep(grace).await;
-                expire_detached_session(&weak_inner, &sid, attach_gen);
-            });
-            state.grace_abort = Some(timer.abort_handle());
-            true
+            if state.exited_code.is_some() {
+                (false, true)
+            } else {
+                if !state.persistent {
+                    state.grace_abort = Some(spawn_grace_timer(
+                        Arc::downgrade(&self.inner),
+                        session_id,
+                        attach_gen,
+                        self.inner.grace_period,
+                    ));
+                }
+                (true, false)
+            }
         };
 
+        if exited {
+            if reap_if_detached_and_exited(&Arc::downgrade(&self.inner), session_id) {
+                self.broadcast_tabs_changed(&managed.owner_key, session_id, "exited");
+            }
+            return;
+        }
         if armed {
             managed.space_notify.notify_one();
+            self.broadcast_tabs_changed(&managed.owner_key, session_id, "detached");
             info!(
                 shell = %managed.shell_label,
                 grace_secs = self.inner.grace_period.as_secs(),
-                "Private Shell detached after transport drop; holding PTY during grace window"
+                "Private Shell detached; holding PTY in RAM"
             );
         }
     }
@@ -311,6 +361,7 @@ impl PtySessionRegistry {
             .and_then(|mut map| map.remove(session_id));
         if let Some(session) = removed {
             session.terminate_now();
+            self.broadcast_tabs_changed(&session.owner_key, session_id, "closed");
         }
     }
 
@@ -329,54 +380,101 @@ impl PtySessionRegistry {
         });
         if let Some(session) = removed {
             session.terminate_now();
+            self.broadcast_tabs_changed(&session.owner_key, session_id, "closed");
         }
     }
-}
 
-fn expire_detached_session(
-    weak_inner: &Weak<PtySessionRegistryInner>,
-    session_id: &str,
-    expected_gen: u64,
-) {
-    let Some(inner) = weak_inner.upgrade() else {
-        return;
-    };
-    let candidate = {
-        let Ok(mut map) = inner.sessions.lock() else {
-            return;
-        };
-        let should_remove = map.get(session_id).is_some_and(|session| {
-            session
-                .state
-                .lock()
-                .is_ok_and(|s| !s.attached && s.attach_gen == expected_gen)
+    /// Lists all active/detached PTY tabs owned by `owner_key` (sorted by creation time).
+    #[must_use]
+    pub fn list_tabs_for_owner(&self, owner_key: &str) -> Vec<PtyTabSummary> {
+        let owned: Vec<Arc<ManagedPtySession>> = self.inner.sessions.lock().map_or_default(|map| {
+            map.values()
+                .filter(|s| s.owner_key == owner_key)
+                .cloned()
+                .collect()
         });
-        if should_remove {
-            map.remove(session_id)
-        } else {
-            None
-        }
-    };
-    if let Some(session) = candidate {
-        warn!(
-            shell = %session.shell_label,
-            "Private Shell detach grace window expired; terminating PTY"
-        );
-        session.terminate_now();
+        let mut tabs: Vec<PtyTabSummary> = owned.iter().filter_map(|s| s.tab_summary()).collect();
+        tabs.sort_by_key(|t| t.created_at_ms);
+        tabs
     }
-}
 
-fn generate_random_b64(num_bytes: usize) -> Result<String, ()> {
-    let mut raw = vec![0u8; num_bytes];
-    getrandom::fill(&mut raw).map_err(|_| ())?;
-    let encoded = URL_SAFE_NO_PAD.encode(&raw);
-    raw.zeroize();
-    Ok(encoded)
-}
+    /// Issues a fresh single-use 30s handoff token for `owner_key` to re-attach to `session_id`
+    /// from any authenticated device over a new E2EE `/ws/pty` connection.
+    pub fn issue_handoff_for_owner(
+        &self,
+        session_id: &str,
+        owner_key: &str,
+    ) -> Result<(Zeroizing<String>, PtyTabSummary), PtyRegistryError> {
+        let managed = self
+            .inner
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned())
+            .filter(|s| s.owner_key == owner_key)
+            .ok_or(PtyRegistryError::SessionExpired)?;
+        let token =
+            Zeroizing::new(generate_random_b64(32).map_err(|()| PtyRegistryError::CryptoFailure)?);
+        let hash = hash_resume_token(token.as_str());
+        if !managed.install_handoff_token(&hash) {
+            return Err(PtyRegistryError::SessionExpired);
+        }
+        let summary = managed
+            .tab_summary()
+            .ok_or(PtyRegistryError::SessionExpired)?;
+        Ok((token, summary))
+    }
 
-fn hash_resume_token(token: &str) -> Zeroizing<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"redstart-pty-resume-v1:");
-    hasher.update(token.as_bytes());
-    Zeroizing::new(hasher.finalize().into())
+    /// Updates a tab's user label and/or persistence flag if owned by `owner_key`.
+    #[must_use]
+    pub fn update_tab_for_owner(
+        &self,
+        session_id: &str,
+        owner_key: &str,
+        label: Option<&str>,
+        persistent: Option<bool>,
+    ) -> Option<PtyTabSummary> {
+        let managed = self
+            .inner
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned())
+            .filter(|s| s.owner_key == owner_key)?;
+        let updated = managed.update_meta(label, persistent)?;
+        if persistent == Some(false)
+            && let Ok(mut state) = managed.state.lock()
+            && !state.terminated
+            && !state.attached
+            && state.exited_code.is_none()
+            && state.grace_abort.is_none()
+        {
+            state.grace_abort = Some(spawn_grace_timer(
+                Arc::downgrade(&self.inner),
+                session_id,
+                state.attach_gen,
+                self.inner.grace_period,
+            ));
+        }
+        self.broadcast_tabs_changed(owner_key, session_id, "updated");
+        Some(updated)
+    }
+
+    /// Explicitly terminates a tab if owned by `owner_key`.
+    #[must_use]
+    pub fn terminate_for_owner(&self, session_id: &str, owner_key: &str) -> bool {
+        let removed = self.inner.sessions.lock().ok().and_then(|mut map| {
+            let owned = map
+                .get(session_id)
+                .is_some_and(|s| s.owner_key == owner_key);
+            if owned { map.remove(session_id) } else { None }
+        });
+        if let Some(session) = removed {
+            session.terminate_now();
+            self.broadcast_tabs_changed(owner_key, session_id, "closed");
+            true
+        } else {
+            false
+        }
+    }
 }

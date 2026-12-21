@@ -200,3 +200,36 @@ fn classifies_interactive_resolved_and_phone_actions() {
         CoreRawNotification::Ignored
     );
 }
+
+#[test]
+fn classifies_pty_tabs_changed_phone_actions() {
+    let pty_attn = core_classify_raw_notification(
+        r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"pty_tabs_changed","session_id":"pty-tab-1","reason":"status","status":"needs-input","detail":"Approve \u001b[31msudo\u202e","label":"Build\u200b","needs_attention":true}}"#,
+    );
+    assert_eq!(
+        pty_attn,
+        CoreRawNotification::PtyTabsChanged {
+            session_id: "pty-tab-1".into(),
+            reason: "status".into(),
+            status: Some("needs_input".into()),
+            detail: Some("Approve [31msudo".into()),
+            label: Some("Build".into()),
+            needs_attention: true,
+        }
+    );
+
+    let pty_closed = core_classify_raw_notification(
+        r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"pty_tabs_changed","session_id":"pty-tab-2","reason":"closed","status":"bogus"}}"#,
+    );
+    assert_eq!(
+        pty_closed,
+        CoreRawNotification::PtyTabsChanged {
+            session_id: "pty-tab-2".into(),
+            reason: "closed".into(),
+            status: None,
+            detail: None,
+            label: None,
+            needs_attention: false,
+        }
+    );
+}

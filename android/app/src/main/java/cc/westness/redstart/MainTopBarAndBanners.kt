@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,6 +49,7 @@ internal fun RedstartTopBar(
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
     onOpenPanels: () -> Unit = {},
+    onOpenPrivateShellTab: (String?) -> Unit = {},
     onToggleWorkspace: () -> Unit,
 ) {
     TopAppBar(
@@ -88,6 +90,7 @@ internal fun RedstartTopBar(
                 onToggleUsage = onToggleUsage,
                 onToggleVoiceReplies = onToggleVoiceReplies,
                 onOpenPanels = onOpenPanels,
+                onOpenPrivateShellTab = onOpenPrivateShellTab,
                 onToggleWorkspace = onToggleWorkspace,
             )
         },
@@ -103,6 +106,7 @@ private fun RedstartTopBarActions(
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
     onOpenPanels: () -> Unit,
+    onOpenPrivateShellTab: (String?) -> Unit,
     onToggleWorkspace: () -> Unit,
 ) {
     if (state.isConnected || state.attentionInbox.counts.total > 0 || state.fleet.inboxTotalCount > 0) {
@@ -125,6 +129,7 @@ private fun RedstartTopBarActions(
         )
     }
     TopBarPanelsButton(state = state, onClick = onOpenPanels)
+    TopBarPtyAttentionButton(state = state, onOpenPrivateShellTab = onOpenPrivateShellTab)
     if (state.isConnected) {
         IconButton(onClick = onToggleWorkspace) {
             Icon(
@@ -152,6 +157,29 @@ private fun TopBarPanelsButton(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).size(10.dp),
+            ) {}
+        }
+    }
+}
+
+@Composable
+private fun TopBarPtyAttentionButton(
+    state: RedstartUiState,
+    onOpenPrivateShellTab: (String?) -> Unit,
+) {
+    if (!state.isConnected || state.ptyTabsAttentionIds.isEmpty()) return
+    val targetSid = state.pendingPtyAttention?.sessionId ?: state.ptyTabsAttentionIds.firstOrNull()
+    IconButton(onClick = { onOpenPrivateShellTab(targetSid) }) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.Terminal,
+                contentDescription = "Open Private Shell tab needing attention",
+                tint = MaterialTheme.colorScheme.tertiary,
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.align(Alignment.TopEnd).size(10.dp),
             ) {}
         }
@@ -219,6 +247,7 @@ internal fun RedstartStatusBanners(
     vm: RedstartViewModel,
     showTailscaleCard: Boolean,
     onOpenAttention: () -> Unit,
+    onOpenPrivateShellTab: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val retryConnect = {
@@ -291,6 +320,11 @@ internal fun RedstartStatusBanners(
             onOpenInbox = onOpenAttention,
         )
     }
+    PtyAttentionBannerHost(
+        state = state,
+        vm = vm,
+        onOpenPrivateShellTab = onOpenPrivateShellTab,
+    )
     state.bannerMessage?.let { msg ->
         val targetSid = state.bannerSessionId?.takeIf {
             it.isNotBlank() && (
@@ -342,6 +376,79 @@ private fun TailscaleReminderCard(
                 Button(onClick = onOpenTailscale) { Text("Open Tailscale") }
                 OutlinedButton(onClick = onRetry) { Text("Retry") }
             }
+        }
+    }
+}
+
+@Composable
+private fun PtyAttentionBannerHost(
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    onOpenPrivateShellTab: (String?) -> Unit,
+) {
+    if (state.isHandsFreeMode) return
+    val attn = state.pendingPtyAttention ?: return
+    PtyAttentionBannerCard(
+        attn = attn,
+        onOpenTab = {
+            vm.dismissPtyAttention()
+            onOpenPrivateShellTab(attn.sessionId)
+        },
+        onDismiss = vm::dismissPtyAttention,
+    )
+}
+
+@Composable
+private fun PtyAttentionBannerCard(
+    attn: PendingPtyAttentionUi,
+    onOpenTab: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isError = attn.status == "error"
+    Surface(
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer
+        },
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(
+            1.dp,
+            if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+        ),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenTab),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Terminal,
+                contentDescription = null,
+                tint = if (isError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                },
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = formatPtyAttentionTitle(attn),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatPtyAttentionSubtitle(attn),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onOpenTab) { Text("Open tab") }
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
         }
     }
 }

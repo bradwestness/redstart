@@ -24,7 +24,10 @@ use crate::pty_registry::{
     AttachedPtySession, ManagedPtySession, NextOutbound, PtySessionRegistry, owner_key_from_auth,
 };
 pub use crate::pty_security::is_secure_pty_request;
-use crate::pty_security::{perform_pty_handshake, send_handshake_failure};
+use crate::pty_security::{
+    perform_pty_handshake, send_handshake_failure, send_initial_activity,
+    send_initial_session_token, send_ws_timed,
+};
 use crate::server::{RouterState, is_allowed_ws_origin};
 
 const PTY_WS_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -40,6 +43,24 @@ pub fn build_router_with_db_and_pty_registry(
     pty_registry: PtySessionRegistry,
 ) -> Router {
     let mut router_state = crate::server_state::init_router_state(state, Some(db), None);
+    router_state.pty_registry = pty_registry;
+    crate::server::build_router_inner(router_state)
+}
+
+/// Builds an Axum router with custom `ServerDb`, `TailscaleAuthConfig`, and `PtySessionRegistry`.
+pub fn build_router_with_db_auth_and_pty_registry(
+    state: crate::server::AppState,
+    db: crate::db::ServerDb,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+    pty_registry: PtySessionRegistry,
+) -> Router {
+    let mut router_state = crate::server_state::init_router_state_with_auth(
+        state,
+        Some(db),
+        None,
+        tailscale_auth,
+        false,
+    );
     router_state.pty_registry = pty_registry;
     crate::server::build_router_inner(router_state)
 }
@@ -142,6 +163,8 @@ async fn handle_pty_socket(
         resumed,
         shell: shell_name,
         cwd: _,
+        label: _,
+        persistent: _,
         session,
         cancel_rx,
     } = attached;
@@ -212,32 +235,6 @@ async fn handle_pty_socket(
     );
 }
 
-async fn send_initial_session_token(
-    socket: &mut WebSocket,
-    seal_half: &mut PtySealHalf,
-    session_id: &str,
-    resume_token: Zeroizing<String>,
-) -> bool {
-    let token_frame = PtyFrame::SessionToken {
-        session_id: session_id.to_owned(),
-        resume_token: resume_token.as_str().to_owned(),
-    };
-    drop(resume_token);
-    let token_wire = seal_half.seal_frame(&token_frame);
-    drop(token_frame);
-    match token_wire {
-        Ok(wire) => matches!(
-            tokio::time::timeout(
-                PTY_WS_WRITE_TIMEOUT,
-                socket.send(Message::Binary(wire.into())),
-            )
-            .await,
-            Ok(Ok(()))
-        ),
-        Err(_) => false,
-    }
-}
-
 fn finalize_pty_attachment(
     pty_registry: &PtySessionRegistry,
     session_id: &str,
@@ -265,7 +262,7 @@ fn finalize_pty_attachment(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_outbound_loop(
     mut ws_tx: futures_util::stream::SplitSink<WebSocket, Message>,
     mut seal: PtySealHalf,
@@ -281,7 +278,8 @@ async fn run_outbound_loop(
     let mut activity_interval = tokio::time::interval(Duration::from_millis(750));
     activity_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     activity_interval.tick().await;
-    let Some(mut last_fg_process) = send_initial_activity(&mut ws_tx, &mut seal, &session).await
+    let Some((mut last_fg_process, mut last_status_seq)) =
+        send_initial_activity(&mut ws_tx, &mut seal, &session).await
     else {
         return LoopDisposition::Detach;
     };
@@ -293,7 +291,7 @@ async fn run_outbound_loop(
                 let _ = tokio::time::timeout(PTY_WS_SUPERSEDED_CLOSE_TIMEOUT, ws_tx.close()).await;
                 return LoopDisposition::Superseded;
             }
-            mut next = session.wait_for_outbound(attach_gen) => {
+            mut next = session.wait_for_outbound(attach_gen, last_status_seq) => {
                 match &mut next {
                     NextOutbound::Data { head_offset, bytes } => {
                         let head_offset = *head_offset;
@@ -308,6 +306,19 @@ async fn run_outbound_loop(
                         }
                         if !session.ack_outbound_bytes(attach_gen, head_offset, byte_len) {
                             return LoopDisposition::Superseded;
+                        }
+                    }
+                    NextOutbound::Status { seq, update } => {
+                        last_status_seq = *seq;
+                        let frame = PtyFrame::ProgramStatus {
+                            status: update.as_ref().map(|u| u.status),
+                            detail: update.as_ref().and_then(|u| u.detail.clone()),
+                        };
+                        let Ok(wire) = seal.seal_frame(&frame) else {
+                            return LoopDisposition::Terminate;
+                        };
+                        if !send_ws_timed(&mut ws_tx, Message::Binary(wire.into())).await {
+                            return LoopDisposition::Detach;
                         }
                     }
                     NextOutbound::Exited(code) => {
@@ -436,7 +447,7 @@ async fn run_inbound_loop(
                     Ok(PtyFrame::Exit { .. } | PtyFrame::SessionToken { .. }) => {
                         return LoopDisposition::Terminate;
                     }
-                    Ok(PtyFrame::Activity { .. }) => {}
+                    Ok(PtyFrame::Activity { .. } | PtyFrame::ProgramStatus { .. }) => {}
                     Err(err) => {
                         warn!(error = %err, "Private Shell AEAD verification failed; terminating session");
                         return LoopDisposition::Terminate;
@@ -460,31 +471,4 @@ async fn run_inbound_loop(
         }
     }
     LoopDisposition::Detach
-}
-
-async fn send_initial_activity(
-    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    seal: &mut PtySealHalf,
-    session: &ManagedPtySession,
-) -> Option<Option<String>> {
-    let current_fg = session.foreground_process();
-    let frame = PtyFrame::Activity {
-        process: current_fg.clone(),
-    };
-    if let Ok(wire) = seal.seal_frame(&frame)
-        && !send_ws_timed(ws_tx, Message::Binary(wire.into())).await
-    {
-        return None;
-    }
-    Some(current_fg)
-}
-
-async fn send_ws_timed(
-    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    msg: Message,
-) -> bool {
-    matches!(
-        tokio::time::timeout(PTY_WS_WRITE_TIMEOUT, ws_tx.send(msg)).await,
-        Ok(Ok(()))
-    )
 }

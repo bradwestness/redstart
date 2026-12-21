@@ -1,0 +1,162 @@
+/* Multi-Tab Persistent Private Shell Tab Strip & OSC 7501 Program Status Badges */
+
+#rs-pty-btn.has-pty-attention::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+  margin-left: 0.15rem;
+  flex-shrink: 0;
+}
+
+.rs-pty-prog-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.69rem;
+  font-weight: 600;
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-bg);
+  color: var(--rs-muted);
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rs-pty-prog-pill[data-program-status="working"] {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(96, 165, 250, 0.14);
+  color: #60a5fa;
+}
+
+.rs-pty-prog-pill[data-program-status="needs_input"] {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.rs-pty-prog-pill[data-program-status="done"] {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+
+.rs-pty-prog-pill[data-program-status="error"] {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+
+.rs-pty-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.65rem;
+  border-bottom: 1px solid var(--rs-border);
+  background: var(--rs-bg);
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.rs-pty-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.12rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface);
+  color: var(--rs-muted);
+  padding: 0.08rem 0.2rem 0.08rem 0.35rem;
+  flex-shrink: 0;
+  max-width: 220px;
+}
+
+.rs-pty-tab.active {
+  border-color: var(--rs-accent);
+  background: color-mix(in srgb, var(--rs-accent) 14%, var(--rs-surface));
+  color: var(--rs-text);
+}
+
+.rs-pty-tab.is-detached {
+  border-style: dashed;
+}
+
+.rs-pty-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0.16rem 0.22rem;
+  margin: 0;
+  font-size: 0.74rem;
+  font-weight: 500;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.rs-pty-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+
+.rs-pty-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--rs-muted);
+}
+
+.rs-pty-tab-icon.is-working { color: #60a5fa; }
+.rs-pty-tab-icon.is-needs_input { color: #f59e0b; }
+.rs-pty-tab-icon.is-done { color: #34d399; }
+.rs-pty-tab-icon.is-error { color: #f87171; }
+
+.rs-pty-tab-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  padding: 0.16rem;
+  margin: 0;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  width: auto;
+}
+
+.rs-pty-tab-act:hover {
+  background: rgba(128, 128, 128, 0.18);
+  color: var(--rs-text);
+}
+
+.rs-pty-tab-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  border: 1px dashed var(--rs-border-strong, var(--rs-border));
+  background: transparent;
+  color: var(--rs-muted);
+  border-radius: 0.45rem;
+  padding: 0.18rem 0.48rem;
+  margin: 0;
+  font-size: 0.73rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  width: auto;
+}
+
+.rs-pty-tab-add:hover {
+  border-color: var(--rs-accent);
+  color: var(--rs-text);
+}

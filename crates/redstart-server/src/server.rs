@@ -15,8 +15,8 @@ use futures_util::{SinkExt, StreamExt};
 use redstart_protocol::{normalize_inbound_message, try_handle_ping};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::OnceCell;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{OnceCell, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::agent::{AgentHandle, PromptSendError};
@@ -259,6 +259,7 @@ pub(crate) fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::panels_routes::routes())
         .merge(crate::lsp_routes::routes())
         .merge(crate::pty_routes::routes())
+        .merge(crate::pty_tab_routes::routes())
         .merge(crate::push_routes::routes())
         .merge(crate::turn_telemetry_routes::routes())
         .merge(crate::web_attention::routes())
@@ -1060,7 +1061,12 @@ fn upgrade_for_agent(
 
     let replay_after = query.get("after").and_then(|v| v.parse::<u64>().ok());
 
-    let phone_action_rx = state.phone_action_tx.subscribe();
+    let phone_events = crate::pty_registry::WsPhoneEventStream::new(
+        state.phone_action_tx.subscribe(),
+        state
+            .pty_registry
+            .subscribe_tab_events_for_ws(auth, headers),
+    );
     let connected_clients = state.app.connected_clients;
     let db_cell = Arc::clone(&state.db);
     let prompt_queue = state.prompt_queue;
@@ -1074,7 +1080,7 @@ fn upgrade_for_agent(
             db_cell,
             connected_clients,
             replay_after,
-            phone_action_rx,
+            phone_events,
         )
     })
     .into_response()
@@ -1204,7 +1210,7 @@ async fn handle_socket(
     db_cell: Arc<OnceCell<ServerDb>>,
     connected_clients: Arc<AtomicUsize>,
     replay_after: Option<u64>,
-    mut phone_action_rx: broadcast::Receiver<String>,
+    mut phone_events: crate::pty_registry::WsPhoneEventStream,
 ) {
     let (_counter_guard, active) = ClientCounterGuard::new(connected_clients);
     info!(
@@ -1226,7 +1232,6 @@ async fn handle_socket(
     let mut ping_interval = tokio::time::interval(WS_PING_INTERVAL);
     ping_interval.tick().await;
     let mut awaiting_pong = false;
-    let mut phone_action_open = true;
     let (host_reply_tx, mut host_reply_rx) = tokio::sync::mpsc::channel::<String>(32);
     let (disconnect_tx, disconnect_rx) = tokio::sync::watch::channel(false);
 
@@ -1527,19 +1532,9 @@ async fn handle_socket(
                     break;
                 }
             }
-            phone_action = phone_action_rx.recv(), if phone_action_open => {
-                match phone_action {
-                    Ok(frame) => {
-                        if ws_tx.send(Message::Text(frame.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(skipped)) => {
-                        warn!(skipped, "WebSocket client lagged behind phone action stream");
-                    }
-                    Err(RecvError::Closed) => {
-                        phone_action_open = false;
-                    }
+            Some(frame) = phone_events.next_frame() => {
+                if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+                    break;
                 }
             }
             _ = ping_interval.tick() => {

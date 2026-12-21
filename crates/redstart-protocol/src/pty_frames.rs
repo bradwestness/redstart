@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroize;
 
+use crate::pty_status::{
+    PtyProgramStatus, decode_program_status_payload, encode_program_status_payload,
+    is_unsafe_terminal_char,
+};
+
 /// Wire protocol version for `/ws/pty` handshakes.
 pub const PTY_PROTOCOL_VERSION: u8 = 1;
 /// Maximum plaintext bytes inside a single encrypted PTY frame (64 KiB).
@@ -28,6 +33,7 @@ const TAG_KEEPALIVE: u8 = 0x04;
 const TAG_ACTIVITY: u8 = 0x05;
 const TAG_SESSION_TOKEN: u8 = 0x06;
 const TAG_CLOSE: u8 = 0x07;
+const TAG_PROGRAM_STATUS: u8 = 0x08;
 const MAX_PTY_ACTIVITY_NAME_CHARS: usize = 64;
 const MAX_PTY_SESSION_ID_BYTES: usize = 128;
 const MAX_PTY_RESUME_TOKEN_BYTES: usize = 256;
@@ -81,6 +87,12 @@ pub struct PtyClientHello {
     /// Single-use server-issued resume token matching `resume_session_id` (rotated on resume).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_token: Option<String>,
+    /// Optional human-chosen tab label when creating a new persistent PTY tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// When `true`, the PTY tab remains alive across disconnects until explicitly closed or host restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<bool>,
 }
 
 impl std::fmt::Debug for PtyClientHello {
@@ -123,6 +135,15 @@ pub struct PtyServerHello {
     /// Server-enforced detach grace window in seconds for unexpected disconnects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grace_secs: Option<u64>,
+    /// Stable host-assigned PTY tab identifier (for tab strip tracking; never a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// User-visible label of the attached PTY tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// `true` when this PTY tab persists across disconnects until explicitly closed or host restart.
+    #[serde(default)]
+    pub persistent: bool,
 }
 
 /// Decrypted application-layer PTY frame carried inside each AES-256-GCM message.
@@ -148,6 +169,11 @@ pub enum PtyFrame {
     /// Explicit user-initiated close (client -> server). Tells the server to terminate the shell
     /// immediately rather than holding it in the detached grace window.
     Close,
+    /// In-memory OSC 7501 program status update (server -> client).
+    ProgramStatus {
+        status: Option<PtyProgramStatus>,
+        detail: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for PtyFrame {
@@ -160,6 +186,9 @@ impl std::fmt::Debug for PtyFrame {
             Self::Activity { process } => write!(f, "PtyFrame::Activity({process:?})"),
             Self::SessionToken { .. } => f.write_str("PtyFrame::SessionToken([redacted])"),
             Self::Close => f.write_str("PtyFrame::Close"),
+            Self::ProgramStatus { status, .. } => {
+                write!(f, "PtyFrame::ProgramStatus({status:?})")
+            }
         }
     }
 }
@@ -179,7 +208,8 @@ impl Drop for PtyFrame {
             | Self::Exit { .. }
             | Self::Keepalive
             | Self::Activity { .. }
-            | Self::Close => {}
+            | Self::Close
+            | Self::ProgramStatus { .. } => {}
         }
     }
 }
@@ -255,6 +285,13 @@ impl PtyFrame {
                 buf
             }
             Self::Close => vec![TAG_CLOSE],
+            Self::ProgramStatus { status, detail } => {
+                let payload = encode_program_status_payload(*status, detail.as_deref());
+                let mut buf = Vec::with_capacity(1 + payload.len());
+                buf.push(TAG_PROGRAM_STATUS);
+                buf.extend_from_slice(&payload);
+                buf
+            }
         };
         if out.len() > MAX_PTY_PLAINTEXT_BYTES {
             out.zeroize();
@@ -339,6 +376,11 @@ impl PtyFrame {
                 }
                 Ok(Self::Close)
             }
+            TAG_PROGRAM_STATUS => {
+                let (status, detail) = decode_program_status_payload(rest)
+                    .ok_or(PtyCryptoError::InvalidPlaintextFrame)?;
+                Ok(Self::ProgramStatus { status, detail })
+            }
             _ => Err(PtyCryptoError::InvalidPlaintextFrame),
         }
     }
@@ -383,25 +425,6 @@ pub fn sanitize_terminal_command(raw: &str) -> Option<String> {
     } else {
         Some(trimmed.to_owned())
     }
-}
-
-fn is_unsafe_terminal_char(ch: char) -> bool {
-    let cp = u32::from(ch);
-    cp <= 0x1F
-        || cp == 0x7F
-        || (0x80..=0x9F).contains(&cp)
-        || matches!(
-            cp,
-            0x00AD
-                | 0x034F
-                | 0x061C
-                | 0x200B..=0x200F
-                | 0x2028..=0x202E
-                | 0x2060..=0x2064
-                | 0x2066..=0x2069
-                | 0xFEFF
-                | 0xE0000..=0xE007F
-        )
 }
 
 /// Returns `true` strictly when an HTTP `Host` / URL authority is a valid loopback host

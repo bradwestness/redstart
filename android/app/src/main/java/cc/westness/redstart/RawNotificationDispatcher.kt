@@ -45,6 +45,9 @@ internal class RawNotificationDispatcher(
             is CoreRawNotification.PanelsChanged -> {
                 rt.panelsCoordinator.handlePanelsChanged(epoch, classified.sessionId, classified.reason)
             }
+            is CoreRawNotification.PtyTabsChanged -> {
+                rt.updateStateForEpoch(epoch) { applyPtyTabsChangedToState(it, classified) }
+            }
             is CoreRawNotification.PhoneBridge -> handleRawPhoneBridge(epoch, classified.rawParamsJson)
             CoreRawNotification.Ignored -> Unit
         }

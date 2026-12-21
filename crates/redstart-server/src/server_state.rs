@@ -179,6 +179,7 @@ pub(crate) fn init_router_state_with_lsp(
     } else {
         crate::mesh_registry::MeshRefreshHandle::inert()
     };
+    let pty_registry = crate::pty_registry::PtySessionRegistry::new();
     RouterState {
         app: state,
         phone_action_tx,
@@ -201,7 +202,7 @@ pub(crate) fn init_router_state_with_lsp(
         handoff_drafts: crate::fleet_teleport_client::HandoffDraftStore::default(),
         matrix_runs: crate::fleet_matrix::MatrixRunStore::default(),
         remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry::default(),
-        pty_registry: crate::pty_registry::PtySessionRegistry::new(),
+        pty_registry,
         lsp,
         _mesh_refresh: Arc::new(mesh_refresh),
     }

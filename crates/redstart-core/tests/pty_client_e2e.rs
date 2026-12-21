@@ -48,6 +48,8 @@ impl PtyEventListener for ChannelListener {
         });
     }
 
+    fn on_tab_attached(&self, _session_id: String, _label: String, _persistent: bool) {}
+
     fn on_reconnecting(&self, attempt: u32, reason: String) {
         let _ = self
             .tx
@@ -59,6 +61,8 @@ impl PtyEventListener for ChannelListener {
     }
 
     fn on_foreground_process_changed(&self, _process: Option<String>) {}
+
+    fn on_program_status_changed(&self, _status: Option<String>, _detail: Option<String>) {}
 
     fn on_exited(&self, exit_code: i32) {
         let _ = self.tx.send(RecordedPtyEvent::Exited(exit_code));

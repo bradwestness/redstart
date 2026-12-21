@@ -13,10 +13,10 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroize;
 
-use super::pty_reconnect::ResumeCreds;
+use super::pty_reconnect::{CompletedHandshake, HandshakeTarget, PtyHandshakeError, ResumeCreds};
 use super::{PtyEventListener, PtyOutbound};
 use crate::pty_screen::PtyParserState;
-use crate::{MAX_FFI_ERROR_CHARS, RedstartError, truncate_chars};
+use crate::{MAX_FFI_ERROR_CHARS, truncate_chars};
 
 pub(super) const PTY_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const PTY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,41 +25,17 @@ pub(super) const PTY_WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const PTY_CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 const PTY_SCREEN_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 
-pub(super) enum PtyHandshakeError {
-    SessionExpired(String),
-    Transient(String),
-}
-
-impl PtyHandshakeError {
-    pub(super) fn into_redstart_error(self) -> RedstartError {
-        let reason = match self {
-            Self::SessionExpired(msg) | Self::Transient(msg) => msg,
-        };
-        RedstartError::ConnectionFailed { reason }
-    }
-}
-
 pub(super) enum IoExit {
     CleanExit,
     FatalProtocolError(String),
     TransportDrop(Option<String>),
 }
 
-pub(super) struct CompletedHandshake {
-    pub(super) cipher: PtyCipherState,
-    pub(super) shell: String,
-    pub(super) cwd: String,
-    pub(super) fingerprint: String,
-    pub(super) resumed: bool,
-    pub(super) grace_secs: Option<u64>,
-}
-
 pub(super) async fn perform_client_handshake<S, E>(
     ws_stream: &mut S,
     cols: u16,
     rows: u16,
-    cwd: Option<String>,
-    resume: Option<(String, String)>,
+    target: HandshakeTarget,
 ) -> Result<CompletedHandshake, PtyHandshakeError>
 where
     S: futures_util::Sink<Message, Error = E>
@@ -70,9 +46,9 @@ where
     let kp = PtyHandshakeKeypair::generate().map_err(|e| {
         PtyHandshakeError::Transient(format!("failed to generate PTY handshake keypair: {e}"))
     })?;
-    let mut hello = match resume {
-        Some((sid, tok)) => kp.build_resume_client_hello(cols, rows, cwd, sid, tok),
-        None => kp.build_client_hello(cols, rows, cwd),
+    let mut hello = match target.resume {
+        Some((sid, tok)) => kp.build_resume_client_hello(cols, rows, target.cwd, sid, tok),
+        None => kp.build_tab_client_hello(cols, rows, target.cwd, target.label, target.persistent),
     };
     let mut hello_json = serde_json::to_string(&hello).map_err(|e| {
         PtyHandshakeError::Transient(format!("failed to serialize client_hello: {e}"))
@@ -132,6 +108,9 @@ where
         fingerprint,
         resumed: server_hello.resumed,
         grace_secs: server_hello.grace_secs,
+        session_id: server_hello.session_id,
+        label: server_hello.label,
+        persistent: server_hello.persistent,
     })
 }
 
@@ -444,6 +423,14 @@ where
                         let next = process.take();
                         if ctx.epoch.load(Ordering::SeqCst) == ctx.my_epoch {
                             ctx.listener.on_foreground_process_changed(next);
+                        }
+                        LoopAction::Continue
+                    }
+                    PtyFrame::ProgramStatus { status, detail } => {
+                        let st = status.map(|s| s.as_str().to_owned());
+                        let det = detail.take();
+                        if ctx.epoch.load(Ordering::SeqCst) == ctx.my_epoch {
+                            ctx.listener.on_program_status_changed(st, det);
                         }
                         LoopAction::Continue
                     }

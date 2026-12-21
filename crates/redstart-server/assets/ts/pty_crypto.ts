@@ -4,6 +4,12 @@
  */
 
 export { MAX_SUGGESTED_COMMAND_CHARS, sanitizeSuggestedCommand } from '@rs/pty_xterm';
+import {
+  decodeProgramStatusPayload,
+  encodeProgramStatusPayload,
+  type PtyProgramStatus,
+} from '@rs/pty_tabs';
+export type { PtyProgramStatus };
 
 export const PTY_PROTOCOL_VERSION = 1;
 export const MAX_PTY_PLAINTEXT_BYTES = 64 * 1024;
@@ -25,6 +31,7 @@ const TAG_KEEPALIVE = 0x04;
 const TAG_ACTIVITY = 0x05;
 const TAG_SESSION_TOKEN = 0x06;
 const TAG_CLOSE = 0x07;
+const TAG_PROGRAM_STATUS = 0x08;
 const MAX_PTY_SESSION_ID_BYTES = 128;
 const MAX_PTY_RESUME_TOKEN_BYTES = 256;
 
@@ -45,7 +52,8 @@ export type PtyFrame =
   | { kind: 'keepalive' }
   | { kind: 'activity'; process: string | null }
   | { kind: 'session_token'; sessionId: string; resumeToken: string }
-  | { kind: 'close' };
+  | { kind: 'close' }
+  | { kind: 'program_status'; status: PtyProgramStatus | null; detail: string | null };
 
 export interface PtyHandshakeKeypair {
   privateKey: CryptoKey;
@@ -63,6 +71,8 @@ export interface PtyClientHello {
   cols: number;
   rows: number;
   cwd?: string;
+  label?: string;
+  persistent?: boolean;
   resume_session_id?: string;
   resume_token?: string;
 }
@@ -77,6 +87,9 @@ export interface PtyServerHello {
   fingerprint: string;
   resumed?: boolean;
   grace_secs?: number;
+  session_id?: string;
+  label?: string;
+  persistent?: boolean;
 }
 
 export function isSecurePtyContext(): boolean {
@@ -196,6 +209,9 @@ export function encodePtyFrame(frame: PtyFrame): Uint8Array {
   if (frame.kind === 'close') {
     return new Uint8Array([TAG_CLOSE]);
   }
+  if (frame.kind === 'program_status') {
+    return encodeProgramStatusPayload(TAG_PROGRAM_STATUS, frame.status, frame.detail);
+  }
   return new Uint8Array([TAG_KEEPALIVE]);
 }
 
@@ -245,6 +261,10 @@ export function decodePtyFrame(bytes: Uint8Array): PtyFrame {
   }
   if (tag === TAG_CLOSE && bytes.length === 1) {
     return { kind: 'close' };
+  }
+  if (tag === TAG_PROGRAM_STATUS) {
+    const { status, detail } = decodeProgramStatusPayload(bytes);
+    return { kind: 'program_status', status, detail };
   }
   throw new Error('Unknown PTY frame tag');
 }

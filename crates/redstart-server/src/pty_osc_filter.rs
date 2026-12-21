@@ -9,7 +9,10 @@
 //! contain `0x9D` or `0x9C` (e.g. Starship `❯` = `E2 9D AF`, `”` = `E2 80 9D`, `❌`, `❤️`, CJK)
 //! pass through verbatim without corrupting or stalling interactive shells.
 
+use redstart_protocol::pty_status::{PtyStatusUpdate, parse_osc_7501_payload};
+
 const MAX_OSC_BUFFER_BYTES: usize = 4096;
+const MAX_PENDING_STATUS_EVENTS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -40,6 +43,7 @@ pub struct Osc52QueryScrubber {
     /// Remaining expected UTF-8 continuation bytes (`0x80..=0xBF`) in current multibyte char.
     utf8_rem: u8,
     osc_buf: Vec<u8>,
+    status_events: Vec<PtyStatusUpdate>,
 }
 
 impl Default for Osc52QueryScrubber {
@@ -56,7 +60,14 @@ impl Osc52QueryScrubber {
             state: State::Normal,
             utf8_rem: 0,
             osc_buf: Vec::new(),
+            status_events: Vec::new(),
         }
+    }
+
+    /// Drains any in-memory OSC 7501 program status events extracted during `filter_chunk`.
+    #[must_use]
+    pub fn take_status_events(&mut self) -> Vec<PtyStatusUpdate> {
+        std::mem::take(&mut self.status_events)
     }
 
     /// Processes a chunk of PTY stdout bytes and returns the scrubbed output bytes.
@@ -175,12 +186,12 @@ impl Osc52QueryScrubber {
                 self.finish_osc(out);
             }
             0x1B => {
-                self.osc_buf.push(b);
                 self.state = State::InOscSawEsc;
+                self.push_osc_byte(b, out);
             }
             0xC2 => {
-                self.osc_buf.push(b);
                 self.state = State::InOscSawC2;
+                self.push_osc_byte(b, out);
             }
             0x9D => {
                 self.finish_osc(out);
@@ -212,11 +223,8 @@ impl Osc52QueryScrubber {
                 self.push_osc_byte(b, out);
             }
             0xC2 => {
-                self.osc_buf.push(b);
                 self.state = State::InOscSawC2;
-                if self.osc_buf.len() >= MAX_OSC_BUFFER_BYTES {
-                    self.flush_oversized_osc(out);
-                }
+                self.push_osc_byte(b, out);
             }
             0x9D => {
                 self.finish_osc(out);
@@ -274,7 +282,10 @@ impl Osc52QueryScrubber {
             0x1B => {}
             0xC2 => self.state = State::DrainingOversizedOsc52SawC2,
             0x9D => self.start_osc(&[0x9D]),
-            _ => self.state = State::DrainingOversizedOsc52,
+            _ => {
+                self.utf8_rem = utf8_trailing_len(b);
+                self.state = State::DrainingOversizedOsc52;
+            }
         }
     }
 
@@ -306,7 +317,12 @@ impl Osc52QueryScrubber {
     }
 
     fn finish_osc(&mut self, out: &mut Vec<u8>) {
-        if !is_osc52_clipboard_query(&self.osc_buf) {
+        if let Some(status) = osc_payload(&self.osc_buf).and_then(parse_osc_7501_payload) {
+            if self.status_events.len() >= MAX_PENDING_STATUS_EVENTS {
+                self.status_events.remove(0);
+            }
+            self.status_events.push(status);
+        } else if !is_osc52_clipboard_query(&self.osc_buf) {
             out.extend_from_slice(&self.osc_buf);
         }
         self.osc_buf.clear();
@@ -317,9 +333,16 @@ impl Osc52QueryScrubber {
     fn flush_oversized_osc(&mut self, out: &mut Vec<u8>) {
         let is_52 = is_osc52_or_leading_zero_prefix(&self.osc_buf);
         if is_52 {
+            let drain_state = match self.osc_buf.last().copied() {
+                Some(0x1B) => State::DrainingOversizedOsc52SawEsc,
+                Some(0xC2) => State::DrainingOversizedOsc52SawC2,
+                _ => State::DrainingOversizedOsc52,
+            };
             self.osc_buf.clear();
-            self.utf8_rem = 0;
-            self.state = State::DrainingOversizedOsc52;
+            if drain_state != State::DrainingOversizedOsc52 {
+                self.utf8_rem = 0;
+            }
+            self.state = drain_state;
             return;
         }
         // Hold back a trailing ESC or 0xC2 so a following `]` or `0x9D` is still parsed as OSC.
@@ -335,7 +358,9 @@ impl Osc52QueryScrubber {
         };
         out.extend_from_slice(&self.osc_buf[..emit_len]);
         self.osc_buf.clear();
-        self.utf8_rem = 0;
+        if trailing.is_some() {
+            self.utf8_rem = 0;
+        }
         self.state = trailing.unwrap_or(State::Normal);
     }
 }

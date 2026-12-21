@@ -10,6 +10,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,16 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ElectricalServices
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +63,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.SecureFlagPolicy
 
+import uniffi.redstart_core.CorePtyTabSummary
+
 internal val SHIELD_GREEN_DARK = Color(0xFF34D399)
 internal val SHIELD_GREEN_LIGHT = Color(0xFF059669)
 
@@ -72,6 +74,9 @@ internal fun PrivateShellDialog(
     token: String?,
     cwd: String?,
     initialSuggestion: PendingSuggestedTerminalCommand?,
+    preferredSessionId: String? = null,
+    tabsChangedSeq: Long = 0L,
+    onTabsUpdated: (List<CorePtyTabSummary>) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -83,17 +88,27 @@ internal fun PrivateShellDialog(
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
     var imeEditText by remember { mutableStateOf<EditText?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
+    var renamingTab by remember { mutableStateOf<CorePtyTabSummary?>(null) }
 
     DisposableEffect(controller) {
-        controller.connect()
-        onDispose { controller.disconnect() }
+        controller.connectOrAttachInitialTab(preferredSessionId = preferredSessionId)
+        onDispose { controller.detachAndKeepRunning() }
     }
     ObservePrivateShellResume(controller)
 
+    LaunchedEffect(controller, tabsChangedSeq) {
+        if (tabsChangedSeq > 0L) {
+            controller.refreshTabs()
+        }
+    }
+
+    LaunchedEffect(ui.tabs) {
+        onTabsUpdated(ui.tabs)
+    }
+
     LaunchedEffect(ui.status) {
         if (ui.status == PrivateShellStatus.EXITED) {
-            controller.disconnect()
-            onDismiss()
+            controller.closeActiveTabOrDismiss(onDismiss)
         }
     }
 
@@ -132,80 +147,32 @@ internal fun PrivateShellDialog(
                             showPrivateShellKeyboard(imeEditText)
                         }
                     },
+                    onHide = {
+                        controller.detachAndKeepRunning()
+                        onDismiss()
+                    },
                     onClose = {
                         if (ui.hasRunningForegroundJob()) {
                             confirmClose = true
                         } else {
-                            controller.disconnect()
-                            onDismiss()
+                            controller.closeActiveTabOrDismiss(onDismiss)
                         }
                     },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (ui.status.showsStatusBanner()) {
-                    PrivateShellStatusBanner(
-                        ui = ui,
-                        onReconnect = {
-                            if (ui.status == PrivateShellStatus.RECONNECTING) {
-                                controller.reconnectNow()
-                            } else {
-                                controller.connect()
-                            }
-                        },
-                    )
-                }
-                if (ui.status != PrivateShellStatus.INSECURE_TRANSPORT) {
-                    suggestion?.let { item ->
-                        PrivateShellSuggestionBar(
-                            suggestion = item,
-                            actionsEnabled = ui.status == PrivateShellStatus.CONNECTED,
-                            onInsert = {
-                                if (controller.sendBytes(item.command.toByteArray(Charsets.UTF_8))) {
-                                    suggestion = null
-                                    showPrivateShellKeyboard(imeEditText)
-                                }
-                            },
-                            onRun = {
-                                if (controller.sendBytes("${item.command}\r".toByteArray(Charsets.UTF_8))) {
-                                    suggestion = null
-                                    showPrivateShellKeyboard(imeEditText)
-                                }
-                            },
-                            onDismiss = { suggestion = null },
-                        )
-                    }
-                }
-                if (ui.status == PrivateShellStatus.INSECURE_TRANSPORT) {
-                    PrivateShellInsecureCard(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        darkTheme = darkTheme,
-                    )
-                } else {
-                    PrivateShellGrid(
-                        snapshot = ui.snapshot,
-                        fontSizeSp = fontSizeSp,
-                        darkTheme = darkTheme,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        onResize = { c, r -> controller.resize(c, r) },
-                        onScrollback = { controller.setScrollback(it) },
-                        onTapGrid = { showPrivateShellKeyboard(imeEditText) },
-                    )
-                    PrivateShellImeBridge(
-                        onBindEditText = { imeEditText = it },
-                        onTypedText = { controller.sendTypedText(it) },
-                        onSendRawBytes = { controller.sendBytes(it) },
-                    )
-                    PrivateShellExtraKeyToolbar(
-                        ctrlArmed = ui.ctrlArmed,
-                        onToggleCtrl = controller::toggleCtrl,
-                        onSendBytes = { controller.sendBytes(it) },
-                        onFocusKeyboard = { showPrivateShellKeyboard(imeEditText) },
-                    )
-                }
+                PrivateShellDialogBody(
+                    ui = ui,
+                    controller = controller,
+                    suggestion = suggestion,
+                    fontSizeSp = fontSizeSp,
+                    darkTheme = darkTheme,
+                    imeEditText = imeEditText,
+                    onBindEditText = { imeEditText = it },
+                    onClearSuggestion = { suggestion = null },
+                    onRequestRename = { renamingTab = it },
+                    onRequestConfirmClose = { confirmClose = true },
+                    onDismiss = onDismiss,
+                )
             }
         }
         if (confirmClose) {
@@ -214,11 +181,118 @@ internal fun PrivateShellDialog(
                 onKeepRunning = { confirmClose = false },
                 onTerminate = {
                     confirmClose = false
-                    controller.disconnect()
-                    onDismiss()
+                    controller.closeActiveTabOrDismiss(onDismiss)
                 },
             )
         }
+        renamingTab?.let { target ->
+            PrivateShellRenameTabDialog(
+                initialLabel = target.label,
+                onDismiss = { renamingTab = null },
+                onConfirm = { newLabel ->
+                    renamingTab = null
+                    controller.renameTab(target.sessionId, newLabel)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.PrivateShellDialogBody(
+    ui: PrivateShellUiState,
+    controller: PrivateShellController,
+    suggestion: PendingSuggestedTerminalCommand?,
+    fontSizeSp: Float,
+    darkTheme: Boolean,
+    imeEditText: EditText?,
+    onBindEditText: (EditText?) -> Unit,
+    onClearSuggestion: () -> Unit,
+    onRequestRename: (CorePtyTabSummary) -> Unit,
+    onRequestConfirmClose: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (ui.status != PrivateShellStatus.INSECURE_TRANSPORT) {
+        PrivateShellTabBar(
+            tabs = ui.tabs,
+            activeSessionId = ui.activeSessionId,
+            darkTheme = darkTheme,
+            onSelectTab = controller::switchToTab,
+            onNewTab = controller::createNewTab,
+            onRenameTab = onRequestRename,
+            onCloseTab = { sid ->
+                if (sid == ui.activeSessionId && ui.hasRunningForegroundJob()) {
+                    onRequestConfirmClose()
+                } else {
+                    controller.closeTab(sid, onDismiss)
+                }
+            },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+    if (ui.status.showsStatusBanner()) {
+        PrivateShellStatusBanner(
+            ui = ui,
+            onReconnect = {
+                if (ui.status == PrivateShellStatus.RECONNECTING) {
+                    controller.reconnectNow()
+                } else {
+                    controller.connect()
+                }
+            },
+        )
+    }
+    if (ui.status != PrivateShellStatus.INSECURE_TRANSPORT) {
+        suggestion?.let { item ->
+            PrivateShellSuggestionBar(
+                suggestion = item,
+                actionsEnabled = ui.status == PrivateShellStatus.CONNECTED,
+                onInsert = {
+                    if (controller.sendBytes(item.command.toByteArray(Charsets.UTF_8))) {
+                        onClearSuggestion()
+                        showPrivateShellKeyboard(imeEditText)
+                    }
+                },
+                onRun = {
+                    if (controller.sendBytes("${item.command}\r".toByteArray(Charsets.UTF_8))) {
+                        onClearSuggestion()
+                        showPrivateShellKeyboard(imeEditText)
+                    }
+                },
+                onDismiss = onClearSuggestion,
+            )
+        }
+    }
+    if (ui.status == PrivateShellStatus.INSECURE_TRANSPORT) {
+        PrivateShellInsecureCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            darkTheme = darkTheme,
+        )
+    } else {
+        PrivateShellGrid(
+            snapshot = ui.snapshot,
+            fontSizeSp = fontSizeSp,
+            darkTheme = darkTheme,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            onResize = { c, r -> controller.resize(c, r) },
+            onScrollback = { controller.setScrollback(it) },
+            onTapGrid = { showPrivateShellKeyboard(imeEditText) },
+        )
+        PrivateShellImeBridge(
+            onBindEditText = onBindEditText,
+            onTypedText = { controller.sendTypedText(it) },
+            onSendRawBytes = { controller.sendBytes(it) },
+        )
+        PrivateShellExtraKeyToolbar(
+            ctrlArmed = ui.ctrlArmed,
+            onToggleCtrl = controller::toggleCtrl,
+            onSendBytes = { controller.sendBytes(it) },
+            onFocusKeyboard = { showPrivateShellKeyboard(imeEditText) },
+        )
     }
 }
 
@@ -227,42 +301,16 @@ private fun ObservePrivateShellResume(controller: PrivateShellController) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
-            if (
-                event == Lifecycle.Event.ON_RESUME &&
-                controller.uiState.value.status == PrivateShellStatus.RECONNECTING
-            ) {
-                controller.reconnectNow()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (controller.uiState.value.status == PrivateShellStatus.RECONNECTING) {
+                    controller.reconnectNow()
+                }
+                controller.refreshTabs()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-}
-
-@Composable
-private fun PrivateShellCloseConfirmDialog(
-    processName: String?,
-    onKeepRunning: () -> Unit,
-    onTerminate: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onKeepRunning,
-        title = { Text("Close Private Shell?") },
-        text = {
-            Text(
-                "A process (${processName ?: "running job"}) is still running in this shell. " +
-                    "Closing now will terminate it on the host.",
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onTerminate) {
-                Text("Terminate & Close", color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onKeepRunning) { Text("Keep running") }
-        },
-    )
 }
 
 @Composable
@@ -300,6 +348,7 @@ private fun PrivateShellHeader(
     onZoomIn: () -> Unit,
     onReconnect: () -> Unit,
     onToggleKeyboard: () -> Unit,
+    onHide: () -> Unit,
     onClose: () -> Unit,
 ) {
     val shieldColor = if (darkTheme) SHIELD_GREEN_DARK else SHIELD_GREEN_LIGHT
@@ -345,6 +394,13 @@ private fun PrivateShellHeader(
                     modifier = Modifier.size(18.dp),
                 )
             }
+            IconButton(onClick = onHide, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Hide Private Shell (keep running)",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.Default.Close,
@@ -377,6 +433,11 @@ private fun PrivateShellHeader(
             if (ui.status != PrivateShellStatus.CONNECTED) {
                 PrivateShellStatusPill(status = ui.status)
             }
+            PrivateShellProgramStatusPill(
+                status = ui.programStatus,
+                detail = ui.statusDetail,
+                darkTheme = darkTheme,
+            )
             val procPrefix = ui.foregroundProcess?.let { "Running $it · " }.orEmpty()
             val sub = if (ui.shell.isNotBlank()) {
                 "$procPrefix${ui.shell} · ${ui.cwd}"
@@ -412,78 +473,6 @@ private fun HeaderFontChip(label: String, onClick: () -> Unit) {
             softWrap = false,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
         )
-    }
-}
-
-@Composable
-private fun PrivateShellStatusPill(status: PrivateShellStatus) {
-    val label = when (status) {
-        PrivateShellStatus.CONNECTING -> "Connecting"
-        PrivateShellStatus.RECONNECTING -> "Reconnecting"
-        PrivateShellStatus.EXITED -> "Exited"
-        PrivateShellStatus.ERROR -> "Error"
-        PrivateShellStatus.DISCONNECTED -> "Disconnected"
-        PrivateShellStatus.INSECURE_TRANSPORT -> "Insecure"
-        PrivateShellStatus.CONNECTED -> "Connected"
-    }
-    val tint = when (status) {
-        PrivateShellStatus.ERROR, PrivateShellStatus.INSECURE_TRANSPORT -> MaterialTheme.colorScheme.error
-        PrivateShellStatus.RECONNECTING -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.secondary
-    }
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = tint.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.4f)),
-    ) {
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = tint,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun PrivateShellStatusBanner(
-    ui: PrivateShellUiState,
-    onReconnect: () -> Unit,
-) {
-    val isError = ui.status == PrivateShellStatus.ERROR
-    val container = if (isError) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
-    val content = if (isError) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(modifier = Modifier.fillMaxWidth(), color = container) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = ui.statusMessage,
-                style = MaterialTheme.typography.labelSmall,
-                color = content,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onReconnect) {
-                Text(if (ui.status == PrivateShellStatus.RECONNECTING) "Retry now" else "Reconnect")
-            }
-        }
     }
 }
 

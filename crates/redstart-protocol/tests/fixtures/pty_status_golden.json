@@ -1,0 +1,73 @@
+{
+  "osc7501_cases": [
+    {
+      "payload": "7501;working",
+      "status": "working",
+      "detail": null,
+      "needs_attention": false
+    },
+    {
+      "payload": "7501;needs_input;Approve sudo password",
+      "status": "needs_input",
+      "detail": "Approve sudo password",
+      "needs_attention": true
+    },
+    {
+      "payload": "07501;state=error;detail=cargo test failed (2)",
+      "status": "error",
+      "detail": "cargo test failed (2)",
+      "needs_attention": true
+    },
+    {
+      "payload": "7501;status=done;msg=Build complete\u0007\u202e",
+      "status": "done",
+      "detail": "Build complete",
+      "needs_attention": false
+    },
+    {
+      "payload": "7501;idle",
+      "status": "idle",
+      "detail": null,
+      "needs_attention": false
+    },
+    {
+      "payload": "7501;unknown_state",
+      "status": null,
+      "detail": null,
+      "needs_attention": false
+    },
+    {
+      "payload": "52;c;?",
+      "status": null,
+      "detail": null,
+      "needs_attention": false
+    }
+  ],
+  "program_status_frames": [
+    {
+      "status": null,
+      "detail": null,
+      "wire_hex": "08"
+    },
+    {
+      "status": "working",
+      "detail": null,
+      "wire_hex": "0801"
+    },
+    {
+      "status": "needs_input",
+      "detail": "PIN?",
+      "wire_hex": "080350494e3f"
+    },
+    {
+      "status": "error",
+      "detail": "exit 1",
+      "wire_hex": "0805657869742031"
+    }
+  ],
+  "label_cases": [
+    { "raw": "  Build & Test \n\u202e ", "expected": "Build & Test" },
+    { "raw": "\u001b[31m\u0007", "expected": "[31m" },
+    { "raw": "   \t\r\n  ", "expected": null }
+  ]
+}
