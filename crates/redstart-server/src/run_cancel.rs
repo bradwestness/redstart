@@ -365,14 +365,19 @@ done"#,
         assert!(sent_cancel);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while !cancel_received.exists() {
+        let body = loop {
+            if let Ok(content) = std::fs::read_to_string(&cancel_received)
+                && content.contains("real-sid-42")
+            {
+                break content;
+            }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "mock agent never received session/cancel for real-sid-42"
+                "mock agent never received session/cancel for real-sid-42 (last={:?})",
+                std::fs::read_to_string(&cancel_received).ok()
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-        let body = std::fs::read_to_string(&cancel_received).expect("read cancel file");
+        };
         assert!(
             body.contains("real-sid-42"),
             "unexpected cancel payload: {body}"
