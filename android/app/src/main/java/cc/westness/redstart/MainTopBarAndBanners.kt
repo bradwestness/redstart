@@ -14,9 +14,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,7 +50,6 @@ internal fun RedstartTopBar(
     onOpenAttention: () -> Unit,
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
-    onOpenPanels: () -> Unit = {},
     onOpenAgentHub: () -> Unit = {},
     onOpenPrivateShellTab: (String?) -> Unit = {},
     onToggleWorkspace: () -> Unit,
@@ -91,7 +91,6 @@ internal fun RedstartTopBar(
                 onOpenAttention = onOpenAttention,
                 onToggleUsage = onToggleUsage,
                 onToggleVoiceReplies = onToggleVoiceReplies,
-                onOpenPanels = onOpenPanels,
                 onOpenAgentHub = onOpenAgentHub,
                 onOpenPrivateShellTab = onOpenPrivateShellTab,
                 onToggleWorkspace = onToggleWorkspace,
@@ -108,7 +107,6 @@ private fun RedstartTopBarActions(
     onOpenAttention: () -> Unit,
     onToggleUsage: () -> Unit,
     onToggleVoiceReplies: () -> Unit,
-    onOpenPanels: () -> Unit,
     onOpenAgentHub: () -> Unit,
     onOpenPrivateShellTab: (String?) -> Unit,
     onToggleWorkspace: () -> Unit,
@@ -133,10 +131,35 @@ private fun RedstartTopBarActions(
         )
     }
     TopBarAgentHubButton(state = state, onClick = onOpenAgentHub)
-    TopBarPanelsButton(state = state, onClick = onOpenPanels)
     TopBarPtyAttentionButton(state = state, onOpenPrivateShellTab = onOpenPrivateShellTab)
-    if (state.isConnected) {
-        IconButton(onClick = onToggleWorkspace) {
+    TopBarWorkspaceButton(
+        state = state,
+        showWorkspaceSheet = showWorkspaceSheet,
+        onClick = onToggleWorkspace,
+    )
+}
+
+@Composable
+private fun TopBarWorkspaceButton(
+    state: RedstartUiState,
+    showWorkspaceSheet: Boolean,
+    onClick: () -> Unit,
+) {
+    if (!state.isConnected) return
+    val panelCount = state.sessionPanels.size
+    IconButton(onClick = onClick) {
+        BadgedBox(
+            badge = {
+                if (!showWorkspaceSheet && panelCount > 0) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(if (panelCount > 99) "99+" else panelCount.toString())
+                    }
+                }
+            },
+        ) {
             Icon(
                 imageVector = if (showWorkspaceSheet) PanelRightCloseIcon else PanelRightOpenIcon,
                 contentDescription = if (showWorkspaceSheet) "Hide workspace panel" else "Show workspace panel",
@@ -152,46 +175,25 @@ private fun TopBarAgentHubButton(
     onClick: () -> Unit,
 ) {
     if (!state.isConnected) return
+    val activeCount = state.activeTurns.size
     IconButton(onClick = onClick) {
-        Box(contentAlignment = Alignment.Center) {
+        BadgedBox(
+            badge = {
+                if (activeCount > 0) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(if (activeCount > 99) "99+" else activeCount.toString())
+                    }
+                }
+            },
+        ) {
             Icon(
-                imageVector = Icons.Default.AccountTree,
+                imageVector = Icons.Default.Hub,
                 contentDescription = "Open Session Tree & Agent Hub",
-                tint = if (state.activeTurns.isNotEmpty()) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (state.activeTurns.isNotEmpty()) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.TopEnd).size(9.dp),
-                ) {}
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopBarPanelsButton(
-    state: RedstartUiState,
-    onClick: () -> Unit,
-) {
-    if (!state.isConnected || state.sessionPanels.isEmpty()) return
-    IconButton(onClick = onClick) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Default.Dashboard,
-                contentDescription = "Open dynamic panels (${state.sessionPanels.size})",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.align(Alignment.TopEnd).size(10.dp),
-            ) {}
         }
     }
 }

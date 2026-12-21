@@ -194,13 +194,13 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                             div class="rs-topbar-actions" {
-                                (crate::web_agent_hub_partial::render_agent_hub_topbar_btn())
                                 button type="button" class="rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
                                     (lucide(ICON_BELL, 17))
                                     span id="rs-inbox-badge" class="rs-inbox-badge" hidden {}
                                 }
                                 button type="button" class="rs-icon-btn rs-usage-ring-btn" id="rs-usage-pill" title="Inspect context usage & account quota" aria-label="Inspect context usage and account quota" aria-expanded="false" hidden {}
                                 button type="button" class="rs-icon-btn" id="rs-tts-btn" title="Spoken Replies (Off)" aria-label="Toggle spoken replies" { (lucide(ICON_VOLUME_X, 17)) }
+                                (crate::web_agent_hub_partial::render_agent_hub_topbar_btn())
                                 button type="button" class="rs-icon-btn" id="rs-ws-toggle-btn" title="Hide workspace panel" aria-label="Toggle workspace panel" { (lucide(ICON_PANEL_RIGHT_CLOSE, 17)) }
                             }
                         }
@@ -245,6 +245,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         }
 
                         div class="rs-plan-bar" id="rs-plan-bar" hidden {}
+                        div class="rs-panels-strip" id="rs-panels-strip" hidden {}
 
                         footer class="rs-composer-dock" {
                             div class="rs-live-progress" id="rs-live-progress" hidden {}

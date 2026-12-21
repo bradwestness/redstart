@@ -262,11 +262,13 @@ private fun WorkspaceSheetHost(
             null
         },
         panels = state.sessionPanels,
+        focusPanelId = modals.workspaceFocusPanelId,
+        onConsumeFocusPanel = { modals.workspaceFocusPanelId = null },
         onRefreshPanels = vm::refreshSessionPanels,
         onTogglePanelChecklist = vm::togglePanelChecklist,
         onInvokePanelAction = vm::invokePanelAction,
         onDismissPanel = vm::dismissSessionPanel,
-        onDismiss = { modals.showWorkspaceSheet = false },
+        onDismiss = { modals.workspaceFocusPanelId = null; modals.showWorkspaceSheet = false },
     )
 }
 

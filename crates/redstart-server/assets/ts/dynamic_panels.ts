@@ -3,6 +3,16 @@ import { apiGet, apiPost, authHeaders } from '@rs/api';
 import { $, getBasePrefix, getShellEl, isRecord } from '@rs/dom';
 import { abortActiveHostXhr, type HtmxPanelElement } from '@rs/host_stats';
 import * as ps from '@rs/panel_store';
+import {
+  bindPanelsStripEvents,
+  consumePendingPanelFocus,
+  extractPanelStripItemsFromDeck,
+  extractPanelStripItemsFromJson,
+  focusDynamicPanelCard,
+  renderPanelsStrip,
+  resetPanelsStripForTest,
+  setPendingPanelFocus,
+} from '@rs/panels_strip';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { previewFile } from '@rs/viewer';
 
@@ -193,6 +203,7 @@ export async function syncDynamicPanelsForSession(): Promise<void> {
   ps.panelEffects.cancel(ps.PANEL_EFFECT_SLOTS.DYNAMIC_PANELS_BADGE);
   if (!sid) {
     setPanelsBadgeCount(0);
+    renderPanelsStrip([]);
     stopLivePoll();
     if (state.inspectorTab === 'panels') requestDynamicPanelsPartial(true);
     return;
@@ -211,6 +222,7 @@ export async function syncDynamicPanelsForSession(): Promise<void> {
       if (!ctx.isCurrent() || (state.sessionId || '').trim() !== sid) return;
       const count = isRecord(res) && typeof res.count === 'number' ? res.count : 0;
       setPanelsBadgeCount(count);
+      renderPanelsStrip(extractPanelStripItemsFromJson(res));
     } catch { /* transient network error or abort; leave badge as-is */ }
   });
 }
@@ -349,11 +361,40 @@ async function handlePanelChange(ev: Event): Promise<void> {
   }
 }
 
+function isPanelInputForm(target: EventTarget | null | undefined): target is HTMLFormElement {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as Partial<HTMLFormElement>;
+  return (
+    candidate.tagName === 'FORM' &&
+    Boolean(candidate.classList?.contains('rs-panel-input-form')) &&
+    typeof candidate.querySelector === 'function'
+  );
+}
+
+function syncPanelInputSubmitState(form: HTMLFormElement): void {
+  const input = form.querySelector<HTMLInputElement>('input.rs-panel-text-input');
+  const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!input || !submitBtn) return;
+  const isEmpty = !input.value.trim();
+  submitBtn.disabled = isEmpty;
+  if (isEmpty) {
+    submitBtn.setAttribute('disabled', 'true');
+  } else {
+    submitBtn.removeAttribute('disabled');
+  }
+}
+
+function handlePanelInput(ev: Event): void {
+  const target = ev.target;
+  if (!target || typeof target !== 'object') return;
+  const candidate = target as Partial<HTMLInputElement>;
+  if (!candidate.classList?.contains('rs-panel-text-input')) return;
+  const form = candidate.closest?.('form.rs-panel-input-form');
+  if (isPanelInputForm(form)) syncPanelInputSubmitState(form);
+}
+
 async function handlePanelSubmit(ev: Event): Promise<void> {
-  const form = ev.target instanceof HTMLFormElement &&
-      ev.target.classList.contains('rs-panel-input-form')
-    ? ev.target
-    : null;
+  const form = isPanelInputForm(ev.target) ? ev.target : null;
   if (!form) return;
   ev.preventDefault();
   const panelId = form.dataset.panelId;
@@ -361,12 +402,27 @@ async function handlePanelSubmit(ev: Event): Promise<void> {
   const input = form.querySelector<HTMLInputElement>('input.rs-panel-text-input');
   if (!panelId || !actionId || !input || !confirmIfRequired(form)) return;
   const value = input.value.trim();
-  if (!value) return;
+  if (!value) {
+    syncPanelInputSubmitState(form);
+    input.focus();
+    return;
+  }
+  const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submitBtn?.dataset.panelBusy === 'true') return;
+  if (submitBtn) {
+    submitBtn.dataset.panelBusy = 'true';
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('disabled', 'true');
+  }
   try {
     await postPanelAction(panelId, { kind: 'invoke_action', action_id: actionId, value });
+    input.value = '';
     showTransientNotice('Submitted panel input to agent.');
   } catch {
     showTransientNotice('Failed submitting panel input.');
+  } finally {
+    if (submitBtn) delete submitBtn.dataset.panelBusy;
+    syncPanelInputSubmitState(form);
   }
 }
 
@@ -376,8 +432,15 @@ export function bindDynamicPanelsEvents(): void {
   const container = $('rs-inspector-panel-panels');
   if (!container) return;
   panelsBound = true;
+  bindPanelsStripEvents((panelId) => {
+    setPendingPanelFocus(panelId);
+    appHooks.openWorkspaceInspector(true);
+    appHooks.switchInspectorTab('panels');
+    if (!focusDynamicPanelCard(panelId)) requestDynamicPanelsPartial(true);
+  });
   container.addEventListener('click', (ev) => void handlePanelClick(ev));
   container.addEventListener('change', (ev) => void handlePanelChange(ev));
+  container.addEventListener('input', (ev) => handlePanelInput(ev));
   container.addEventListener('submit', (ev) => void handlePanelSubmit(ev));
   container.addEventListener('htmx:beforeRequest', (ev) => {
     const d = (ev as PanelsHtmxEvent).detail;
@@ -413,6 +476,8 @@ export function bindDynamicPanelsEvents(): void {
     state.inspectorPanelSigs.panels = expectedPanelsSig();
     const count = Number.parseInt(deck?.dataset.panelsCount || '0', 10);
     setPanelsBadgeCount(Number.isFinite(count) ? count : 0);
+    renderPanelsStrip(extractPanelStripItemsFromDeck(deck));
+    consumePendingPanelFocus();
     syncDynamicPanelsLivePolling();
   });
   if (!boundVisibilityDocs.has(document)) {
@@ -423,6 +488,7 @@ export function bindDynamicPanelsEvents(): void {
 
 export function resetDynamicPanelsForTest(): void {
   panelsBound = false;
+  resetPanelsStripForTest();
   stopLivePoll();
   lastKnownPanelCount = 0;
   panelsInFlight = false;

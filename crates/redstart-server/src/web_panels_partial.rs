@@ -32,14 +32,11 @@ const ICON_GAUGE: &str = r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 
 const ICON_COPY: &str = r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#;
 const ICON_EXTERNAL: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#;
 
-pub(crate) const ICON_PANELS_TAB: &str = ICON_LAYOUT_GRID;
-
 /// Renders the `Panels` inspector tab chip with live badge slot.
 #[must_use]
 pub(crate) fn render_panels_inspector_tab() -> Markup {
     html! {
         button type="button" class="rs-chip rs-panels-tab-btn" id="rs-inspector-tab-panels" data-tab="panels" title="Agent-authored dynamic workspace panels" {
-            (lucide(ICON_PANELS_TAB, 12))
             span { "Panels" }
             span class="rs-tab-badge" id="rs-panels-tab-badge" hidden {}
         }
@@ -121,6 +118,9 @@ fn render_panel_card(panel: &SessionPanelRecord, dark: bool) -> Markup {
     html! {
         article class="rs-panel-card"
             data-panel-id=(panel.panel_id)
+            data-panel-title=(panel.title)
+            data-panel-icon=(panel.icon.as_str())
+            data-panel-live=(if panel.live_binding.is_some() { "true" } else { "false" })
             data-panel-rev=(panel.revision)
             data-panel-placement=(panel.placement.as_str()) {
             header class="rs-panel-card-hdr" {
@@ -446,6 +446,7 @@ fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelActio
                             }
                         }
                         PanelActionKind::Input => {
+                            @let default_val = act.default_value.as_deref().unwrap_or("");
                             form class="rs-panel-input-form"
                                 data-panel-id=(panel_id)
                                 data-panel-action-id=(act.id)
@@ -454,9 +455,11 @@ fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelActio
                                 div class="rs-panel-input-row" {
                                     input type="text"
                                         class="rs-panel-text-input"
-                                        value=(act.default_value.as_deref().unwrap_or(""))
+                                        value=(default_val)
                                         placeholder=(act.placeholder.as_deref().unwrap_or("Enter value…"));
-                                    button type="submit" class="rs-sm-btn rs-btn-accent" {
+                                    button type="submit"
+                                        class="rs-sm-btn rs-btn-accent"
+                                        disabled[default_val.trim().is_empty()] {
                                         (act.submit_label.as_deref().unwrap_or("Submit"))
                                     }
                                 }

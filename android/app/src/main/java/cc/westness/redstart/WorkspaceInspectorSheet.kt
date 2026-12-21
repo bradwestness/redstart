@@ -88,6 +88,8 @@ fun WorkspaceInspectorBottomSheet(
     onOpenPrivateShell: (() -> Unit)? = null,
     workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     panels: List<CoreSessionPanel> = emptyList(),
+    focusPanelId: String? = null,
+    onConsumeFocusPanel: () -> Unit = {},
     onRefreshPanels: () -> Unit = onRefresh,
     onTogglePanelChecklist: (panelId: String, checklistId: String, itemId: String, checked: Boolean) -> Unit = { _, _, _, _ -> },
     onInvokePanelAction: (panelId: String, actionId: String, value: String?) -> Unit = { _, _, _ -> },
@@ -268,6 +270,8 @@ fun WorkspaceInspectorBottomSheet(
                     )
                     else -> DynamicPanelsTab(
                         panels = panels,
+                        focusPanelId = focusPanelId,
+                        onConsumeFocusPanel = onConsumeFocusPanel,
                         onRefresh = onRefreshPanels,
                         onToggleChecklist = onTogglePanelChecklist,
                         onInvokeAction = onInvokePanelAction,

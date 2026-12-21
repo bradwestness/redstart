@@ -45,6 +45,7 @@ internal class RedstartModalState(
     var showSessionAudioSheet by mutableStateOf(false)
     var showWorkspaceSheet by mutableStateOf(false)
     var workspaceInitialTab by mutableIntStateOf(0)
+    var workspaceFocusPanelId by mutableStateOf<String?>(null)
     var showVoiceSettingsSheet by mutableStateOf(false)
     var showSchedulesSheet by mutableStateOf(false)
     var showAboutSheet by mutableStateOf(false)
@@ -105,8 +106,9 @@ internal class RedstartModalState(
             ?.firstOrNull { !it.isSelf && it.hostId == hostId && it.sessionId == sessionId }
             ?.let { it.pinned to it.archived }
 
-    fun openWorkspace(tab: Int) {
+    fun openWorkspace(tab: Int, focusPanelId: String? = null) {
         workspaceInitialTab = tab
+        workspaceFocusPanelId = focusPanelId
         showWorkspaceSheet = true
     }
 

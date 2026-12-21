@@ -119,6 +119,14 @@ function matchesSimpleSelector(el: MockElement, selector: string): boolean {
     if (actual === null) return false;
     return expected === undefined ? true : actual === expected;
   }
+  const tagClassMatch = s.match(/^([a-z0-9_-]+)\.([a-z0-9_-]+)$/i);
+  if (tagClassMatch) {
+    const [, tag, cls] = tagClassMatch;
+    return (
+      el.tagName.toLowerCase() === (tag ?? '').toLowerCase() &&
+      el.classList.contains(cls ?? '')
+    );
+  }
   return el.tagName.toLowerCase() === s.toLowerCase();
 }
 

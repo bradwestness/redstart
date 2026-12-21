@@ -84,6 +84,7 @@
     "@rs/ws": "./assets/ts/ws.ts",
     "@rs/host_stats": "./assets/ts/host_stats.ts",
     "@rs/dynamic_panels": "./assets/ts/dynamic_panels.ts",
+    "@rs/panels_strip": "./assets/ts/panels_strip.ts",
     "@rs/inspector": "./assets/ts/inspector.ts",
     "@rs/inspector_files": "./assets/ts/inspector_files.ts",
     "@rs/lsp_badges": "./assets/ts/lsp_badges.ts",

@@ -341,12 +341,33 @@
   gap: 0.45rem;
 }
 
-.rs-panel-action-btn {
+button.rs-panel-action-btn,
+button.rs-panel-pick-btn {
+  border: 1px solid var(--rs-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--rs-bg) 55%, var(--rs-surface));
+  color: var(--rs-text);
+}
+
+button.rs-panel-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
   align-self: flex-start;
+  width: auto;
+}
+
+button.rs-panel-pick-btn {
+  padding: 0.24rem 0.55rem;
+  font-size: 0.75rem;
+}
+
+button.rs-panel-action-btn:hover,
+button.rs-panel-pick-btn:hover {
+  border-color: color-mix(in srgb, var(--rs-accent) 55%, var(--rs-border));
+  background: var(--rs-hover-wash);
+  color: var(--rs-text);
 }
 
 .rs-panel-input-form,
@@ -364,22 +385,45 @@
 
 .rs-panel-input-row {
   display: flex;
+  align-items: center;
   gap: 0.35rem;
 }
 
-.rs-panel-text-input {
-  flex: 1;
+input.rs-panel-text-input {
+  flex: 1 1 0%;
+  width: auto;
   min-width: 0;
   margin: 0 !important;
-  padding: 0.3rem 0.5rem !important;
+  padding: 0.34rem 0.55rem !important;
   font-size: 0.78rem !important;
   height: auto !important;
+  background: var(--rs-bg);
+  border: 1px solid var(--rs-border);
+  border-radius: 6px;
+  color: var(--rs-text);
+}
+
+input.rs-panel-text-input:focus {
+  border-color: var(--rs-accent);
+  outline: none;
+}
+
+.rs-panel-input-row button[type="submit"] {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 0.34rem 0.75rem;
+}
+
+.rs-panel-input-row button[type="submit"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .rs-panel-pick-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.3rem;
+  gap: 0.35rem;
 }
 
 /* Semantic tones shared across metrics, kv rows, callouts, checklists & buttons. */

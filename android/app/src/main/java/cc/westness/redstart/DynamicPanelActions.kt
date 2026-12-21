@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
@@ -25,15 +27,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import uniffi.redstart_core.CorePanelAction
+
+internal typealias PanelActionTrigger = (
+    actionId: String,
+    value: String?,
+    confirmPrompt: String?,
+    onDispatched: (() -> Unit)?,
+) -> Unit
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PanelActionsBlock(
     title: String?,
     items: List<CorePanelAction>,
-    onTriggerAction: (actionId: String, value: String?, confirmPrompt: String?) -> Unit,
+    onTriggerAction: PanelActionTrigger,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BlockSectionTitle(title)
@@ -46,14 +56,14 @@ internal fun PanelActionsBlock(
                         act.options.forEach { opt ->
                             FilterChip(
                                 selected = false,
-                                onClick = { onTriggerAction(act.id, opt.value, act.confirmPrompt) },
+                                onClick = { onTriggerAction(act.id, opt.value, act.confirmPrompt, null) },
                                 label = { Text(opt.label) },
                             )
                         }
                     }
                 }
                 else -> OutlinedButton(
-                    onClick = { onTriggerAction(act.id, null, act.confirmPrompt) },
+                    onClick = { onTriggerAction(act.id, null, act.confirmPrompt, null) },
                 ) {
                     if (!act.suggestCommand.isNullOrBlank()) {
                         Icon(
@@ -73,9 +83,15 @@ internal fun PanelActionsBlock(
 @Composable
 private fun PanelInputActionRow(
     act: CorePanelAction,
-    onTriggerAction: (actionId: String, value: String?, confirmPrompt: String?) -> Unit,
+    onTriggerAction: PanelActionTrigger,
 ) {
     var text by remember(act.id, act.defaultValue) { mutableStateOf(act.defaultValue.orEmpty()) }
+    val submitInput = {
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty()) {
+            onTriggerAction(act.id, trimmed, act.confirmPrompt) { text = "" }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(text = act.label, style = MaterialTheme.typography.labelMedium)
         Row(
@@ -88,13 +104,12 @@ private fun PanelInputActionRow(
                 onValueChange = { text = it },
                 placeholder = { Text(act.placeholder ?: "Enter value…") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitInput() }),
                 modifier = Modifier.weight(1f),
             )
             Button(
-                onClick = {
-                    val trimmed = text.trim()
-                    if (trimmed.isNotEmpty()) onTriggerAction(act.id, trimmed, act.confirmPrompt)
-                },
+                onClick = submitInput,
                 enabled = text.isNotBlank(),
             ) {
                 Text(act.submitLabel ?: "Submit")
