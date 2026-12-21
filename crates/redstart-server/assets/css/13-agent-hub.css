@@ -1,5 +1,9 @@
 /* Visual Session Tree & Live DAG Agent Hub Modal */
 
+.rs-agent-hub-btn {
+  position: relative;
+}
+
 dialog.rs-agent-hub-dialog {
   max-width: 780px;
   width: min(94vw, 780px);

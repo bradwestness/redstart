@@ -14,7 +14,8 @@ use redstart_protocol::agent_hub::{
 use crate::git_rail_layout::rail_color_at;
 use crate::web::{ICON_X, lucide};
 
-pub(crate) const ICON_GIT_BRANCH: &str = r#"<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#;
+pub(crate) const ICON_AGENT_HUB: &str = r#"<circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="9.8" y1="10.1" x2="6.6" y2="7.3"/><line x1="14.2" y1="10.1" x2="17.4" y2="7.3"/><line x1="9.8" y1="13.9" x2="6.6" y2="16.7"/><line x1="14.2" y1="13.9" x2="17.4" y2="16.7"/>"#;
+const ICON_GIT_BRANCH: &str = r#"<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#;
 const ICON_BOT: &str = r#"<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>"#;
 const ICON_LAYERS: &str = r#"<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#;
 const ICON_REFRESH: &str = r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
@@ -30,7 +31,7 @@ const ICON_ACTIVITY: &str = r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8
 pub(crate) fn render_agent_hub_topbar_btn() -> Markup {
     html! {
         button type="button" class="rs-icon-btn rs-agent-hub-btn" id="rs-agent-hub-btn" title="Session Tree & Live DAG Agent Hub (Alt+A)" aria-label="Open Session Tree and Agent Hub" aria-haspopup="dialog" {
-            (lucide(ICON_GIT_BRANCH, 16))
+            (lucide(ICON_AGENT_HUB, 16))
             span id="rs-agent-hub-badge" class="rs-inbox-badge" hidden {}
         }
     }
@@ -44,7 +45,7 @@ pub(crate) fn render_agent_hub_dialog() -> Markup {
             article class="rs-agent-hub-card" {
                 header class="rs-agent-hub-hdr" {
                     div class="rs-agent-hub-title-wrap" {
-                        span class="rs-agent-hub-hdr-icon" { (lucide(ICON_GIT_BRANCH, 16)) }
+                        span class="rs-agent-hub-hdr-icon" { (lucide(ICON_AGENT_HUB, 16)) }
                         strong { "Session Tree & Agent Hub" }
                         span class="rs-kbd-hint rs-mono" { "Alt+A" }
                     }
