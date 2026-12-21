@@ -394,6 +394,10 @@ private fun AgentHubNodeList(
     onCancel: (CoreAgentHubNode) -> Unit,
 ) {
     val nodes = snapshot?.nodes.orEmpty()
+    if (loading && nodes.isEmpty()) {
+        AgentHubLoadingShimmer()
+        return
+    }
     if (!loading && nodes.isEmpty()) {
         Column(
             modifier = Modifier
