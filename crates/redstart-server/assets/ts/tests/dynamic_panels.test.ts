@@ -352,3 +352,78 @@ Deno.test(
     );
   },
 );
+
+Deno.test(
+  'panel input form focuses empty input and clears value after successful submission',
+  async () => {
+    resetAllClientState();
+    resetDynamicPanelsForTest();
+    state.sessionId = 'sess-submit';
+    state.cwd = '/tmp/repo';
+
+    const panelsEl = makeMockEl('div', 'rs-inspector-panel-panels');
+    const form = makeMockEl('form');
+    form.classList.add('rs-panel-input-form');
+    form.dataset.panelId = 'feature-showcase';
+    form.dataset.panelActionId = 'panel-feedback';
+    const input = makeMockEl('input');
+    input.classList.add('rs-panel-text-input');
+    input.value = '   ';
+    const submitBtn = makeMockEl('button');
+    submitBtn.type = 'submit';
+    submitBtn.setAttribute('type', 'submit');
+    form.appendChild(input);
+    form.appendChild(submitBtn);
+    panelsEl.appendChild(form);
+
+    const doc = makeMockDocument({ 'rs-inspector-panel-panels': panelsEl });
+    const posted: Array<{ path: string; body: unknown }> = [];
+
+    await withBrowserEnv({ document: doc }, async () => {
+      bindDynamicPanelsEvents();
+      await withApiClient(
+        {
+          post: <T = unknown>(path: string, body?: unknown): Promise<T> => {
+            posted.push({ path, body });
+            return Promise.resolve({ ok: true, mode: 'enqueued' } as T);
+          },
+        },
+        async () => {
+          let prevented = false;
+          panelsEl.dispatchEvent({
+            type: 'submit',
+            target: form,
+            preventDefault: () => {
+              prevented = true;
+            },
+          });
+          await new Promise((r) => setTimeout(r, 0));
+          assert.strictEqual(prevented, true);
+          assert.strictEqual(input.focused, true);
+          assert.strictEqual(posted.length, 0);
+
+          input.value = '  hello from web  ';
+          panelsEl.dispatchEvent({ type: 'input', target: input });
+          assert.strictEqual(submitBtn.hasAttribute('disabled'), false);
+          panelsEl.dispatchEvent({
+            type: 'submit',
+            target: form,
+            preventDefault: () => {},
+          });
+          await new Promise((r) => setTimeout(r, 0));
+          assert.strictEqual(posted.length, 1);
+          assert.ok(posted[0]?.path.includes('/panels/feature-showcase/action'));
+          assert.deepStrictEqual(posted[0]?.body, {
+            kind: 'invoke_action',
+            action_id: 'panel-feedback',
+            value: 'hello from web',
+            agent_id: undefined,
+            cwd: '/tmp/repo',
+          });
+          assert.strictEqual(input.value, '');
+          assert.strictEqual(submitBtn.hasAttribute('disabled'), true);
+        },
+      );
+    });
+  },
+);

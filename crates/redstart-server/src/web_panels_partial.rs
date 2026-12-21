@@ -446,6 +446,7 @@ fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelActio
                             }
                         }
                         PanelActionKind::Input => {
+                            @let default_val = act.default_value.as_deref().unwrap_or("");
                             form class="rs-panel-input-form"
                                 data-panel-id=(panel_id)
                                 data-panel-action-id=(act.id)
@@ -454,9 +455,11 @@ fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelActio
                                 div class="rs-panel-input-row" {
                                     input type="text"
                                         class="rs-panel-text-input"
-                                        value=(act.default_value.as_deref().unwrap_or(""))
+                                        value=(default_val)
                                         placeholder=(act.placeholder.as_deref().unwrap_or("Enter value…"));
-                                    button type="submit" class="rs-sm-btn rs-btn-accent" {
+                                    button type="submit"
+                                        class="rs-sm-btn rs-btn-accent"
+                                        disabled[default_val.trim().is_empty()] {
                                         (act.submit_label.as_deref().unwrap_or("Submit"))
                                     }
                                 }

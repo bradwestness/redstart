@@ -72,7 +72,7 @@ internal fun DynamicPanelBlockView(
     block: CorePanelBlock,
     onCopyText: (String) -> Unit,
     onToggleChecklist: (checklistId: String, itemId: String, checked: Boolean) -> Unit,
-    onTriggerAction: (actionId: String, value: String?, confirmPrompt: String?) -> Unit,
+    onTriggerAction: PanelActionTrigger,
     onOpenFile: (String) -> Unit,
 ) {
     when (block) {

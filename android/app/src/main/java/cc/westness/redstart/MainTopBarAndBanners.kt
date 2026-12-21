@@ -14,9 +14,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.SpaceDashboard
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -152,24 +154,25 @@ private fun TopBarAgentHubButton(
     onClick: () -> Unit,
 ) {
     if (!state.isConnected) return
+    val activeCount = state.activeTurns.size
     IconButton(onClick = onClick) {
-        Box(contentAlignment = Alignment.Center) {
+        BadgedBox(
+            badge = {
+                if (activeCount > 0) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(if (activeCount > 99) "99+" else activeCount.toString())
+                    }
+                }
+            },
+        ) {
             Icon(
-                imageVector = Icons.Default.AccountTree,
+                imageVector = Icons.Default.Hub,
                 contentDescription = "Open Session Tree & Agent Hub",
-                tint = if (state.activeTurns.isNotEmpty()) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (state.activeTurns.isNotEmpty()) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.TopEnd).size(9.dp),
-                ) {}
-            }
         }
     }
 }
@@ -180,18 +183,23 @@ private fun TopBarPanelsButton(
     onClick: () -> Unit,
 ) {
     if (!state.isConnected || state.sessionPanels.isEmpty()) return
+    val panelCount = state.sessionPanels.size
     IconButton(onClick = onClick) {
-        Box(contentAlignment = Alignment.Center) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    Text(if (panelCount > 99) "99+" else panelCount.toString())
+                }
+            },
+        ) {
             Icon(
-                imageVector = Icons.Default.Dashboard,
-                contentDescription = "Open dynamic panels (${state.sessionPanels.size})",
-                tint = MaterialTheme.colorScheme.primary,
+                imageVector = Icons.Outlined.SpaceDashboard,
+                contentDescription = "Open dynamic panels ($panelCount)",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.align(Alignment.TopEnd).size(10.dp),
-            ) {}
         }
     }
 }

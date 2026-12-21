@@ -349,11 +349,40 @@ async function handlePanelChange(ev: Event): Promise<void> {
   }
 }
 
+function isPanelInputForm(target: EventTarget | null | undefined): target is HTMLFormElement {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as Partial<HTMLFormElement>;
+  return (
+    candidate.tagName === 'FORM' &&
+    Boolean(candidate.classList?.contains('rs-panel-input-form')) &&
+    typeof candidate.querySelector === 'function'
+  );
+}
+
+function syncPanelInputSubmitState(form: HTMLFormElement): void {
+  const input = form.querySelector<HTMLInputElement>('input.rs-panel-text-input');
+  const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!input || !submitBtn) return;
+  const isEmpty = !input.value.trim();
+  submitBtn.disabled = isEmpty;
+  if (isEmpty) {
+    submitBtn.setAttribute('disabled', 'true');
+  } else {
+    submitBtn.removeAttribute('disabled');
+  }
+}
+
+function handlePanelInput(ev: Event): void {
+  const target = ev.target;
+  if (!target || typeof target !== 'object') return;
+  const candidate = target as Partial<HTMLInputElement>;
+  if (!candidate.classList?.contains('rs-panel-text-input')) return;
+  const form = candidate.closest?.('form.rs-panel-input-form');
+  if (isPanelInputForm(form)) syncPanelInputSubmitState(form);
+}
+
 async function handlePanelSubmit(ev: Event): Promise<void> {
-  const form = ev.target instanceof HTMLFormElement &&
-      ev.target.classList.contains('rs-panel-input-form')
-    ? ev.target
-    : null;
+  const form = isPanelInputForm(ev.target) ? ev.target : null;
   if (!form) return;
   ev.preventDefault();
   const panelId = form.dataset.panelId;
@@ -361,12 +390,27 @@ async function handlePanelSubmit(ev: Event): Promise<void> {
   const input = form.querySelector<HTMLInputElement>('input.rs-panel-text-input');
   if (!panelId || !actionId || !input || !confirmIfRequired(form)) return;
   const value = input.value.trim();
-  if (!value) return;
+  if (!value) {
+    syncPanelInputSubmitState(form);
+    input.focus();
+    return;
+  }
+  const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submitBtn?.dataset.panelBusy === 'true') return;
+  if (submitBtn) {
+    submitBtn.dataset.panelBusy = 'true';
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('disabled', 'true');
+  }
   try {
     await postPanelAction(panelId, { kind: 'invoke_action', action_id: actionId, value });
+    input.value = '';
     showTransientNotice('Submitted panel input to agent.');
   } catch {
     showTransientNotice('Failed submitting panel input.');
+  } finally {
+    if (submitBtn) delete submitBtn.dataset.panelBusy;
+    syncPanelInputSubmitState(form);
   }
 }
 
@@ -378,6 +422,7 @@ export function bindDynamicPanelsEvents(): void {
   panelsBound = true;
   container.addEventListener('click', (ev) => void handlePanelClick(ev));
   container.addEventListener('change', (ev) => void handlePanelChange(ev));
+  container.addEventListener('input', (ev) => handlePanelInput(ev));
   container.addEventListener('submit', (ev) => void handlePanelSubmit(ev));
   container.addEventListener('htmx:beforeRequest', (ev) => {
     const d = (ev as PanelsHtmxEvent).detail;

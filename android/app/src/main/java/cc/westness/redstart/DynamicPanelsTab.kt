@@ -64,6 +64,7 @@ internal data class PendingPanelActionConfirm(
     val actionId: String,
     val prompt: String,
     val value: String?,
+    val onDispatched: (() -> Unit)? = null,
 )
 
 internal fun isPendingConfirmValid(
@@ -139,6 +140,7 @@ internal fun DynamicPanelsTab(
                     onClick = {
                         pendingConfirm = null
                         onInvokeAction(pending.panelId, pending.actionId, pending.value)
+                        pending.onDispatched?.invoke()
                     },
                 ) {
                     Text("Confirm")
@@ -170,7 +172,7 @@ internal fun DynamicPanelsTab(
                     panel = panel,
                     onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
                     onToggleChecklist = { cid, iid, checked -> onToggleChecklist(panel.panelId, cid, iid, checked) },
-                    onTriggerAction = { actionId, value, confirmPrompt ->
+                    onTriggerAction = { actionId, value, confirmPrompt, onDispatched ->
                         if (!confirmPrompt.isNullOrBlank()) {
                             pendingConfirm = PendingPanelActionConfirm(
                                 sessionId = panel.sessionId,
@@ -178,9 +180,11 @@ internal fun DynamicPanelsTab(
                                 actionId = actionId,
                                 prompt = confirmPrompt,
                                 value = value,
+                                onDispatched = onDispatched,
                             )
                         } else {
                             onInvokeAction(panel.panelId, actionId, value)
+                            onDispatched?.invoke()
                         }
                     },
                     onDismiss = { onDismissPanel(panel.panelId) },
@@ -224,7 +228,7 @@ private fun DynamicPanelCard(
     panel: CoreSessionPanel,
     onCopyText: (String) -> Unit,
     onToggleChecklist: (checklistId: String, itemId: String, checked: Boolean) -> Unit,
-    onTriggerAction: (actionId: String, value: String?, confirmPrompt: String?) -> Unit,
+    onTriggerAction: PanelActionTrigger,
     onDismiss: () -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
