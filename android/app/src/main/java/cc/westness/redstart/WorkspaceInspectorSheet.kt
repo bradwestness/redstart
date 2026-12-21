@@ -25,7 +25,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import uniffi.redstart_core.CoreSessionPanel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +85,11 @@ fun WorkspaceInspectorBottomSheet(
     onOpenTeleport: (() -> Unit)? = null,
     onOpenMatrix: (() -> Unit)? = null,
     onOpenPrivateShell: (() -> Unit)? = null,
+    panels: List<CoreSessionPanel> = emptyList(),
+    onRefreshPanels: () -> Unit = onRefresh,
+    onTogglePanelChecklist: (panelId: String, checklistId: String, itemId: String, checked: Boolean) -> Unit = { _, _, _, _ -> },
+    onInvokePanelAction: (panelId: String, actionId: String, value: String?) -> Unit = { _, _, _ -> },
+    onDismissPanel: (panelId: String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -183,8 +189,10 @@ fun WorkspaceInspectorBottomSheet(
 
                 val changeCount = gitStatus?.files?.size ?: 0
                 val changesLabel = if (changeCount > 0) "Changes ($changeCount)" else "Changes"
-                PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
+                val panelsLabel = if (panels.isNotEmpty()) "Panels (${panels.size})" else "Panels"
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = selectedTab.coerceIn(0, 4),
+                    edgePadding = 12.dp,
                     containerColor = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
@@ -210,6 +218,14 @@ fun WorkspaceInspectorBottomSheet(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
                         text = { Text("Host", maxLines = 1) },
+                    )
+                    Tab(
+                        selected = selectedTab == 4,
+                        onClick = {
+                            selectedTab = 4
+                            onRefreshPanels()
+                        },
+                        text = { Text(panelsLabel, maxLines = 1) },
                     )
                 }
 
@@ -241,11 +257,19 @@ fun WorkspaceInspectorBottomSheet(
                         onClearPath = { onOpenHistory(null) },
                         onOpenCommit = onOpenCommit,
                     )
-                    else -> HostStatsTab(
+                    3 -> HostStatsTab(
                         hostStats = hostStats,
                         cwd = cwd,
                         refreshTick = hostRefreshTick,
                         onPollHostStats = onPollHostStats,
+                    )
+                    else -> DynamicPanelsTab(
+                        panels = panels,
+                        onRefresh = onRefreshPanels,
+                        onToggleChecklist = onTogglePanelChecklist,
+                        onInvokeAction = onInvokePanelAction,
+                        onDismissPanel = onDismissPanel,
+                        onOpenFile = onOpenFile,
                     )
                 }
             }

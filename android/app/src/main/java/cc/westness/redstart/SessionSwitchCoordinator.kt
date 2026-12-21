@@ -252,6 +252,7 @@ internal class SessionSwitchCoordinator(
         )
         rt.gitActions.invalidatePendingPoll()
         rt.workspaceInspector.refreshWorkspace(expectedEpoch = myEpoch)
+        rt.panelsCoordinator.refreshPanels(expectedEpoch = myEpoch)
         rt.worktrees.refreshAll(expectedEpoch = myEpoch)
         rt.sessionRefresher.refreshQueueForSession(sessionId, expectedEpoch = myEpoch)
         rt.sessionRefresher.syncActiveTurns(expectedEpoch = myEpoch)

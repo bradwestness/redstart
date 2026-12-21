@@ -16,6 +16,12 @@ import {
   trackChangesEtag,
 } from '@rs/changes_poll';
 import { enhanceGitActionsPanel, invalidateGitActionsForCwdChange } from '@rs/git_actions';
+import {
+  requestDynamicPanelsPartial,
+  resetDynamicPanelsForTest,
+  syncDynamicPanelsForSession,
+  syncDynamicPanelsLivePolling,
+} from '@rs/dynamic_panels';
 import { $, getBasePrefix } from '@rs/dom';
 import {
   abortActiveHostXhr,
@@ -41,9 +47,9 @@ export { filesPanelSignature, renderFilesPanel };
 export const RAIL_COLORS: readonly string[] =
   '#f05a28,#38bdf8,#4ade80,#c084fc,#fbbf24,#f472b6,#2dd4bf,#a3e635'.split(',');
 
-export type InspectorTab = 'changes' | 'files' | 'history' | 'host';
+export type InspectorTab = 'changes' | 'files' | 'history' | 'host' | 'panels';
 
-const INSPECTOR_TABS: readonly InspectorTab[] = ['changes', 'files', 'history', 'host'];
+const INSPECTOR_TABS: readonly InspectorTab[] = ['changes', 'files', 'history', 'host', 'panels'];
 
 type HtmxApi = {
   ajax: (
@@ -53,7 +59,11 @@ type HtmxApi = {
   ) => Promise<unknown> | void;
 };
 
-type PanelXhr = XMLHttpRequest & { _rsPanelSeq?: number; _rsPanelCwd?: string };
+type PanelXhr = XMLHttpRequest & {
+  _rsPanelSeq?: number;
+  _rsPanelCwd?: string;
+  _rsPanelSessionId?: string;
+};
 
 type InspectorHtmxEvent = Event & {
   detail?: { target?: HTMLElement | null; xhr?: PanelXhr | null; shouldSwap?: boolean };
@@ -71,20 +81,30 @@ function isTypingInFilesPanel(filesPanel: HTMLElement | null | undefined): boole
 }
 
 const isInspectorTab = (tab: string): tab is InspectorTab =>
-  tab === 'changes' || tab === 'files' || tab === 'history' || tab === 'host';
+  tab === 'changes' || tab === 'files' || tab === 'history' || tab === 'host' || tab === 'panels';
 
-const panelTabForTarget = (t: HTMLElement | null | undefined): 'changes' | 'history' | null =>
+const panelTabForTarget = (
+  t: HTMLElement | null | undefined,
+): 'changes' | 'history' | 'panels' | null =>
   t?.id === 'rs-inspector-panel-changes'
     ? 'changes'
     : t?.id === 'rs-inspector-panel-history'
     ? 'history'
+    : t?.id === 'rs-inspector-panel-panels'
+    ? 'panels'
     : null;
 
-const isStalePanelXhr = (tab: 'changes' | 'history', xhr: PanelXhr | null | undefined): boolean =>
+const isStalePanelXhr = (
+  tab: 'changes' | 'history' | 'panels',
+  xhr: PanelXhr | null | undefined,
+): boolean =>
   Boolean(
     xhr &&
       (xhr._rsPanelSeq !== ps.getPanelStoreState().inspectorSeq[tab] ||
-        (xhr._rsPanelCwd !== undefined && xhr._rsPanelCwd !== state.cwd)),
+        (xhr._rsPanelCwd !== undefined && xhr._rsPanelCwd !== state.cwd) ||
+        (tab === 'panels' &&
+          xhr._rsPanelSessionId !== undefined &&
+          xhr._rsPanelSessionId !== (state.sessionId || '').trim())),
   );
 
 const panelSig = (tab: string): string =>
@@ -97,8 +117,11 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
   if (!body) return {};
   const panels: Partial<Record<InspectorTab, HtmxPanelElement>> = {};
   for (const tab of INSPECTOR_TABS) {
+    const queried = body.querySelector<HtmxPanelElement>(
+      `:scope > .rs-inspector-panel[data-panel="${tab}"]`,
+    );
     let p: HtmxPanelElement | null = $<HtmxPanelElement>(`rs-inspector-panel-${tab}`) ||
-      body.querySelector<HtmxPanelElement>(`:scope > .rs-inspector-panel[data-panel="${tab}"]`);
+      (queried?.dataset?.panel === tab ? queried : null);
     if (!p) {
       if (tab === 'changes' && !body.querySelector(':scope > .rs-inspector-panel')) {
         body.innerHTML = '';
@@ -140,6 +163,9 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
       if (tab && d?.xhr) {
         d.xhr._rsPanelSeq = ps.getPanelStoreState().inspectorSeq[tab];
         d.xhr._rsPanelCwd = state.cwd;
+        if (tab === 'panels') {
+          d.xhr._rsPanelSessionId = (state.sessionId || '').trim();
+        }
       }
     });
     body.addEventListener('htmx:beforeSwap', (ev: Event) => {
@@ -212,6 +238,7 @@ export function loadHtmxPanel(tab: InspectorTab | string, force = false): void {
   const htmx = globalWithHtmx.htmx;
   if (!panel || !htmx) return;
   if (tab === 'host') return requestHostPanel(panel, force);
+  if (tab === 'panels') return requestDynamicPanelsPartial(force);
   if (tab !== 'changes' && tab !== 'history') return;
   const cwdParam = encodeURIComponent(state.cwd);
   const pathQ = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
@@ -252,14 +279,21 @@ export function switchInspectorTab(nextTab: InspectorTab | string): void {
   for (const [tab, panel] of Object.entries(panels)) {
     if (panel) panel.hidden = tab !== nextTab;
   }
+  if (nextTab !== 'panels') {
+    ps.dispatchPanelAction({ type: 'inspector_panel_bumped', tab: 'panels' });
+    abortActiveInspectorPanelXhr(panels.panels);
+  }
   if (nextTab === 'files') {
     if (state.inspectorPanelSigs.files !== filesPanelSignature()) renderFilesPanel(panels.files);
   } else if (nextTab === 'host') {
     loadHtmxPanel('host', true);
+  } else if (nextTab === 'panels') {
+    requestDynamicPanelsPartial(true);
   } else if (state.inspectorPanelSigs[nextTab] !== panelSig(nextTab)) {
     loadHtmxPanel(nextTab);
   }
   syncHostLivePolling(nextTab === 'host');
+  syncDynamicPanelsLivePolling();
   if (bodyEl) bodyEl.scrollTop = state.inspectorScroll[nextTab] || 0;
 }
 
@@ -319,6 +353,7 @@ export async function refreshInspector(): Promise<void> {
     state.inspectorPanelSigs.history = '';
     state.inspectorPanelSigs.host = '';
   }
+  void syncDynamicPanelsForSession();
   await ps.panelEffects.runLatest(ps.PANEL_EFFECT_SLOTS.WS_FILES, async (ctx) => {
     try {
       const res = await apiGet<unknown>(
@@ -346,6 +381,7 @@ export function resetInspectorForTest(): void {
   resetChangesPanelState();
   resetChangesPollForTest();
   resetInspectorFilesForTest();
+  resetDynamicPanelsForTest();
 }
 
 appHooks.loadHtmxPanel = loadHtmxPanel;

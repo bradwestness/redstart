@@ -42,6 +42,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "worktree_teleport",
     "matrix_verify",
     "encrypted_pty",
+    "dynamic_panels",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

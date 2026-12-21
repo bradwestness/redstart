@@ -70,6 +70,11 @@ pub enum CoreRawNotification {
         reason: Option<String>,
         cwd: Option<String>,
     },
+    PanelsChanged {
+        session_id: String,
+        panel_id: Option<String>,
+        reason: String,
+    },
     PhoneBridge {
         raw_params_json: String,
     },
@@ -481,6 +486,11 @@ fn classify_phone_action(
                 cwd,
             }
         }
+        "panels_changed" => CoreRawNotification::PanelsChanged {
+            session_id: opt_str(params, "session_id").trim().to_owned(),
+            panel_id: opt_str_non_blank(params, "panel_id").map(|s| s.trim().to_owned()),
+            reason: opt_str_non_blank(params, "reason").unwrap_or_else(|| "updated".to_owned()),
+        },
         _ => CoreRawNotification::PhoneBridge {
             raw_params_json: params_val.to_string(),
         },

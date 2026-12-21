@@ -5,6 +5,7 @@ import { createStore } from '@rs/store';
 export const PANEL_EFFECT_SLOTS = {
   WS_FILES: 'ws-files',
   CHANGES_POLL: 'changes-poll',
+  DYNAMIC_PANELS_BADGE: 'dynamic-panels-badge',
   SERVER_UPDATE_BG: 'server-update-bg',
   SERVER_UPDATE_RESTART: 'server-update-restart',
 } as const;
@@ -58,6 +59,7 @@ export interface HostPanelState {
 export interface InspectorPanelSeqState {
   readonly changes: number;
   readonly history: number;
+  readonly panels: number;
 }
 
 export interface ServerUpdatePanelState {
@@ -106,7 +108,7 @@ export type PanelStoreAction =
   | { readonly type: 'host_request_finished'; readonly seq: number }
   | { readonly type: 'host_request_aborted' }
   | { readonly type: 'host_reset' }
-  | { readonly type: 'inspector_panel_bumped'; readonly tab: 'changes' | 'history' }
+  | { readonly type: 'inspector_panel_bumped'; readonly tab: 'changes' | 'history' | 'panels' }
   | { readonly type: 'inspector_reset' }
   | { readonly type: 'server_update_available_set'; readonly info: AvailableServerUpdate | null }
   | { readonly type: 'server_update_bg_checked_set'; readonly version: string }
@@ -138,7 +140,7 @@ function createInitialPanelStoreState(): PanelStoreState {
     timelineScroll: { trackTop: 0, trackHeight: 0, userUp: false },
     attention: createInitialAttentionState(),
     host: { inFlight: false, requestSeq: 0 },
-    inspectorSeq: { changes: 0, history: 0 },
+    inspectorSeq: { changes: 0, history: 0, panels: 0 },
     serverUpdate: {
       availableUpdateInfo: null,
       lastBgCheckedVersion: '',
@@ -322,7 +324,7 @@ export function reducePanelStore(
         },
       };
     case 'inspector_reset':
-      return { ...prev, inspectorSeq: { changes: 0, history: 0 } };
+      return { ...prev, inspectorSeq: { changes: 0, history: 0, panels: 0 } };
     case 'server_update_available_set':
       return Object.is(action.info, prev.serverUpdate.availableUpdateInfo)
         ? prev

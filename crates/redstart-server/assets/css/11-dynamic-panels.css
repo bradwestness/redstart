@@ -1,0 +1,420 @@
+/* Dynamic Agent Panels — Workspace Deck cards, KPI sparklines, tables, checklists & actions. */
+
+.rs-panels-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.rs-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  padding: 0 0.28rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--rs-accent);
+  color: #fff;
+}
+
+.rs-panels-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.rs-panels-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.45rem;
+  padding: 1.5rem 0.75rem;
+  border: 1px dashed var(--rs-border);
+  border-radius: 10px;
+}
+
+.rs-panels-empty-icon {
+  color: var(--rs-accent);
+  opacity: 0.85;
+}
+
+.rs-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid var(--rs-border);
+  border-radius: 10px;
+  background: var(--rs-surface);
+}
+
+.rs-panel-card-hdr {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.rs-panel-card-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.rs-panel-card-icon {
+  color: var(--rs-accent);
+  margin-top: 0.1rem;
+  flex-shrink: 0;
+}
+
+.rs-panel-card-heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.rs-panel-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.rs-panel-card-title {
+  font-size: 0.86rem;
+  line-height: 1.25;
+}
+
+.rs-panel-card-sub {
+  font-size: 0.74rem;
+  margin-top: 0.12rem;
+}
+
+.rs-panel-live-pill {
+  font-size: 0.65rem;
+  padding: 0.1rem 0.36rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--rs-accent) 45%, transparent);
+  color: var(--rs-accent);
+  background: color-mix(in srgb, var(--rs-accent) 12%, transparent);
+}
+
+.rs-panel-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.rs-panel-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.rs-panel-block-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--rs-muted);
+}
+
+.rs-panel-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 0.45rem;
+}
+
+.rs-panel-metric {
+  padding: 0.5rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid var(--rs-border);
+  background: color-mix(in srgb, var(--rs-bg) 55%, var(--rs-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.rs-panel-metric-label {
+  font-size: 0.7rem;
+  color: var(--rs-muted);
+}
+
+.rs-panel-metric-val {
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.rs-panel-metric-delta {
+  font-size: 0.7rem;
+  opacity: 0.85;
+}
+
+.rs-panel-sparkline {
+  width: 100%;
+  max-width: 110px;
+  height: 22px;
+  margin-top: 0.15rem;
+  color: var(--rs-accent);
+}
+
+.rs-panel-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.rs-panel-kv-row {
+  padding: 0.4rem 0.5rem;
+  border-radius: 7px;
+  border: 1px solid var(--rs-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.rs-panel-kv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.rs-panel-kv-key {
+  color: var(--rs-muted);
+}
+
+.rs-panel-kv-val-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.rs-panel-kv-val {
+  word-break: break-word;
+  text-align: right;
+}
+
+.rs-panel-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--rs-border);
+  overflow: hidden;
+}
+
+.rs-panel-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--rs-accent);
+}
+
+.rs-panel-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--rs-border);
+  border-radius: 8px;
+}
+
+.rs-panel-table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+}
+
+.rs-panel-table th,
+.rs-panel-table td {
+  padding: 0.32rem 0.48rem;
+  border-bottom: 1px solid var(--rs-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.rs-panel-table tr:last-child td {
+  border-bottom: none;
+}
+
+.rs-panel-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.rs-panel-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.35rem 0.45rem;
+  border-radius: 7px;
+  border: 1px solid var(--rs-border);
+  cursor: pointer;
+  margin: 0;
+}
+
+.rs-panel-check-item.is-checked .rs-panel-check-label {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.rs-panel-check-input {
+  margin: 0.15rem 0 0;
+  flex-shrink: 0;
+}
+
+.rs-panel-check-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  font-size: 0.78rem;
+}
+
+.rs-panel-check-detail {
+  font-size: 0.71rem;
+}
+
+.rs-panel-callout {
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--rs-border);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rs-panel-code-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.rs-panel-code-meta,
+.rs-panel-code-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.rs-panel-lang-pill {
+  font-size: 0.66rem;
+  padding: 0.08rem 0.32rem;
+  border-radius: 4px;
+  background: var(--rs-border);
+}
+
+.rs-panel-code {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--rs-border);
+  font-size: 0.73rem;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.rs-panel-mermaid-svg {
+  overflow-x: auto;
+  border: 1px solid var(--rs-border);
+  border-radius: 8px;
+  padding: 0.4rem;
+}
+
+.rs-panel-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.rs-panel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.rs-panel-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  align-self: flex-start;
+}
+
+.rs-panel-input-form,
+.rs-panel-pick-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.rs-panel-action-lbl {
+  font-size: 0.74rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.rs-panel-input-row {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.rs-panel-text-input {
+  flex: 1;
+  min-width: 0;
+  margin: 0 !important;
+  padding: 0.3rem 0.5rem !important;
+  font-size: 0.78rem !important;
+  height: auto !important;
+}
+
+.rs-panel-pick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+/* Semantic tones shared across metrics, kv rows, callouts, checklists & buttons. */
+.rs-tone-ok {
+  border-color: color-mix(in srgb, #22c55e 45%, var(--rs-border));
+}
+
+.rs-tone-ok .rs-panel-metric-val,
+.rs-tone-ok .rs-panel-sparkline {
+  color: #22c55e;
+}
+
+.rs-tone-warn {
+  border-color: color-mix(in srgb, #f59e0b 50%, var(--rs-border));
+}
+
+.rs-tone-warn .rs-panel-metric-val,
+.rs-tone-warn .rs-panel-sparkline {
+  color: #f59e0b;
+}
+
+.rs-tone-error {
+  border-color: color-mix(in srgb, #ef4444 50%, var(--rs-border));
+}
+
+.rs-tone-error .rs-panel-metric-val,
+.rs-tone-error .rs-panel-sparkline {
+  color: #ef4444;
+}
+
+.rs-tone-info {
+  border-color: color-mix(in srgb, #38bdf8 45%, var(--rs-border));
+}
+
+.rs-tone-info .rs-panel-metric-val,
+.rs-tone-info .rs-panel-sparkline {
+  color: #38bdf8;
+}

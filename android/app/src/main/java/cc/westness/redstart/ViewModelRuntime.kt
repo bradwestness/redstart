@@ -37,6 +37,7 @@ internal class ViewModelRuntime(
     val silentSnapshotGate: SilentSnapshotGate,
     val hostManager: HostManagerCoordinator,
     val workspaceInspector: WorkspaceInspectorCoordinator,
+    val panelsCoordinator: DynamicPanelsCoordinator,
     val attentionCoordinator: AttentionInboxCoordinator,
     val voiceCoordinator: VoiceSessionCoordinator,
     val bgIndexer: BackgroundSessionIndexer,

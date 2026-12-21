@@ -233,6 +233,7 @@ impl ServerDb {
         crate::mcp_hub_ledger::migrate_mcp_ledger_table(&self.pool).await?;
         crate::turn_telemetry_store::migrate_turn_telemetry_table(&self.pool).await?;
         crate::db_attention::migrate_attention_columns(&self.pool).await?;
+        crate::db_panels::migrate_panels_table(&self.pool).await?;
         Ok(())
     }
 

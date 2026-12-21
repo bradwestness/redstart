@@ -81,6 +81,9 @@ pub fn mcp_request_needs_db(payload: &Value) -> bool {
                 | "wait_for_event"
                 | "teleport_worktree"
                 | "run_matrix_verify"
+                | "upsert_panel"
+                | "remove_panel"
+                | "list_panels"
         )
     )
 }

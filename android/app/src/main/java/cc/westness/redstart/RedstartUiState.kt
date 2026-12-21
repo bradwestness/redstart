@@ -4,6 +4,7 @@ import cc.westness.redstart.ui.theme.ThemePreference
 import uniffi.redstart_core.AgentCapabilitiesInfo
 import uniffi.redstart_core.AuthMethodInfo
 import uniffi.redstart_core.ConfigOptionInfo
+import uniffi.redstart_core.CoreSessionPanel
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.PromptResourceAttachment
 import uniffi.redstart_core.ServerHandshakeEventInfo
@@ -131,6 +132,7 @@ data class RedstartUiState(
     val schedules: List<ScheduledTaskUi> = emptyList(),
     val scheduleError: String? = null,
     val workspaceLoading: Boolean = false,
+    val sessionPanels: List<CoreSessionPanel> = emptyList(),
     val worktrees: List<WorktreeInfoUi> = emptyList(),
     val inlineReview: InlineDiffReviewState = InlineDiffReviewState(),
     val fleet: FleetUiState = FleetUiState(),
