@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
 ### Fixed
-- **Web UI Dynamic Panel & Agent Hub Submit Width / Button Contrast + Android Topbar Icon Distinction:**
+- **Web UI & Android Dynamic Panels / Agent Hub Polish (#144, #145):**
   - Fixed Pico CSS's `button[type="submit"] { width: 100% }` rule crushing `.rs-panel-text-input` in Dynamic Panel input actions and `.rs-hub-steer-input` in Agent Hub steer forms, added tactile borders/hover contrast for panel action buttons and pick chips, and synced Web & Android structured-input submission UX (clearing input text, resetting the Submit button to disabled when empty, and supporting IME Send on Android) ([05-chrome-overrides.css](crates/redstart-server/assets/css/05-chrome-overrides.css), [11-dynamic-panels.css](crates/redstart-server/assets/css/11-dynamic-panels.css), [13-agent-hub.css](crates/redstart-server/assets/css/13-agent-hub.css), [web_panels_partial.rs](crates/redstart-server/src/web_panels_partial.rs), [dynamic_panels.ts](crates/redstart-server/assets/ts/dynamic_panels.ts), [dynamic_panels.test.ts](crates/redstart-server/assets/ts/tests/dynamic_panels.test.ts), [DynamicPanelActions.kt](android/app/src/main/java/cc/westness/redstart/DynamicPanelActions.kt), [DynamicPanelsTab.kt](android/app/src/main/java/cc/westness/redstart/DynamicPanelsTab.kt)).
   - Added animated rail-node loading shimmers to the **Session Tree & Agent Hub** modal/sheet across both Web UI (initial skeleton + subtle `.is-loading` refresh state) and Android (`AgentHubLoadingShimmer`) ([web_agent_hub_partial.rs](crates/redstart-server/src/web_agent_hub_partial.rs), [agent_hub.ts](crates/redstart-server/assets/ts/agent_hub.ts), [13-agent-hub.css](crates/redstart-server/assets/css/13-agent-hub.css), [agent_hub.test.ts](crates/redstart-server/assets/ts/tests/agent_hub.test.ts), [ConversationLoadingShimmer.kt](android/app/src/main/java/cc/westness/redstart/ConversationLoadingShimmer.kt), [AgentHubSheet.kt](android/app/src/main/java/cc/westness/redstart/AgentHubSheet.kt)).
   - Added a collapsible **Pinned Panels chip strip** directly above the composer (beside `Plan`, hidden when a session has no panels) across both Web and Android so pinned panels are immediately discoverable and 1-tap reachable with auto-scroll & card highlight ([panels_strip.ts](crates/redstart-server/assets/ts/panels_strip.ts), [14-panels-strip.css](crates/redstart-server/assets/css/14-panels-strip.css), [web.rs](crates/redstart-server/src/web.rs), [DynamicPanelsStrip.kt](android/app/src/main/java/cc/westness/redstart/DynamicPanelsStrip.kt), [DynamicPanelsTab.kt](android/app/src/main/java/cc/westness/redstart/DynamicPanelsTab.kt)).
@@ -908,7 +910,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/bradwestness/redstart/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/bradwestness/redstart/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/bradwestness/redstart/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/bradwestness/redstart/compare/v0.8.0...v0.8.1
