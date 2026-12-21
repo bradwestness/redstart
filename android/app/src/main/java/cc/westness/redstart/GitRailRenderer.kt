@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+import uniffi.redstart_core.CoreRailNodeKind
+import uniffi.redstart_core.CoreRailTrackKind
+import uniffi.redstart_core.CoreSemanticRailRow
 
 private val FALLBACK_RAIL_PALETTE = listOf(
     Color(0xFFF05A28),
@@ -113,6 +116,35 @@ internal fun parseRailPaletteColors(hexList: List<String>): List<Color> {
     return parsed.ifEmpty { FALLBACK_RAIL_PALETTE }
 }
 
+internal fun CoreSemanticRailRow.toSemanticRailRowUi(): SemanticRailRowUi = SemanticRailRowUi(
+    lanes = lanes.coerceIn(1, 10),
+    node = RailNodeUi(
+        lane = node.lane.coerceAtLeast(0),
+        colorIdx = node.colorIdx.coerceAtLeast(0),
+        kind = when (node.kind) {
+            CoreRailNodeKind.MERGE -> RailNodeKindUi.MERGE
+            CoreRailNodeKind.ROOT -> RailNodeKindUi.ROOT
+            CoreRailNodeKind.TIP -> RailNodeKindUi.TIP
+            CoreRailNodeKind.COMMIT -> RailNodeKindUi.COMMIT
+        },
+    ),
+    tracks = tracks.map { t ->
+        RailTrackUi(
+            kind = when (t.kind) {
+                CoreRailTrackKind.PASS_THROUGH -> RailTrackKindUi.PASS_THROUGH
+                CoreRailTrackKind.IN_STRAIGHT -> RailTrackKindUi.IN_STRAIGHT
+                CoreRailTrackKind.IN_MERGE -> RailTrackKindUi.IN_MERGE
+                CoreRailTrackKind.OUT_STRAIGHT -> RailTrackKindUi.OUT_STRAIGHT
+                CoreRailTrackKind.OUT_FORK -> RailTrackKindUi.OUT_FORK
+                CoreRailTrackKind.OUT_JOIN -> RailTrackKindUi.OUT_JOIN
+            },
+            fromLane = t.fromLane.coerceAtLeast(0),
+            toLane = t.toLane.coerceAtLeast(0),
+            colorIdx = t.colorIdx.coerceAtLeast(0),
+        )
+    },
+)
+
 @Composable
 internal fun CommitGraphRailCanvas(
     commit: GitGraphCommitUi,
@@ -122,6 +154,14 @@ internal fun CommitGraphRailCanvas(
     val row = remember(commit, maxLanes) {
         commit.rail ?: fallbackSemanticRailRow(commit, maxLanes)
     }
+    SemanticRailRowCanvas(row = row, railPaletteHex = railPaletteHex)
+}
+
+@Composable
+internal fun SemanticRailRowCanvas(
+    row: SemanticRailRowUi,
+    railPaletteHex: List<String> = emptyList(),
+) {
     val palette = remember(railPaletteHex) { parseRailPaletteColors(railPaletteHex) }
     val laneWidthDp = 14.dp
     val clampedLanes = row.lanes.coerceIn(1, 10)

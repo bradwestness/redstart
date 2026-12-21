@@ -313,6 +313,9 @@ fun RedstartApp(
                                 vm.refreshSessionPanels()
                                 modals.openWorkspace(4)
                             },
+                            onOpenAgentHub = {
+                                modals.showAgentHubSheet = true
+                            },
                             onOpenPrivateShellTab = { sid ->
                                 modals.openPrivateShell(cwd = state.cwd, sessionId = sid)
                             },

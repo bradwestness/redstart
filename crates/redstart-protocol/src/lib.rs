@@ -1,3 +1,4 @@
+pub mod agent_hub;
 pub mod code_fold;
 pub mod diff_domain;
 pub mod diff_structured;

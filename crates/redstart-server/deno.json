@@ -8,6 +8,7 @@
   },
   "imports": {
     "@rs/types": "./assets/ts/types.ts",
+    "@rs/agent_hub": "./assets/ts/agent_hub.ts",
     "@rs/dom": "./assets/ts/dom.ts",
     "@rs/store": "./assets/ts/store.ts",
     "@rs/effect_slots": "./assets/ts/effect_slots.ts",

@@ -116,6 +116,7 @@ private fun WorkspaceAndUsageSheetsHost(
     if (modals.showAttentionSheet) {
         RedstartAttentionSheetHost(state = state, vm = vm, onDismiss = { modals.showAttentionSheet = false })
     }
+    AgentHubSheetHost(state = state, vm = vm, modals = modals)
     if (modals.showUsageSheet) {
         UsageSheetHost(state = state, vm = vm, onDismiss = { modals.showUsageSheet = false })
     }

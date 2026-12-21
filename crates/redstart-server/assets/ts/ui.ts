@@ -1,5 +1,6 @@
 /** Web UI entry point: shell controls, dialogs, theme, resizer, phone bridge, and subsystem boot. */
 import * as api from '@rs/api';
+import { bindAgentHubEvents } from '@rs/agent_hub';
 import { bindAttachmentEvents } from '@rs/attachments';
 import {
   bindAttentionEvents,
@@ -485,6 +486,7 @@ export function initWebUi(): void {
   initFleetMatrixUi();
   bindPrivateShell();
   bindDynamicPanelsEvents();
+  bindAgentHubEvents();
   void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));

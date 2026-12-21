@@ -45,6 +45,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "dynamic_panels",
     "lsp_intelligence",
     "pty_multi_tab_osc7501",
+    "agent_hub_tree",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

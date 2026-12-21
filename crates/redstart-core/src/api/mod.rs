@@ -1,5 +1,6 @@
 //! Typed REST API clients and JSON parsers shared across Android and future iOS clients.
 
+mod agent_hub;
 mod attention;
 mod attention_models;
 mod fleet_inbox_ops;
@@ -25,6 +26,7 @@ mod telemetry_worktrees;
 mod teleport;
 mod teleport_models;
 
+pub use agent_hub::*;
 pub use attention::*;
 pub use attention_models::*;
 pub use fleet_inbox_ops::*;

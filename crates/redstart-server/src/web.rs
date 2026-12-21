@@ -194,6 +194,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                             div class="rs-topbar-actions" {
+                                (crate::web_agent_hub_partial::render_agent_hub_topbar_btn())
                                 button type="button" class="rs-icon-btn rs-inbox-btn" id="rs-inbox-btn" title="Needs attention inbox" aria-label="Needs attention inbox" aria-expanded="false" {
                                     (lucide(ICON_BELL, 17))
                                     span id="rs-inbox-badge" class="rs-inbox-badge" hidden {}
@@ -477,6 +478,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         (crate::web_hosts_partial::render_hosts_dialog(base_prefix))
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
         (crate::web_teleport_dialogs::render_teleport_and_matrix_dialogs())
+        (crate::web_agent_hub_partial::render_agent_hub_dialog())
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {
