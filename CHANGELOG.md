@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
 ### Changed
 - **Bottom-Docked / Maximizable Virtual Browser Pane & Hand-Back Agent Resume (`redstart-server`, Web UI & Android):**
   - Replaced the cramped Web UI `<dialog>` modal with a bottom-docked Virtual Browser pane (`#rs-vdisplay-pane`) beneath the composer — matching Private Shell (`#rs-pty-pane`) with a draggable/keyboard top resizer (remembered height + double-click reset), hide-while-running chevron, full-screen maximize/restore toggle (`Escape` restores), and live activity indicator dot on `#rs-vdisplay-btn` ([web_vdisplay_dialog.rs](crates/redstart-server/src/web_vdisplay_dialog.rs), [web.rs](crates/redstart-server/src/web.rs), [15-vdisplay.css](crates/redstart-server/assets/css/15-vdisplay.css), [vdisplay_view.ts](crates/redstart-server/assets/ts/vdisplay_view.ts), [vdisplay.ts](crates/redstart-server/assets/ts/vdisplay.ts)).
@@ -932,7 +934,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android Jetpack Compose Shell (`android/`):** Material 3 dark-theme Android app (`cc.westness.redstart`) wired to `uniffi.redstart_core` with Tailscale URL input, live connection status, and streaming prompt/response chat UI.
 - **Deployment & CI:** `deploy/redstart-bridge.service` `systemd --user` template and `.github/workflows/ci.yml` covering Rust checks plus `cargo-ndk` + UniFFI + Gradle `arm64-v8a` APK builds.
 
-[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/bradwestness/redstart/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/bradwestness/redstart/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/bradwestness/redstart/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/bradwestness/redstart/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/bradwestness/redstart/compare/v0.8.1...v0.8.2
