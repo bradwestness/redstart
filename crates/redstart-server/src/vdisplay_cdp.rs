@@ -2,15 +2,13 @@
 //! sandboxed virtual browser viewport.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use redstart_protocol::virtual_display::{
-    DisplayInputEvent, HistoryDirection, MAX_VDISPLAY_PLAINTEXT_BYTES, VideoFrameFormat,
-    clamp_stream_quality, clamp_viewport_dimensions, sanitize_display_title, validate_sandbox_url,
+    DisplayInputEvent, HistoryDirection, clamp_stream_quality, clamp_viewport_dimensions,
+    sanitize_display_title, validate_sandbox_url,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -21,13 +19,19 @@ use crate::vdisplay_backend::{
     VirtualDisplaySessionHandle, discover_chromium_binary,
 };
 use crate::vdisplay_cdp_input::build_cdp_input_commands;
+use crate::vdisplay_cdp_io::{
+    CdpIoCommand, CdpIoContext, CdpSessionDims, DEFAULT_WATCHDOG_INTERVAL, PendingRpc,
+    alloc_cdp_id, decode_bounded_frame_b64, publish_captured_frame, run_cdp_io_loop,
+};
 use crate::vdisplay_cdp_proc::{
-    CDP_STARTUP_TIMEOUT, CdpIoContext, CdpSessionDims, ChildGuard, PendingRpc, TempProfileDirGuard,
-    build_chromium_command, create_isolated_profile_dir, resolve_page_ws_url, run_cdp_io_loop,
-    wait_for_devtools_port,
+    CDP_STARTUP_TIMEOUT, ChildGuard, TempProfileDirGuard, build_chromium_command,
+    create_isolated_profile_dir, resolve_page_ws_url, wait_for_devtools_port,
 };
 
 const CDP_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+type CdpWsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// Pure-Rust host-Chromium CDP backend.
 #[derive(Debug, Default)]
@@ -65,8 +69,8 @@ impl VirtualDisplayBackend for ChromiumCdpBackend {
 }
 
 struct ChromiumCdpSession {
-    rpc_tx: mpsc::Sender<PendingRpc>,
-    next_id: AtomicU64,
+    cmd_tx: mpsc::Sender<CdpIoCommand>,
+    next_id: Arc<AtomicU32>,
     frame_tx: broadcast::Sender<Arc<CapturedFrame>>,
     frame_seq: Arc<AtomicU32>,
     state: Arc<Mutex<CdpSessionDims>>,
@@ -87,65 +91,75 @@ impl Drop for ChromiumCdpSession {
     }
 }
 
+async fn launch_and_connect_cdp(
+    binary: &Path,
+    width: u16,
+    height: u16,
+) -> Result<(Arc<ChildGuard>, u16, CdpWsStream), String> {
+    let profile_guard = TempProfileDirGuard::new(create_isolated_profile_dir()?);
+    let mut cmd = build_chromium_command(binary, profile_guard.path(), width, height);
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "failed spawning headless browser `{}`: {e}",
+            binary.display()
+        )
+    })?;
+    let pid = child.id();
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.start_kill();
+        return Err("browser stderr unavailable".to_owned());
+    };
+    let guard = ChildGuard::new(pid, profile_guard.disarm(), child);
+
+    let debug_port = match wait_for_devtools_port(stderr).await {
+        Ok(port) => port,
+        Err(err) => {
+            guard.cleanup_async().await;
+            return Err(err);
+        }
+    };
+    let page_ws_url = match resolve_page_ws_url(debug_port).await {
+        Ok(url) => url,
+        Err(err) => {
+            guard.cleanup_async().await;
+            return Err(err);
+        }
+    };
+    let ws_stream = match tokio::time::timeout(
+        CDP_STARTUP_TIMEOUT,
+        tokio_tungstenite::connect_async(&page_ws_url),
+    )
+    .await
+    {
+        Ok(Ok((stream, _))) => stream,
+        Ok(Err(e)) => {
+            guard.cleanup_async().await;
+            return Err(format!("failed connecting to loopback CDP WebSocket: {e}"));
+        }
+        Err(_) => {
+            guard.cleanup_async().await;
+            return Err("timed out connecting to loopback CDP WebSocket".to_owned());
+        }
+    };
+    Ok((guard, debug_port, ws_stream))
+}
+
 impl ChromiumCdpSession {
     async fn spawn(binary: &Path, opts: VirtualDisplayLaunchOpts) -> Result<Arc<Self>, String> {
         let (width, height) = clamp_viewport_dimensions(opts.width, opts.height);
         let (max_fps, quality) = clamp_stream_quality(Some(opts.max_fps), Some(opts.quality));
         let initial_url = validate_sandbox_url(&opts.initial_url).map_err(|e| e.to_string())?;
-
-        let profile_guard = TempProfileDirGuard::new(create_isolated_profile_dir()?);
-        let mut cmd = build_chromium_command(binary, profile_guard.path(), width, height);
-        let mut child = cmd.spawn().map_err(|e| {
-            format!(
-                "failed spawning headless browser `{}`: {e}",
-                binary.display()
-            )
-        })?;
-        let pid = child.id();
-        let Some(stderr) = child.stderr.take() else {
-            let _ = child.start_kill();
-            return Err("browser stderr unavailable".to_owned());
-        };
-        let guard = ChildGuard::new(pid, profile_guard.disarm(), child);
-
-        let debug_port = match wait_for_devtools_port(stderr).await {
-            Ok(port) => port,
-            Err(err) => {
-                guard.cleanup_async().await;
-                return Err(err);
-            }
-        };
-        let page_ws_url = match resolve_page_ws_url(debug_port).await {
-            Ok(url) => url,
-            Err(err) => {
-                guard.cleanup_async().await;
-                return Err(err);
-            }
-        };
-        let ws_stream = match tokio::time::timeout(
-            CDP_STARTUP_TIMEOUT,
-            tokio_tungstenite::connect_async(&page_ws_url),
-        )
-        .await
-        {
-            Ok(Ok((stream, _))) => stream,
-            Ok(Err(e)) => {
-                guard.cleanup_async().await;
-                return Err(format!("failed connecting to loopback CDP WebSocket: {e}"));
-            }
-            Err(_) => {
-                guard.cleanup_async().await;
-                return Err("timed out connecting to loopback CDP WebSocket".to_owned());
-            }
-        };
+        let (guard, debug_port, ws_stream) = launch_and_connect_cdp(binary, width, height).await?;
 
         let (frame_tx, _) = broadcast::channel(16);
-        let (rpc_tx, rpc_rx) = mpsc::channel(64);
+        let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (exit_tx, exit_rx) = watch::channel(false);
+        let next_id = Arc::new(AtomicU32::new(0));
         let frame_seq = Arc::new(AtomicU32::new(1));
         let state = Arc::new(Mutex::new(CdpSessionDims {
             width,
             height,
+            quality,
             url: "about:blank".to_owned(),
             title: String::new(),
             latest_frame: None,
@@ -154,19 +168,21 @@ impl ChromiumCdpSession {
         let task = tokio::spawn(run_cdp_io_loop(
             ws_stream,
             CdpIoContext {
-                rpc_rx,
+                cmd_rx,
+                next_id: Arc::clone(&next_id),
                 frame_tx: frame_tx.clone(),
                 frame_seq: Arc::clone(&frame_seq),
                 state: Arc::clone(&state),
                 guard: Arc::clone(&guard),
                 exit_tx,
                 min_frame_interval,
+                watchdog_interval: DEFAULT_WATCHDOG_INTERVAL,
             },
         ));
 
         let session = Arc::new(Self {
-            rpc_tx,
-            next_id: AtomicU64::new(1),
+            cmd_tx,
+            next_id,
             frame_tx,
             frame_seq,
             state,
@@ -230,19 +246,27 @@ impl ChromiumCdpSession {
         Ok(())
     }
 
+    fn request_rearm_and_capture(&self) {
+        if !self.closed.load(Ordering::Acquire) {
+            let _ = self
+                .cmd_tx
+                .try_send(CdpIoCommand::RearmScreencastAndCapture);
+        }
+    }
+
     async fn call_cdp(&self, method: &str, params: Value) -> Result<Value, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("virtual display session closed".to_owned());
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = alloc_cdp_id(&self.next_id);
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.rpc_tx
-            .send(PendingRpc {
+        self.cmd_tx
+            .send(CdpIoCommand::Rpc(PendingRpc {
                 id,
                 method: method.to_owned(),
                 params,
                 reply: reply_tx,
-            })
+            }))
             .await
             .map_err(|_| "CDP transport closed".to_owned())?;
         tokio::time::timeout(CDP_RPC_TIMEOUT, reply_rx)
@@ -318,6 +342,7 @@ impl VirtualDisplaySessionHandle for ChromiumCdpSession {
             if let Ok(mut st) = self.state.lock() {
                 st.url = safe_url;
             }
+            self.request_rearm_and_capture();
             Ok(self.refresh_meta().await)
         })
     }
@@ -360,6 +385,7 @@ impl VirtualDisplaySessionHandle for ChromiumCdpSession {
                     }
                 }
             }
+            self.request_rearm_and_capture();
             Ok(self.refresh_meta().await)
         })
     }
@@ -395,45 +421,35 @@ impl VirtualDisplaySessionHandle for ChromiumCdpSession {
                 st.width = w;
                 st.height = h;
             }
+            self.request_rearm_and_capture();
             Ok(())
         })
     }
 
     fn screenshot(&self) -> BoxFuture<'_, Result<CapturedFrame, String>> {
         Box::pin(async move {
+            let quality = self.state.lock().map_or(72, |st| st.quality);
             let res = self
                 .call_cdp(
                     "Page.captureScreenshot",
-                    json!({ "format": "jpeg", "quality": 80 }),
+                    json!({ "format": "jpeg", "quality": quality }),
                 )
                 .await?;
             let data_b64 = res
                 .get("data")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "CDP screenshot returned empty payload".to_owned())?;
-            let payload = BASE64
-                .decode(data_b64)
-                .map_err(|_| "invalid base64 screenshot payload".to_owned())?;
-            if payload.len() + 16 > MAX_VDISPLAY_PLAINTEXT_BYTES {
-                return Err("screenshot exceeds frame size limit".to_owned());
-            }
-            let (width, height) = self
-                .state
-                .lock()
-                .map_or((1280, 800), |st| (st.width, st.height));
-            let frame = CapturedFrame {
-                format: VideoFrameFormat::Jpeg,
-                width,
-                height,
-                seq: self.frame_seq.fetch_add(1, Ordering::Relaxed),
+            let payload = decode_bounded_frame_b64(data_b64)
+                .ok_or_else(|| "invalid, empty, or oversized screenshot payload".to_owned())?;
+            let published = publish_captured_frame(
+                &self.state,
+                &self.frame_seq,
+                &self.frame_tx,
                 payload,
-            };
-            let arc = Arc::new(frame.clone());
-            if let Ok(mut st) = self.state.lock() {
-                st.latest_frame = Some(Arc::clone(&arc));
-            }
-            let _ = self.frame_tx.send(arc);
-            Ok(frame)
+                false,
+            )
+            .ok_or_else(|| "virtual display state lock poisoned".to_owned())?;
+            Ok((*published).clone())
         })
     }
 
