@@ -20,6 +20,7 @@ mod tool_detail;
 pub mod unified_menu;
 mod usage;
 mod user_chunk;
+pub mod virtual_display;
 pub use elicitation::{
     ElicitationField, ElicitationOption, ElicitationPrompt, QueuedPromptSnapshotItem,
     build_elicitation_response, is_safe_elicitation_url, parse_elicitation_complete,
@@ -1922,7 +1923,6 @@ mod tests {
         let neg_resp: Value = serde_json::from_str(&neg_raw).expect("valid json");
         assert_eq!(neg_resp["id"], -5);
         assert_eq!(neg_resp["result"]["outcome"]["outcome"], "cancelled");
-
         // Invalid JSON-RPC id types (null, bool, float) must still be rejected.
         for bad_id in [json!(null), json!(true), json!(1.5), json!([1])] {
             let bad = json!({

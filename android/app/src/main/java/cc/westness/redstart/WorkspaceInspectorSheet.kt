@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -86,6 +87,7 @@ fun WorkspaceInspectorBottomSheet(
     onOpenTeleport: (() -> Unit)? = null,
     onOpenMatrix: (() -> Unit)? = null,
     onOpenPrivateShell: (() -> Unit)? = null,
+    onOpenVirtualBrowser: (() -> Unit)? = null,
     workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     panels: List<CoreSessionPanel> = emptyList(),
     focusPanelId: String? = null,
@@ -182,6 +184,7 @@ fun WorkspaceInspectorBottomSheet(
                     onOpenTeleport = onOpenTeleport,
                     onOpenMatrix = onOpenMatrix,
                     onOpenPrivateShell = onOpenPrivateShell,
+                    onOpenVirtualBrowser = onOpenVirtualBrowser,
                 )
 
                 if (isLoading) {
@@ -306,8 +309,10 @@ internal fun WorkspaceInspectorActionBar(
     onOpenTeleport: (() -> Unit)?,
     onOpenMatrix: (() -> Unit)?,
     onOpenPrivateShell: (() -> Unit)? = null,
+    onOpenVirtualBrowser: (() -> Unit)? = null,
 ) {
-    val hasAny = onOpenHandoff != null || onOpenTeleport != null || onOpenMatrix != null || onOpenPrivateShell != null
+    val hasAny = onOpenHandoff != null || onOpenTeleport != null ||
+        onOpenMatrix != null || onOpenPrivateShell != null || onOpenVirtualBrowser != null
     if (cwd.isBlank() || !hasAny) {
         return
     }
@@ -349,6 +354,14 @@ internal fun WorkspaceInspectorActionBar(
                 label = "Private Shell",
                 tooltip = "Open end-to-end encrypted, agent-blind interactive shell",
                 onClick = onOpenPrivateShell,
+            )
+        }
+        if (onOpenVirtualBrowser != null) {
+            WorkspaceActionChip(
+                icon = Icons.Default.DesktopWindows,
+                label = "Virtual Browser",
+                tooltip = "Open isolated sandboxed Virtual Browser viewport",
+                onClick = onOpenVirtualBrowser,
             )
         }
     }

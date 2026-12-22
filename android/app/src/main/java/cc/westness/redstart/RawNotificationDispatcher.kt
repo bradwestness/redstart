@@ -48,6 +48,8 @@ internal class RawNotificationDispatcher(
             is CoreRawNotification.PtyTabsChanged -> {
                 rt.updateStateForEpoch(epoch) { applyPtyTabsChangedToState(it, classified) }
             }
+            is CoreRawNotification.VirtualDisplayTakeover -> handleVirtualDisplayTakeover(epoch, connHostId, classified)
+            is CoreRawNotification.VirtualDisplayChanged -> rt.updateStateForEpoch(epoch, ::applyVirtualDisplayChangedToState)
             is CoreRawNotification.PhoneBridge -> handleRawPhoneBridge(epoch, classified.rawParamsJson)
             CoreRawNotification.Ignored -> Unit
         }
@@ -185,6 +187,30 @@ internal class RawNotificationDispatcher(
         if (recorded && epoch == rt.connectionEpoch.get()) {
             rt.voiceCoordinator.syncHandsFreeModeState(checkInteractiveItems = true, clearSpeechSuppression = true)
             rt.syncTurnServiceInteractiveStatus()
+        }
+    }
+
+    private fun handleVirtualDisplayTakeover(
+        epoch: Long,
+        connHostId: String,
+        ev: CoreRawNotification.VirtualDisplayTakeover,
+    ) {
+        var hostSubText: String? = null
+        val applied = rt.updateStateForEpoch(epoch) { cur ->
+            hostSubText = rt.hostManager.notificationHostSubText(cur)
+            applyVirtualDisplayTakeoverToState(cur, ev)
+        }
+        if (!applied || epoch != rt.connectionEpoch.get()) return
+        if (TurnActionBridge.isAppInForeground) {
+            RedstartHaptics.vibrateAttention(rt.application)
+        } else {
+            RedstartNotifications.notifyTurnCompleted(
+                rt.application,
+                ev.title.ifBlank { "Virtual Browser Needs You" },
+                ev.body,
+                hostId = connHostId.ifBlank { null },
+                hostName = hostSubText,
+            )
         }
     }
 

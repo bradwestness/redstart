@@ -342,6 +342,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun consumePhoneFile() = _state.update { it.copy(pendingPhoneFile = null) }
     fun consumeSuggestedCommand() = _state.update { it.copy(pendingSuggestedCommand = null) }
     fun dismissPtyAttention() = _state.update { it.copy(pendingPtyAttention = null) }
+    fun dismissVirtualDisplayTakeover() = _state.update { it.copy(pendingVirtualDisplayTakeover = null) }
     fun syncPtyTabsAttention(tabs: List<CorePtyTabSummary>) = _state.update { syncPtyAttentionIdsFromTabs(it, tabs) }
     fun consumeMcpReconnect() = _state.update(::dismissPendingMcpReconnectInState)
     fun dismissPendingHumanOp(opId: String) = _state.update { dismissPendingHumanOpInState(it, opId) }

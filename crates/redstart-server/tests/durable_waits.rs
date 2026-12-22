@@ -519,6 +519,7 @@ async fn rehydration_handoff_and_correlation_and_timer_sweep() {
         correlation: Some(corr),
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let sleep_call = json!({
         "jsonrpc": "2.0",

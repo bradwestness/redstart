@@ -219,6 +219,8 @@ internal object SessionLifecycleReducers {
             ptyTabsChangedSeq = 0L,
             ptyTabsAttentionIds = emptySet(),
             pendingPtyAttention = null,
+            vdisplayChangedSeq = 0L,
+            pendingVirtualDisplayTakeover = null,
             pendingHumanOps = emptyList(),
             resolvedHumanOpIds = emptyList(),
             pendingMcpReconnect = null,

@@ -22,8 +22,8 @@ pub(crate) use http_runtime::{
 };
 pub use http_url::candidate_http_endpoints;
 pub(crate) use http_url::{
-    encode_path_segment, has_forbidden_url_chars, is_valid_ws_url, percent_encode,
-    raw_authority_has_at,
+    derive_ws_endpoint_url, encode_path_segment, has_forbidden_url_chars, is_valid_ws_url,
+    percent_encode, raw_authority_has_at,
 };
 
 use crate::RedstartError;

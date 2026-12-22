@@ -340,6 +340,7 @@ done"#,
         }),
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
 
     // Post a shared_blackboard artifact under the prefix before joining.

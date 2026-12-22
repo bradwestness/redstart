@@ -352,6 +352,7 @@ mod tests {
             correlation: None,
             mesh: None,
             lsp: None,
+            vdisplay: None,
         };
 
         let speak_res = try_call_extra_tool(
@@ -443,6 +444,7 @@ mod tests {
             correlation: None,
             mesh: None,
             lsp: None,
+            vdisplay: None,
         };
 
         let abs_via_symlink = link_repo

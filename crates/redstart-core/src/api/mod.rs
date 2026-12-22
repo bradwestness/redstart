@@ -25,6 +25,7 @@ mod session_models;
 mod telemetry_worktrees;
 mod teleport;
 mod teleport_models;
+mod vdisplay;
 
 pub use agent_hub::*;
 pub use attention::*;
@@ -54,6 +55,7 @@ pub use session_models::*;
 pub use telemetry_worktrees::*;
 pub use teleport::*;
 pub use teleport_models::*;
+pub use vdisplay::*;
 
 #[cfg(test)]
 mod tests;

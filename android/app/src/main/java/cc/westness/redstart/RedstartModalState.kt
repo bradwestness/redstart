@@ -61,6 +61,8 @@ internal class RedstartModalState(
     var privateShellCwd by mutableStateOf<String?>(null)
     var privateShellSuggestion by mutableStateOf<PendingSuggestedTerminalCommand?>(null)
     var privateShellSessionId by mutableStateOf<String?>(null)
+    var showVirtualBrowser by mutableStateOf(false)
+    var virtualBrowserDisplayId by mutableStateOf<String?>(null)
     var unifiedFilters by mutableStateOf(UnifiedFilterState(tab = initialTab))
     var unifiedSnapshot by mutableStateOf<FleetSessionsSnapshotUi?>(null)
     var unifiedRefreshTick by mutableIntStateOf(0)
@@ -124,6 +126,12 @@ internal class RedstartModalState(
         showPrivateShell = true
     }
 
+    fun openVirtualBrowser(displayId: String? = null) {
+        virtualBrowserDisplayId = displayId?.takeIf { it.isNotBlank() }
+        showWorkspaceSheet = false
+        showVirtualBrowser = true
+    }
+
     fun dismissAllForHandsFreeMode() {
         showAttachSheet = false
         showNewSessionRepoSheet = false
@@ -145,6 +153,8 @@ internal class RedstartModalState(
         showPrivateShell = false
         privateShellSuggestion = null
         privateShellSessionId = null
+        showVirtualBrowser = false
+        virtualBrowserDisplayId = null
         showMcpHubSheet = false
     }
 
@@ -158,6 +168,8 @@ internal class RedstartModalState(
         showPrivateShell = false
         privateShellSuggestion = null
         privateShellSessionId = null
+        showVirtualBrowser = false
+        virtualBrowserDisplayId = null
         invalidatePendingUnifiedRefresh()
         catalogRevTracker.resetFleetRev()
         remoteMetaCoordinator.reset()
@@ -172,6 +184,7 @@ internal class RedstartModalState(
         showMcpHubSheet,
         showMatrixSheet,
         showPrivateShell,
+        showVirtualBrowser,
         teleportTarget != null,
         handoffTarget != null,
         worktreeCleanupTarget != null,

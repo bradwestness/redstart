@@ -305,6 +305,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 (lucide(crate::web_pty_dialog::ICON_TERMINAL, 13))
                                 span { "Private Shell" }
                             }
+                            (crate::web_vdisplay_dialog::render_vdisplay_action_btn())
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
                             button type="button" class="rs-chip active" data-tab="changes" { "Changes" }
@@ -431,9 +432,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                             "Check versions and run host or rolling updates from Hosts."
                         }
                     }
-                    button type="button" class="outline secondary rs-sm-btn" id="rs-about-open-hosts-btn" {
-                        "Open Hosts"
-                    }
+                    button type="button" class="outline secondary rs-sm-btn" id="rs-about-open-hosts-btn" { "Open Hosts" }
                 }
                 div class="rs-about-etymology" {
                     div class="rs-section-label" style="margin-bottom:0.25rem;color:var(--rs-accent);" { "Why Redstart?" }
@@ -480,6 +479,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
         (crate::web_teleport_dialogs::render_teleport_and_matrix_dialogs())
         (crate::web_agent_hub_partial::render_agent_hub_dialog())
+        (crate::web_vdisplay_dialog::render_vdisplay_dialog())
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {

@@ -138,12 +138,11 @@ private fun WorkspaceAndUsageSheetsHost(
             tabsChangedSeq = state.ptyTabsChangedSeq,
             onTabsUpdated = vm::syncPtyTabsAttention,
             onDismiss = {
-                modals.showPrivateShell = false
-                modals.privateShellSuggestion = null
-                modals.privateShellSessionId = null
+                modals.showPrivateShell = false; modals.privateShellSuggestion = null; modals.privateShellSessionId = null
             },
         )
     }
+    VirtualDisplaySheetHost(state = state, modals = modals)
 }
 
 @Composable
@@ -256,11 +255,8 @@ private fun WorkspaceSheetHost(
         } else {
             null
         },
-        onOpenPrivateShell = if (state.url.isNotBlank()) {
-            { modals.openPrivateShell(cwd = state.cwd) }
-        } else {
-            null
-        },
+        onOpenPrivateShell = if (state.url.isNotBlank()) { { modals.openPrivateShell(cwd = state.cwd) } } else null,
+        onOpenVirtualBrowser = if (state.url.isNotBlank()) { { modals.openVirtualBrowser() } } else null,
         panels = state.sessionPanels,
         focusPanelId = modals.workspaceFocusPanelId,
         onConsumeFocusPanel = { modals.workspaceFocusPanelId = null },

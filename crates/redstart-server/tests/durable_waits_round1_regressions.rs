@@ -217,6 +217,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
         }),
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let call_with_spoofed_arg = json!({
         "jsonrpc": "2.0",
@@ -262,6 +263,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
         correlation: None,
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let ambient_call = json!({
         "jsonrpc": "2.0",
@@ -316,6 +318,7 @@ async fn mcp_correlation_fails_closed_and_ambient_fallback_respects_cwd() {
         }),
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let sess_b_resp = handle_mcp_request(&ambient_call, &sess_b_ctx)
         .await
@@ -1155,6 +1158,7 @@ async fn woken_run_completion_demotes_ctx_token_for_followup_turns_and_close_rev
         correlation: Some(demoted),
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let idle_resp = handle_mcp_request(
         &json!({

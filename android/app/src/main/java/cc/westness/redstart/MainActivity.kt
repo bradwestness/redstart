@@ -312,9 +312,7 @@ fun RedstartApp(
                             onOpenAgentHub = {
                                 modals.showAgentHubSheet = true
                             },
-                            onOpenPrivateShellTab = { sid ->
-                                modals.openPrivateShell(cwd = state.cwd, sessionId = sid)
-                            },
+                            onOpenPrivateShellTab = { modals.openPrivateShell(cwd = state.cwd, sessionId = it) },
                             onToggleWorkspace = {
                                 if (modals.showWorkspaceSheet) {
                                     modals.showWorkspaceSheet = false
@@ -342,9 +340,8 @@ fun RedstartApp(
                                 vm.refreshAttentionInbox()
                                 modals.showAttentionSheet = true
                             },
-                            onOpenPrivateShellTab = { sid ->
-                                modals.openPrivateShell(cwd = state.cwd, sessionId = sid)
-                            },
+                            onOpenPrivateShellTab = { modals.openPrivateShell(cwd = state.cwd, sessionId = it) },
+                            onOpenVirtualBrowser = modals::openVirtualBrowser,
                         )
                         RedstartModalSheetsHost(
                             state = state,

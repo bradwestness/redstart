@@ -164,6 +164,54 @@ pub fn candidate_http_endpoints(ws_url: &str, endpoint_path: &str) -> Vec<String
     }
 }
 
+/// Derives a sibling WebSocket endpoint URL (e.g. `"/ws/vdisplay"`) from a host's base ACP/HTTP
+/// URL, normalizing `https`/`http` to `wss`/`ws`, stripping queries/fragments, rejecting userinfo
+/// and path traversal, and preserving any subpath prefix mounted before `/acp`, `/acp/{agent}`, or `/ws`.
+pub(crate) fn derive_ws_endpoint_url(base_url: &str, ws_suffix: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty()
+        || has_forbidden_url_chars(trimmed)
+        || raw_url_has_unsafe_authority_or_path(trimmed)
+    {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    let ws_scheme = match parsed.scheme() {
+        "wss" | "https" => "wss",
+        "ws" | "http" => "ws",
+        _ => return None,
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str().filter(|h| !h.is_empty())?;
+    if has_unsafe_path_traversal(parsed.path()) {
+        return None;
+    }
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let clean_suffix = if ws_suffix.starts_with('/') {
+        ws_suffix.to_owned()
+    } else {
+        format!("/{ws_suffix}")
+    };
+    let cur_path = parsed.path().trim_end_matches('/');
+    let derived_path = if cur_path.ends_with(&clean_suffix) {
+        cur_path.to_owned()
+    } else if cur_path.ends_with("/acp") {
+        format!("{cur_path}{clean_suffix}")
+    } else if let Some(acp_prefix) = split_trailing_agent_path(cur_path) {
+        format!("{acp_prefix}{clean_suffix}")
+    } else if let Some(stripped) = cur_path.strip_suffix("/ws") {
+        format!("{stripped}{clean_suffix}")
+    } else {
+        format!("{cur_path}{clean_suffix}")
+    };
+    Some(format!("{ws_scheme}://{authority}{derived_path}"))
+}
+
 /// Validates that `raw` is a safe `ws://` or `wss://` URL without userinfo, whitespace,
 /// bidirectional control characters, or path traversal segments.
 pub(crate) fn is_valid_ws_url(raw: &str) -> bool {
