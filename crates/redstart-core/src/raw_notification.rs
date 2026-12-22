@@ -71,6 +71,14 @@ pub enum CoreRawNotification {
         label: Option<String>,
         needs_attention: bool,
     },
+    VirtualDisplayTakeover {
+        display_id: String,
+        title: String,
+        body: String,
+    },
+    VirtualDisplayChanged {
+        display_id: Option<String>,
+    },
     PhoneBridge {
         raw_params_json: String,
     },
@@ -172,12 +180,33 @@ fn classify_phone_action(
     let action = opt_str(params, "action");
     match action.as_str() {
         "attention_changed" => CoreRawNotification::AttentionChanged,
-        "notify" => CoreRawNotification::Notify {
-            title: opt_str_non_blank(params, "title").unwrap_or_else(|| "Redstart".to_owned()),
-            body: opt_str(params, "body"),
-            session_id: opt_str_non_blank(params, "sessionId"),
-            raw_agent_id: opt_str(params, "agentId").trim().to_owned(),
-        },
+        "notify" => {
+            if let Some(display_id) =
+                opt_str_non_blank(params, "display_id").map(|s| s.trim().to_owned())
+            {
+                return CoreRawNotification::VirtualDisplayTakeover {
+                    display_id,
+                    title: opt_str_non_blank(params, "title")
+                        .unwrap_or_else(|| "Virtual Browser Needs You".to_owned()),
+                    body: opt_str(params, "body"),
+                };
+            }
+            CoreRawNotification::Notify {
+                title: opt_str_non_blank(params, "title").unwrap_or_else(|| "Redstart".to_owned()),
+                body: opt_str(params, "body"),
+                session_id: opt_str_non_blank(params, "sessionId"),
+                raw_agent_id: opt_str(params, "agentId").trim().to_owned(),
+            }
+        }
+        "vdisplay_changed" => {
+            let display_id = params
+                .get("display")
+                .and_then(Value::as_object)
+                .and_then(|d| opt_str_non_blank(d, "id"))
+                .or_else(|| opt_str_non_blank(params, "display_id"))
+                .map(|s| s.trim().to_owned());
+            CoreRawNotification::VirtualDisplayChanged { display_id }
+        }
         "turn_finished" => CoreRawNotification::TurnFinished {
             session_id: opt_str(params, "sessionId"),
             stop_reason: opt_str_non_blank(params, "stopReason"),

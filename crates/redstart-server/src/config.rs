@@ -55,6 +55,10 @@ pub struct ServerConfig {
     /// Disable LAN mDNS (`_redstart._tcp.local.`) advertisement.
     #[arg(long, env = "REDSTART_NO_MDNS", default_value_t = false)]
     pub no_mdns: bool,
+
+    /// Opt-in: enable guarded agent computer-use MCP tools (`desktop_*`) inside the isolated sandboxed virtual browser.
+    #[arg(long, env = "REDSTART_ENABLE_COMPUTER_USE", default_value_t = false)]
+    pub enable_computer_use: bool,
     /// Zero-token Tailscale identity authentication mode (`auto`, `on`, or `off`).
     #[arg(long, env = "REDSTART_TAILSCALE_AUTH", value_enum)]
     pub tailscale_auth: Option<crate::auth::TailscaleAuthMode>,
@@ -235,6 +239,14 @@ impl ServerConfig {
             && let Some(owners) = values.get("REDSTART_TAILSCALE_OWNERS")
         {
             self.tailscale_owners = Some(owners.clone());
+        }
+        if !self.enable_computer_use
+            && let Some(raw_cu) = values.get("REDSTART_ENABLE_COMPUTER_USE")
+        {
+            let norm = raw_cu.trim().to_ascii_lowercase();
+            if matches!(norm.as_str(), "1" | "true" | "on" | "yes" | "enabled") {
+                self.enable_computer_use = true;
+            }
         }
         Ok(())
     }

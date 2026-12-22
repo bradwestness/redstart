@@ -283,6 +283,7 @@ internal fun RedstartStatusBanners(
     showTailscaleCard: Boolean,
     onOpenAttention: () -> Unit,
     onOpenPrivateShellTab: (String?) -> Unit = {},
+    onOpenVirtualBrowser: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val retryConnect = {
@@ -360,6 +361,7 @@ internal fun RedstartStatusBanners(
         vm = vm,
         onOpenPrivateShellTab = onOpenPrivateShellTab,
     )
+    VirtualDisplayTakeoverBannerHost(state = state, vm = vm, onOpenVirtualBrowser = onOpenVirtualBrowser)
     state.bannerMessage?.let { msg ->
         val targetSid = state.bannerSessionId?.takeIf {
             it.isNotBlank() && (

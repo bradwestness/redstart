@@ -46,6 +46,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "lsp_intelligence",
     "pty_multi_tab_osc7501",
     "agent_hub_tree",
+    "virtual_display",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

@@ -85,6 +85,9 @@ pub fn required_capability_for_route(
     if matches!(path, "/pair" | "/pair.svg" | "/ws/pty") || path.starts_with("/api/pty/") {
         return Some(CapabilitySet::ALL);
     }
+    if path == "/ws/vdisplay" || path.starts_with("/api/vdisplay/") {
+        return Some(CapabilitySet::DESKTOP);
+    }
     if path == "/api/host/manifest" || path == "/host/stats" {
         return Some(CapabilitySet::FLEET_READ);
     }
@@ -117,12 +120,12 @@ pub fn required_capability_for_route(
         return Some(fw.union(CapabilitySet::SESSIONS));
     }
     if path.starts_with("/api/fleet/matrix") {
-        let read_caps = CapabilitySet::FLEET_READ.union(CapabilitySet::WORKSPACE);
-        return Some(if is_read {
-            read_caps
+        let caps = if is_read {
+            CapabilitySet::FLEET_READ.union(CapabilitySet::WORKSPACE)
         } else {
             fw.union(CapabilitySet::HOST_OPS)
-        });
+        };
+        return Some(caps);
     }
     if path == "/api/fleet/dirs" {
         return Some(CapabilitySet::FLEET_READ.union(CapabilitySet::WORKSPACE));
@@ -473,8 +476,12 @@ fn percent_decode_lossy(input: &str) -> String {
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
-                if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
+                if let (Some(hi), Some(lo)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    out.push(((hi << 4) | lo) as u8);
                     i += 3;
                 } else {
                     out.push(b'%');
@@ -488,13 +495,4 @@ fn percent_decode_lossy(input: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }

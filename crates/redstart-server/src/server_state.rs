@@ -45,6 +45,7 @@ pub(crate) struct RouterState {
     pub(crate) remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry,
     pub(crate) pty_registry: crate::pty_registry::PtySessionRegistry,
     pub(crate) lsp: Arc<crate::lsp_manager::LspManager>,
+    pub(crate) vdisplay: Arc<crate::vdisplay_manager::VirtualDisplayManager>,
     pub(crate) _mesh_refresh: std::sync::Arc<crate::mesh_registry::MeshRefreshHandle>,
 }
 
@@ -118,7 +119,28 @@ pub(crate) fn init_router_state_with_lsp(
     start_mesh_refresh: bool,
     lsp: Arc<crate::lsp_manager::LspManager>,
 ) -> RouterState {
+    init_router_state_full(
+        state,
+        db_override,
+        uploads_dir,
+        tailscale_auth,
+        start_mesh_refresh,
+        lsp,
+        crate::vdisplay_manager::VirtualDisplayManager::new(false),
+    )
+}
+
+pub(crate) fn init_router_state_full(
+    state: AppState,
+    db_override: Option<ServerDb>,
+    uploads_dir: Option<PathBuf>,
+    tailscale_auth: crate::auth::TailscaleAuthConfig,
+    start_mesh_refresh: bool,
+    lsp: Arc<crate::lsp_manager::LspManager>,
+    vdisplay: Arc<crate::vdisplay_manager::VirtualDisplayManager>,
+) -> RouterState {
     let (phone_action_tx, _) = broadcast::channel::<String>(256);
+    vdisplay.attach_phone_action(phone_action_tx.clone());
     let db = Arc::new(OnceCell::new_with(db_override));
     let queue_wake = Arc::new(tokio::sync::Notify::new());
     let push = crate::push_dispatch::PushDispatcher::spawn(Arc::clone(&db), &phone_action_tx);
@@ -204,6 +226,7 @@ pub(crate) fn init_router_state_with_lsp(
         remote_tunnels: crate::remote_tunnel_host::RemoteTunnelHostRegistry::default(),
         pty_registry,
         lsp,
+        vdisplay,
         _mesh_refresh: Arc::new(mesh_refresh),
     }
 }

@@ -113,6 +113,7 @@ mod tests {
             correlation: None,
             mesh: None,
             lsp: None,
+            vdisplay: None,
         }
     }
 

@@ -83,6 +83,8 @@ data class RedstartUiState(
     val ptyTabsChangedSeq: Long = 0L,
     val ptyTabsAttentionIds: Set<String> = emptySet(),
     val pendingPtyAttention: PendingPtyAttentionUi? = null,
+    val vdisplayChangedSeq: Long = 0L,
+    val pendingVirtualDisplayTakeover: PendingVirtualDisplayTakeoverUi? = null,
     val pendingHumanOps: List<PendingHumanOpUi> = emptyList(),
     val resolvedHumanOpIds: List<String> = emptyList(),
     val pendingMcpReconnect: PendingMcpReconnectUi? = null,

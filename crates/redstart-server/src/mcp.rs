@@ -33,6 +33,7 @@ pub struct McpContext<'a> {
     pub correlation: Option<crate::mcp_context_tokens::McpCorrelationContext>,
     pub mesh: Option<&'a crate::mesh_registry::MeshRegistry>,
     pub lsp: Option<&'a std::sync::Arc<crate::lsp_manager::LspManager>>,
+    pub vdisplay: Option<&'a std::sync::Arc<crate::vdisplay_manager::VirtualDisplayManager>>,
 }
 
 /// Handles a single JSON-RPC 2.0 MCP Streamable HTTP request (`POST /mcp`).
@@ -77,7 +78,7 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": tool_definitions()
+                "tools": tool_definitions(ctx.vdisplay.is_some_and(|v| v.computer_use_enabled()))
             }
         }),
         "tools/call" => {
@@ -122,7 +123,7 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
 }
 
 #[allow(clippy::too_many_lines)]
-fn tool_definitions() -> Value {
+fn tool_definitions(computer_use_enabled: bool) -> Value {
     let mut tools = json!([
         {
             "name": "host_stats",
@@ -361,6 +362,9 @@ fn tool_definitions() -> Value {
         arr.extend(crate::run_waits_mcp::durable_wait_tool_definitions());
         arr.extend(crate::mcp_panels::panel_tool_definitions());
         arr.extend(crate::mcp_lsp::lsp_tool_definitions());
+        arr.extend(crate::mcp_vdisplay::vdisplay_tool_definitions(
+            computer_use_enabled,
+        ));
     }
     tools
 }
@@ -683,6 +687,9 @@ async fn dispatch_extension_tool(
     if let Some(res) = crate::mcp_lsp::try_call_lsp_tool(name, args, cwd, ctx).await {
         return res;
     }
+    if let Some(res) = crate::mcp_vdisplay::try_call_vdisplay_tool(name, args, ctx).await {
+        return res;
+    }
     Err(format!("unknown tool `{name}`"))
 }
 
@@ -981,6 +988,7 @@ mod tests {
             correlation: None,
             mesh: None,
             lsp: None,
+            vdisplay: None,
         }
     }
 

@@ -122,6 +122,7 @@ impl CapabilitySet {
     pub const MCP_PROXY: Self = Self(1 << 4);
     pub const HOST_OPS: Self = Self(1 << 5);
     pub const PEER_ADMIN: Self = Self(1 << 6);
+    pub const DESKTOP: Self = Self(1 << 7);
 
     pub const ALL: Self = Self(
         Self::SESSIONS.0
@@ -130,7 +131,8 @@ impl CapabilitySet {
             | Self::FLEET_EXEC.0
             | Self::MCP_PROXY.0
             | Self::HOST_OPS.0
-            | Self::PEER_ADMIN.0,
+            | Self::PEER_ADMIN.0
+            | Self::DESKTOP.0,
     );
 
     pub const HOST_PEER_DEFAULT: Self = Self(
@@ -166,6 +168,7 @@ impl CapabilitySet {
                 "mcp_proxy" => Self::MCP_PROXY,
                 "host_ops" => Self::HOST_OPS,
                 "peer_admin" => Self::PEER_ADMIN,
+                "desktop" => Self::DESKTOP,
                 _ => Self::EMPTY,
             });
         }
@@ -183,6 +186,7 @@ impl CapabilitySet {
             (Self::MCP_PROXY, "mcp_proxy"),
             (Self::HOST_OPS, "host_ops"),
             (Self::PEER_ADMIN, "peer_admin"),
+            (Self::DESKTOP, "desktop"),
         ] {
             if self.contains(flag) {
                 out.push(name);
@@ -391,6 +395,15 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         }
         "homelab_op" | "expose_preview" | "homelab_services" | "gpu_processes"
         | "watch_threshold" => CapabilitySet::HOST_OPS,
+        "desktop_list"
+        | "desktop_open_url"
+        | "desktop_screenshot"
+        | "desktop_click"
+        | "desktop_type"
+        | "desktop_scroll"
+        | "desktop_key"
+        | "desktop_request_human_takeover"
+        | "desktop_close" => CapabilitySet::DESKTOP,
         "run_matrix_verify" => CapabilitySet::FLEET_EXEC
             .union(CapabilitySet::WORKSPACE)
             .union(CapabilitySet::HOST_OPS),

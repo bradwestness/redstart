@@ -382,6 +382,7 @@ async fn evaluate_all_enabled_watches(
         correlation: None,
         mesh: None,
         lsp: None,
+        vdisplay: None,
     };
     let now = now_epoch_secs();
     for watch in watches {

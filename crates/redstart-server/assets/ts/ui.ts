@@ -35,6 +35,7 @@ import { dispatchPanelAction } from '@rs/panel_store';
 import * as plan from '@rs/plan';
 import { applyPrefsUI, bindPrefsEvents } from '@rs/prefs';
 import { bindPrivateShell, handlePtyPhoneBridgeAction } from '@rs/pty_terminal';
+import { bindVirtualDisplay, handleVdisplayPhoneAction } from '@rs/vdisplay';
 import { bindScheduleEvents } from '@rs/schedules';
 import { syncServerSelfUpdateUi } from '@rs/server_update';
 import { renderSessions, setSessionFilter } from '@rs/sessions';
@@ -181,10 +182,9 @@ export function handlePhoneBridgeAction(
 ): boolean {
   if (!params || typeof params.action !== 'string' || !params.action) return false;
   if (
-    handleFleetOpPhoneAction(params) ||
-    handleMcpHubPhoneAction(params) ||
+    handleFleetOpPhoneAction(params) || handleMcpHubPhoneAction(params) ||
     handlePtyPhoneBridgeAction(params, showPhoneBridgeToast) ||
-    handlePanelsChangedAction(params)
+    handleVdisplayPhoneAction(params, showPhoneBridgeToast) || handlePanelsChangedAction(params)
   ) return true;
   const label = typeof params.label === 'string' && params.label ? params.label : '';
   if (params.action === 'speak' && params.text) {
@@ -484,9 +484,9 @@ export function initWebUi(): void {
   initWorktreeTeleportUi();
   initSessionHandoffUi();
   initFleetMatrixUi();
-  bindPrivateShell();
-  bindDynamicPanelsEvents();
-  bindAgentHubEvents();
+  [bindPrivateShell, bindVirtualDisplay, bindDynamicPanelsEvents, bindAgentHubEvents].forEach(
+    (fn) => fn(),
+  );
   void consumeHandoffDraftFromUrl(urlParams);
   bindShellControls(shell);
   void syncFleetPrefsFromHost((theme) => applyThemePref(theme as ThemePref));
