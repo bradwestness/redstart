@@ -2,7 +2,7 @@
 //! viewer fanout, and idle eviction.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use redstart_protocol::virtual_display::{
     DisplayControlMode, DisplayReticle, VirtualDisplayFrame, VirtualDisplaySessionSummary,
     clamp_viewport_dimensions, sanitize_display_title, validate_sandbox_url,
 };
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
 use tracing::{info, warn};
 
 use crate::db_attention::now_epoch_millis;
@@ -18,6 +18,7 @@ use crate::vdisplay_backend::{
     CapturedFrame, VirtualDisplayBackend, VirtualDisplayLaunchOpts, VirtualDisplaySessionHandle,
 };
 use crate::vdisplay_cdp::ChromiumCdpBackend;
+use crate::vdisplay_handback::{PendingTakeover, TakeoverHandbackEvent};
 
 /// Maximum concurrent sandboxed virtual browser sessions per host.
 pub const MAX_VIRTUAL_DISPLAYS: usize = 4;
@@ -38,6 +39,8 @@ pub enum DisplayEvent {
 pub(crate) struct ManagedDisplayEntry {
     pub(crate) handle: Arc<dyn VirtualDisplaySessionHandle>,
     pub(crate) summary: Mutex<VirtualDisplaySessionSummary>,
+    pub(crate) pending_handback: Mutex<Option<PendingTakeover>>,
+    pub(crate) closed: AtomicBool,
     pub(crate) event_tx: broadcast::Sender<DisplayEvent>,
     pub(crate) op_lock: AsyncMutex<()>,
 }
@@ -84,6 +87,7 @@ pub struct VirtualDisplayManager {
     computer_use_enabled: bool,
     pool: Arc<Mutex<SessionPool>>,
     phone_action_tx: Mutex<Option<broadcast::Sender<String>>>,
+    handback_tx: Mutex<Option<mpsc::Sender<TakeoverHandbackEvent>>>,
     shutdown_tx: watch::Sender<bool>,
     self_weak: Weak<Self>,
     ws_ping_interval_ms: AtomicU64,
@@ -108,6 +112,7 @@ impl VirtualDisplayManager {
             computer_use_enabled,
             pool: Arc::new(Mutex::new(SessionPool::default())),
             phone_action_tx: Mutex::new(None),
+            handback_tx: Mutex::new(None),
             shutdown_tx,
             self_weak: Weak::clone(weak),
             ws_ping_interval_ms: AtomicU64::new(DEFAULT_WS_PING_INTERVAL_MS),
@@ -143,8 +148,25 @@ impl VirtualDisplayManager {
         }
     }
 
+    /// Attaches the async hand-back callback dispatcher channel used to wake requesting agents
+    /// when a user hands control back after `desktop_request_human_takeover`.
+    pub fn attach_handback_tx(&self, tx: mpsc::Sender<TakeoverHandbackEvent>) {
+        if let Ok(mut guard) = self.handback_tx.lock() {
+            *guard = Some(tx);
+        }
+    }
+
     pub(crate) fn phone_tx(&self) -> Option<broadcast::Sender<String>> {
         self.phone_action_tx.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn dispatch_handback(&self, event: TakeoverHandbackEvent) {
+        if let Ok(guard) = self.handback_tx.lock()
+            && let Some(tx) = guard.as_ref()
+            && tx.try_send(event).is_err()
+        {
+            warn!("Virtual display hand-back callback queue full or closed; dropping notice");
+        }
     }
 
     /// Returns whether host opt-in computer use (`--enable-computer-use`) is enabled.
@@ -239,6 +261,8 @@ impl VirtualDisplayManager {
         let entry = Arc::new(ManagedDisplayEntry {
             handle,
             summary: Mutex::new(summary.clone()),
+            pending_handback: Mutex::new(None),
+            closed: AtomicBool::new(false),
             event_tx,
             op_lock: AsyncMutex::new(()),
         });
@@ -266,9 +290,19 @@ impl VirtualDisplayManager {
             return Err(err);
         }
 
+        self.spawn_exit_watcher(id.clone(), Arc::clone(&entry.handle));
+
+        info!(display_id = %id, backend = %summary.backend, "Created sandboxed virtual display");
+        self.broadcast_phone_event("vdisplay_changed", Some(&summary));
+        Ok(summary)
+    }
+
+    fn spawn_exit_watcher(
+        &self,
+        watch_id: String,
+        watch_handle: Arc<dyn VirtualDisplaySessionHandle>,
+    ) {
         if let Some(mgr) = self.self_weak.upgrade() {
-            let watch_id = id.clone();
-            let watch_handle = Arc::clone(&entry.handle);
             let mut shutdown_rx = self.shutdown_tx.subscribe();
             tokio::spawn(async move {
                 tokio::select! {
@@ -279,41 +313,6 @@ impl VirtualDisplayManager {
                 }
             });
         }
-
-        info!(display_id = %id, backend = %summary.backend, "Created sandboxed virtual display");
-        self.broadcast_phone_event("vdisplay_changed", Some(&summary));
-        Ok(summary)
-    }
-
-    /// Transitions control mode (`AgentAutonomous`, `HumanControl`, or `Paused`),
-    /// waiting for any in-flight agent or human operation to drain first.
-    pub async fn set_control_mode(
-        &self,
-        id: &str,
-        mode: DisplayControlMode,
-        takeover_reason: Option<String>,
-    ) -> Result<VirtualDisplaySessionSummary, String> {
-        let entry = self
-            .entry(id)
-            .ok_or_else(|| format!("virtual display `{id}` not found"))?;
-        let _op = entry.op_lock.lock().await;
-        let updated = {
-            let mut s = entry
-                .summary
-                .lock()
-                .map_err(|_| "summary lock poisoned".to_owned())?;
-            s.control_mode = mode;
-            s.last_activity_ms = now_epoch_millis();
-            s.takeover_reason = if matches!(mode, DisplayControlMode::HumanControl) {
-                takeover_reason.or_else(|| s.takeover_reason.clone())
-            } else {
-                None
-            };
-            s.clone()
-        };
-        let _ = entry.event_tx.send(DisplayEvent::State(updated.clone()));
-        self.broadcast_phone_event("vdisplay_changed", Some(&updated));
-        Ok(updated)
     }
 
     /// Closes a session, kills its isolated browser process, and notifies viewers.
@@ -326,6 +325,10 @@ impl VirtualDisplayManager {
         let Some(entry) = removed else {
             return false;
         };
+        entry.closed.store(true, Ordering::Release);
+        if let Ok(mut pending) = entry.pending_handback.lock() {
+            *pending = None;
+        }
         let _ = entry.event_tx.send(DisplayEvent::Closed(reason.to_owned()));
         entry.handle.close().await;
         info!(display_id = %id, reason, "Closed sandboxed virtual display");
@@ -336,12 +339,19 @@ impl VirtualDisplayManager {
     /// Shuts down all active virtual display sessions cleanly (called on server exit).
     pub async fn shutdown_all(&self) {
         let _ = self.shutdown_tx.send(true);
+        if let Ok(mut guard) = self.handback_tx.lock() {
+            *guard = None;
+        }
         let all: Vec<(String, Arc<ManagedDisplayEntry>)> =
             self.pool.lock().map_or_default(|mut p| {
                 p.shutting_down = true;
                 p.sessions.drain().collect()
             });
         for (id, entry) in all {
+            entry.closed.store(true, Ordering::Release);
+            if let Ok(mut pending) = entry.pending_handback.lock() {
+                *pending = None;
+            }
             let _ = entry
                 .event_tx
                 .send(DisplayEvent::Closed("server shutting down".to_owned()));

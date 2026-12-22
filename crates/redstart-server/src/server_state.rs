@@ -172,6 +172,15 @@ pub(crate) fn init_router_state_full(
         db.clone(),
         queue_wake,
     );
+    let (handback_tx, handback_rx) = tokio::sync::mpsc::channel(64);
+    vdisplay.attach_handback_tx(handback_tx);
+    crate::vdisplay_handback::spawn_handback_dispatcher(
+        handback_rx,
+        Arc::clone(&db),
+        state.registry.clone(),
+        phone_action_tx.clone(),
+        prompt_queue.clone(),
+    );
     let waits = crate::run_waits::DurableWaitCoordinator::spawn(
         Arc::clone(&db),
         state.registry.clone(),

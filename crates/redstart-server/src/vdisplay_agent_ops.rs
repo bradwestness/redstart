@@ -1,6 +1,8 @@
 //! Guarded agent computer-use operations and phone-bridge notification helpers for
 //! [`crate::vdisplay_manager::VirtualDisplayManager`].
 
+use std::sync::atomic::Ordering;
+
 use redstart_protocol::virtual_display::{
     DisplayControlMode, DisplayInputEvent, DisplayReticle, VirtualDisplaySessionSummary,
     clamp_viewport_dimensions, sanitize_display_title, sanitize_reticle_label,
@@ -10,6 +12,7 @@ use serde_json::json;
 
 use crate::db_attention::now_epoch_millis;
 use crate::vdisplay_backend::{CapturedFrame, PageMeta};
+use crate::vdisplay_handback::{PendingTakeover, TakeoverCallbackContext, TakeoverHandbackEvent};
 use crate::vdisplay_manager::{DisplayEvent, ManagedDisplayEntry, VirtualDisplayManager};
 
 impl VirtualDisplayManager {
@@ -181,11 +184,82 @@ impl VirtualDisplayManager {
         Ok(self.close_session(id, "closed by agent").await)
     }
 
-    /// Agent MCP tool: pauses agent control and requests human intervention (e.g., MFA/CAPTCHA/login).
+    /// Transitions control mode (`AgentAutonomous`, `HumanControl`, or `Paused`),
+    /// waiting for any in-flight agent or human operation to drain first.
+    pub async fn set_control_mode(
+        &self,
+        id: &str,
+        mode: DisplayControlMode,
+        takeover_reason: Option<String>,
+    ) -> Result<VirtualDisplaySessionSummary, String> {
+        let entry = self
+            .entry(id)
+            .ok_or_else(|| format!("virtual display `{id}` not found"))?;
+        let _op = entry.op_lock.lock().await;
+        if entry.closed.load(Ordering::Acquire) {
+            return Err(format!("virtual display `{id}` not found"));
+        }
+        let fresh_meta = if matches!(mode, DisplayControlMode::AgentAutonomous) {
+            Some(entry.handle.current_meta().await)
+        } else {
+            None
+        };
+        let (prev_mode, updated) = {
+            let mut s = entry
+                .summary
+                .lock()
+                .map_err(|_| "summary lock poisoned".to_owned())?;
+            let prev = s.control_mode;
+            if let Some(meta) = fresh_meta {
+                if !meta.url.is_empty() {
+                    s.url = meta.url;
+                }
+                if !meta.title.is_empty() {
+                    s.title = sanitize_display_title(&meta.title);
+                }
+            }
+            s.control_mode = mode;
+            s.last_activity_ms = now_epoch_millis();
+            s.takeover_reason = if matches!(mode, DisplayControlMode::HumanControl) {
+                takeover_reason.or_else(|| s.takeover_reason.clone())
+            } else {
+                None
+            };
+            (prev, s.clone())
+        };
+        let handback_event = if matches!(mode, DisplayControlMode::AgentAutonomous)
+            && !matches!(prev_mode, DisplayControlMode::AgentAutonomous)
+        {
+            entry
+                .pending_handback
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.take())
+                .map(|pending| TakeoverHandbackEvent {
+                    display_id: updated.id.clone(),
+                    url: updated.url.clone(),
+                    reason: pending.reason,
+                    target: pending.target,
+                })
+        } else {
+            None
+        };
+        let _ = entry.event_tx.send(DisplayEvent::State(updated.clone()));
+        self.broadcast_phone_event("vdisplay_changed", Some(&updated));
+        if let Some(ev) = handback_event {
+            self.dispatch_handback(ev);
+        }
+        Ok(updated)
+    }
+
+    /// Agent MCP tool: pauses agent control and requests user intervention (e.g., MFA/CAPTCHA/login).
+    /// When `callback_target` is provided, clicking Hand Back will automatically enqueue a
+    /// wake-up message to that session so the agent can resume.
     pub async fn agent_request_human_takeover(
         &self,
         id: &str,
         reason: &str,
+        callback_target: Option<TakeoverCallbackContext>,
     ) -> Result<VirtualDisplaySessionSummary, String> {
         if !self.computer_use_enabled() {
             return Err(
@@ -194,14 +268,60 @@ impl VirtualDisplayManager {
             );
         }
         let clean_reason = sanitize_reticle_label(reason)
-            .unwrap_or_else(|| "Agent requested human takeover".to_owned());
-        let updated = self
-            .set_control_mode(
-                id,
-                DisplayControlMode::HumanControl,
-                Some(clean_reason.clone()),
-            )
-            .await?;
+            .unwrap_or_else(|| "Agent requested user takeover".to_owned());
+        let entry = self
+            .entry(id)
+            .ok_or_else(|| format!("virtual display `{id}` not found"))?;
+        let updated = {
+            let _op = entry.op_lock.lock().await;
+            if entry.closed.load(Ordering::Acquire) {
+                return Err(format!("virtual display `{id}` not found"));
+            }
+            let current_mode = entry
+                .summary
+                .lock()
+                .map_err(|_| "summary lock poisoned".to_owned())?
+                .control_mode;
+            if matches!(current_mode, DisplayControlMode::Paused) {
+                return Err(
+                    "virtual display is paused; wait for the user to resume or hand control back"
+                        .to_owned(),
+                );
+            }
+            if let Ok(mut pending) = entry.pending_handback.lock() {
+                if let Some(existing) = pending.as_ref() {
+                    if let Some(new_target) = callback_target.as_ref()
+                        && existing.target.session_id != new_target.session_id
+                    {
+                        return Err(
+                            "another session already has a pending takeover request on this virtual display"
+                                .to_owned(),
+                        );
+                    }
+                    if let Some(target) = callback_target {
+                        *pending = Some(PendingTakeover {
+                            target,
+                            reason: Some(clean_reason.clone()),
+                        });
+                    }
+                } else if let Some(target) = callback_target {
+                    *pending = Some(PendingTakeover {
+                        target,
+                        reason: Some(clean_reason.clone()),
+                    });
+                }
+            }
+            let mut s = entry
+                .summary
+                .lock()
+                .map_err(|_| "summary lock poisoned".to_owned())?;
+            s.control_mode = DisplayControlMode::HumanControl;
+            s.last_activity_ms = now_epoch_millis();
+            s.takeover_reason = Some(clean_reason.clone());
+            s.clone()
+        };
+        let _ = entry.event_tx.send(DisplayEvent::State(updated.clone()));
+        self.broadcast_phone_event("vdisplay_changed", Some(&updated));
         self.broadcast_takeover_notification(&updated, &clean_reason);
         Ok(updated)
     }

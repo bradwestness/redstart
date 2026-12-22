@@ -39,6 +39,7 @@ import {
   syncPtySuggestionButtons,
 } from '@rs/pty_xterm';
 import { state } from '@rs/state';
+import { dismissMobileShellDrawers, requestHideVirtualBrowser } from '@rs/vdisplay_pane';
 
 export interface OpenPrivateShellOptions {
   cwd?: string;
@@ -420,6 +421,8 @@ export function closePrivateShell(): void {
 export function openPrivateShell(opts?: OpenPrivateShellOptions): void {
   const pane = $('rs-pty-pane');
   if (!pane) return;
+  dismissMobileShellDrawers();
+  requestHideVirtualBrowser();
   activeCwd = (opts?.cwd || state.cwd || '').trim();
   setSuggestionBar(opts?.suggestedCommand, opts?.reason);
   if (pane.hidden) {
@@ -491,7 +494,7 @@ export function handlePtyPhoneBridgeAction(
   return dispatchPtyPhoneBridgeAction(
     params,
     showToast,
-    (opts) => openPrivateShell(opts),
+    (o) => openPrivateShell(o),
     () => void tabStore.refresh(tabCallbacks),
   );
 }

@@ -293,6 +293,7 @@ pub mod vdisplay_cdp;
 pub(crate) mod vdisplay_cdp_input;
 pub(crate) mod vdisplay_cdp_io;
 pub(crate) mod vdisplay_cdp_proc;
+pub mod vdisplay_handback;
 pub mod vdisplay_manager;
 pub mod vdisplay_routes;
 pub(crate) mod vdisplay_ws;

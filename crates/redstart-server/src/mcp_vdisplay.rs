@@ -14,6 +14,7 @@ use redstart_protocol::virtual_display::{
 use serde_json::{Value, json};
 
 use crate::mcp::McpContext;
+use crate::vdisplay_handback::TakeoverCallbackContext;
 use crate::vdisplay_manager::VirtualDisplayManager;
 
 const RETICLE_TTL_MS: u32 = 1400;
@@ -117,12 +118,13 @@ pub fn vdisplay_tool_definitions(computer_use_enabled: bool) -> Vec<Value> {
         }),
         json!({
             "name": "desktop_request_human_takeover",
-            "description": "Switches the sandboxed virtual browser to human_control mode and notifies the user's connected Web UI / phone to complete a login, MFA, or CAPTCHA step directly.",
+            "description": "Switches the sandboxed virtual browser to human_control mode and notifies the user's connected Web UI / phone to complete a login, MFA, or CAPTCHA step directly. When the user clicks Hand Back, Redstart automatically delivers a follow-up message to this session so you can resume.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "display_id": { "type": "string", "description": "Target virtual display ID." },
-                    "reason": { "type": "string", "description": "Brief explanation of what needs human input (e.g. 'Sign in with 2FA')." }
+                    "reason": { "type": "string", "description": "Brief explanation of what needs user input (e.g. 'Sign in with 2FA')." },
+                    "session_id": { "type": "string", "description": "Optional session ID to notify when the user hands control back; defaults to the calling/active session." }
                 },
                 "required": ["display_id", "reason"]
             }
@@ -353,14 +355,106 @@ async fn handle_desktop_key(args: &Value, ctx: &McpContext<'_>) -> Result<String
     serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())
 }
 
+async fn resolve_takeover_callback_target(
+    args: &Value,
+    ctx: &McpContext<'_>,
+) -> Result<Option<TakeoverCallbackContext>, String> {
+    let explicit = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Fail closed when called via a cryptographically bound `/mcp/ctx/<token>` endpoint:
+    // never let a correlated session spoof another session or fall through to client_state.
+    if let Some(corr) = ctx.correlation.as_ref() {
+        let sid = corr.session_id.trim();
+        if sid.is_empty() || sid.starts_with("pending-") {
+            return Ok(None);
+        }
+        if let Some(exp) = explicit
+            && exp != sid
+        {
+            return Err(
+                "explicit `session_id` does not match this correlated MCP session".to_owned(),
+            );
+        }
+        return Ok(Some(TakeoverCallbackContext {
+            session_id: sid.to_owned(),
+            agent_id: (!corr.agent_id.trim().is_empty()).then(|| corr.agent_id.clone()),
+            cwd: (!corr.cwd.trim().is_empty()).then(|| corr.cwd.clone()),
+        }));
+    }
+
+    let Some(db) = ctx.db else {
+        return Ok(None);
+    };
+    let st = db.get_client_state().await.ok();
+    if let Some(exp) = explicit {
+        if exp.len() > 256 || exp.chars().any(char::is_control) {
+            return Err("invalid `session_id` argument".to_owned());
+        }
+        let matches_active = st
+            .as_ref()
+            .and_then(|s| s.active_session_id.as_deref())
+            .map(str::trim)
+            == Some(exp);
+        let meta = db.get_session_meta(exp).await.ok().flatten();
+        if !matches_active && meta.is_none() {
+            return Err(format!("unknown `session_id` `{exp}`"));
+        }
+        return Ok(Some(TakeoverCallbackContext {
+            session_id: exp.to_owned(),
+            agent_id: meta.as_ref().and_then(|m| m.agent_id.clone()).or_else(|| {
+                matches_active
+                    .then(|| st.as_ref().and_then(|s| s.active_agent_id.clone()))
+                    .flatten()
+            }),
+            cwd: meta.as_ref().and_then(|m| m.cwd.clone()).or_else(|| {
+                matches_active
+                    .then(|| st.as_ref().and_then(|s| s.active_cwd.clone()))
+                    .flatten()
+            }),
+        }));
+    }
+
+    let Some(st) = st else {
+        return Ok(None);
+    };
+    let Some(sid) = st
+        .active_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(TakeoverCallbackContext {
+        session_id: sid.to_owned(),
+        agent_id: st
+            .active_agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        cwd: st
+            .active_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+    }))
+}
+
 async fn handle_desktop_takeover(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
     let mgr = require_vdisplay(ctx)?;
     let id = require_display_id(args)?;
     let reason = args
         .get("reason")
         .and_then(Value::as_str)
-        .unwrap_or("Human input required");
-    let summary = mgr.agent_request_human_takeover(id, reason).await?;
+        .unwrap_or("User input required");
+    let target = resolve_takeover_callback_target(args, ctx).await?;
+    let summary = mgr.agent_request_human_takeover(id, reason, target).await?;
     serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())
 }
 

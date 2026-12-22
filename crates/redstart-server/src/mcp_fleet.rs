@@ -84,6 +84,7 @@ pub fn mcp_request_needs_db(payload: &Value) -> bool {
                 | "upsert_panel"
                 | "remove_panel"
                 | "list_panels"
+                | "desktop_request_human_takeover"
         )
     )
 }

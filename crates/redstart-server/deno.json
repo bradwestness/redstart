@@ -100,6 +100,7 @@
     "@rs/pty_xterm": "./assets/ts/pty_xterm.ts",
     "@rs/vdisplay_frames": "./assets/ts/vdisplay_frames.ts",
     "@rs/vdisplay_crypto": "./assets/ts/vdisplay_crypto.ts",
+    "@rs/vdisplay_pane": "./assets/ts/vdisplay_pane.ts",
     "@rs/vdisplay_view": "./assets/ts/vdisplay_view.ts",
     "@rs/vdisplay": "./assets/ts/vdisplay.ts",
     "@rs/panel_resizers": "./assets/ts/panel_resizers.ts",

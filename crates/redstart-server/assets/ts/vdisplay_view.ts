@@ -1,6 +1,6 @@
 /**
- * DOM, Canvas rendering, reticle animation, and pointer/keyboard binding helpers
- * for Redstart's Sandboxed Virtual Browser dialog.
+ * Canvas rendering, reticle animation, mode/empty UI updates, and pointer/keyboard binding
+ * helpers for Redstart's Sandboxed Virtual Browser viewport.
  */
 import { $ } from '@rs/dom';
 import { showTransientNotice } from '@rs/state';
@@ -10,18 +10,20 @@ import {
   type VirtualDisplayFrame,
   type VirtualDisplaySessionSummary,
 } from '@rs/vdisplay_crypto';
+import { fitVdisplayCanvasToStage } from '@rs/vdisplay_pane';
 
 let reticleTimer: ReturnType<typeof setTimeout> | null = null;
-
-export function dialogEl(): HTMLDialogElement | null {
-  return $<HTMLDialogElement>('rs-vdisplay-dialog');
-}
 
 export function canvasEl(): HTMLCanvasElement | null {
   return $<HTMLCanvasElement>('rs-vdisplay-canvas');
 }
 
-export function setEmptyState(visible: boolean, title?: string, msg?: string): void {
+export function setEmptyState(
+  visible: boolean,
+  title?: string,
+  msg?: string,
+  allowLaunch = true,
+): void {
   const empty = $('rs-vdisplay-empty');
   if (empty) empty.hidden = !visible;
   if (title) {
@@ -32,6 +34,13 @@ export function setEmptyState(visible: boolean, title?: string, msg?: string): v
     const m = $('rs-vdisplay-empty-msg');
     if (m) m.textContent = msg;
   }
+  const cta = $<HTMLButtonElement>('rs-vdisplay-launch-cta');
+  if (cta) {
+    cta.hidden = !allowLaunch;
+    cta.disabled = !allowLaunch;
+  }
+  const newBtn = $<HTMLButtonElement>('rs-vdisplay-new-btn');
+  if (newBtn) newBtn.disabled = !allowLaunch;
 }
 
 export function updateModeUi(summary: VirtualDisplaySessionSummary | null): void {
@@ -105,6 +114,15 @@ export function populateSelector(
   }
 }
 
+export function clearReticle(): void {
+  if (reticleTimer !== null) {
+    clearTimeout(reticleTimer);
+    reticleTimer = null;
+  }
+  const el = $('rs-vdisplay-reticle');
+  if (el) el.hidden = true;
+}
+
 export function showReticle(
   reticle: DisplayReticle,
   summary: VirtualDisplaySessionSummary | null,
@@ -112,10 +130,21 @@ export function showReticle(
   const el = $('rs-vdisplay-reticle');
   const lbl = $('rs-vdisplay-reticle-label');
   if (!el || !summary) return;
-  const pctX = Math.max(0, Math.min(100, (reticle.x / Math.max(1, summary.width)) * 100));
-  const pctY = Math.max(0, Math.min(100, (reticle.y / Math.max(1, summary.height)) * 100));
-  el.style.left = `${pctX}%`;
-  el.style.top = `${pctY}%`;
+  const rx = Math.max(0, Math.min(1, reticle.x / Math.max(1, summary.width)));
+  const ry = Math.max(0, Math.min(1, reticle.y / Math.max(1, summary.height)));
+  const stage = $('rs-vdisplay-stage');
+  const canvas = canvasEl();
+  const sRect = stage?.getBoundingClientRect();
+  const cRect = canvas?.getBoundingClientRect();
+  if (
+    sRect && cRect && cRect.width > 0 && cRect.height > 0 && sRect.width > 0 && sRect.height > 0
+  ) {
+    el.style.left = `${(cRect.left - sRect.left) + rx * cRect.width}px`;
+    el.style.top = `${(cRect.top - sRect.top) + ry * cRect.height}px`;
+  } else {
+    el.style.left = `${rx * 100}%`;
+    el.style.top = `${ry * 100}%`;
+  }
   if (lbl) lbl.textContent = reticle.label || reticle.action;
   el.hidden = false;
   if (reticleTimer !== null) clearTimeout(reticleTimer);
@@ -158,6 +187,7 @@ export async function drawVideoFrame(
       canvas.height = height;
     }
     canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    fitVdisplayCanvasToStage();
     setEmptyState(false);
   } finally {
     bitmap.close();
@@ -275,6 +305,7 @@ export function bindCanvasInteraction(
     canvas.addEventListener(evName, (ev) => {
       if (getSummary()?.control_mode !== 'human_control' || ev.key === 'Escape') return;
       ev.preventDefault();
+      ev.stopPropagation();
       sendFrame({
         kind: 'input',
         event: {

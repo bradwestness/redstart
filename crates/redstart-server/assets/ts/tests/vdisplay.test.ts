@@ -152,6 +152,7 @@ Deno.test('VD-CONC-01 & VD-CONC-09: Web UI serializes server_hello + seq=0..2 bu
   } = await import('./test_env.ts');
   const {
     bindVirtualDisplay,
+    closeVirtualBrowser,
     openVirtualBrowserDialog,
     resetVdisplayForTest,
   } = await import('@rs/vdisplay');
@@ -159,7 +160,8 @@ Deno.test('VD-CONC-01 & VD-CONC-09: Web UI serializes server_hello + seq=0..2 bu
   resetAllClientState();
   resetVdisplayForTest();
 
-  const dlg = makeMockEl('dialog', 'rs-vdisplay-dialog');
+  const pane = makeMockEl('section', 'rs-vdisplay-pane');
+  pane.hidden = true;
   const canvas = makeMockEl('canvas', 'rs-vdisplay-canvas');
   let drawCalls = 0;
   canvas.width = 1280;
@@ -197,7 +199,7 @@ Deno.test('VD-CONC-01 & VD-CONC-09: Web UI serializes server_hello + seq=0..2 bu
     'rs-vdisplay-new-btn',
   ];
   const byId: Record<string, ReturnType<typeof makeMockEl>> = {
-    'rs-vdisplay-dialog': dlg,
+    'rs-vdisplay-pane': pane,
     'rs-vdisplay-canvas': canvas,
   };
   for (const id of ids) byId[id] = makeMockEl('div', id);
@@ -349,7 +351,7 @@ Deno.test('VD-CONC-01 & VD-CONC-09: Web UI serializes server_hello + seq=0..2 bu
           const newBtn = doc.getElementById('rs-vdisplay-new-btn');
           newBtn?.onclick?.();
           await flushAsync();
-          dlg.close();
+          closeVirtualBrowser();
           resolvePost?.(summary);
           await flushAsync();
           await flushAsync();

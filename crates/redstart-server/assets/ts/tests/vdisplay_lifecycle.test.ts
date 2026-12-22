@@ -13,7 +13,12 @@ import {
   finishVdisplayHandshake,
   type VirtualDisplaySessionSummary,
 } from '@rs/vdisplay_crypto';
-import { bindVirtualDisplay, openVirtualBrowserDialog, resetVdisplayForTest } from '@rs/vdisplay';
+import {
+  bindVirtualDisplay,
+  closeVirtualBrowser,
+  openVirtualBrowserDialog,
+  resetVdisplayForTest,
+} from '@rs/vdisplay';
 
 interface FakeSocket {
   readyState: number;
@@ -28,7 +33,8 @@ interface FakeSocket {
 }
 
 function buildDialogDom() {
-  const dlg = makeMockEl('dialog', 'rs-vdisplay-dialog');
+  const pane = makeMockEl('section', 'rs-vdisplay-pane');
+  pane.hidden = true;
   const canvas = makeMockEl('canvas', 'rs-vdisplay-canvas');
   let drawCalls = 0;
   canvas.width = 640;
@@ -66,12 +72,12 @@ function buildDialogDom() {
     'rs-vdisplay-new-btn',
   ];
   const byId: Record<string, ReturnType<typeof makeMockEl>> = {
-    'rs-vdisplay-dialog': dlg,
+    'rs-vdisplay-pane': pane,
     'rs-vdisplay-canvas': canvas,
   };
   for (const id of ids) byId[id] = makeMockEl('div', id);
   return {
-    dlg,
+    pane,
     canvas,
     doc: makeMockDocument(byId),
     getDrawCalls: () => drawCalls,
@@ -96,7 +102,7 @@ Deno.test('VD-RES-002: coalesces video frames without blocking control frames an
   resetAllClientState();
   resetVdisplayForTest();
 
-  const { dlg, canvas, doc, getDrawCalls } = buildDialogDom();
+  const { canvas, doc, getDrawCalls } = buildDialogDom();
   const sockets: FakeSocket[] = [];
   class FakeWs implements FakeSocket {
     static readonly OPEN = 1;
@@ -236,8 +242,8 @@ Deno.test('VD-RES-002: coalesces video frames without blocking control frames an
           assertStrictEqual(canvas.width, 1280);
           assertStrictEqual(decodeCalls, 2, 'seq=2 must be dropped in favor of latest seq=3');
 
-          // Close dialog while seq=3 decode is still in flight -> must NOT draw or hide empty state.
-          dlg.close();
+          // Close pane while seq=3 decode is still in flight -> must NOT draw or hide empty state.
+          closeVirtualBrowser();
           const empty = doc.getElementById('rs-vdisplay-empty')!;
           empty.hidden = false;
           canvas.width = 320;
