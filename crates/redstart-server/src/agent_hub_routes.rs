@@ -21,7 +21,9 @@ use crate::prompt_queue_store::{
     EnqueueError, EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
     enqueue_prompt_bounded,
 };
+use crate::run_recovery::RunActionError;
 use crate::run_routes::run_error_response;
+use crate::run_store::get_active_run_for_session;
 use crate::scheduler_rpc::{SessionLoadPolicy, prepare_agent_session};
 use crate::server::RouterState;
 use crate::session_create::resolve_session_create_cwd;
@@ -403,6 +405,7 @@ async fn cancel_target_handler(
     }
     let mut cancelled_run = false;
     let mut already_cancelled_sid: Option<String> = None;
+    let mut deferred_run_err: Option<RunActionError> = None;
     if let Some(rid) = run_id {
         match state.runs.cancel_run_detailed(rid).await {
             Ok((run, sent_cancel)) => {
@@ -411,41 +414,41 @@ async fn cancel_target_handler(
                     already_cancelled_sid = Some(run.session_id);
                 }
             }
+            Err(err @ (RunActionError::Conflict(_) | RunActionError::NotFound(_)))
+                if session_id.is_some() =>
+            {
+                deferred_run_err = Some(err);
+            }
             Err(err) => return run_error_response(err),
         }
     }
     let mut cancelled_session = false;
     if let Some(sid) = session_id {
-        if already_cancelled_sid.as_deref() == Some(sid) {
-            cancelled_session = true;
-        } else {
-            let explicit_agent = req
-                .agent_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let handle = if let Some(id) = explicit_agent {
-                state.app.registry.get_running(id)
-            } else {
-                let active_agent = state
-                    .app
-                    .registry
-                    .active_turns()
-                    .into_iter()
-                    .find(|t| t.session_id == sid)
-                    .map(|t| t.agent_id);
-                active_agent
-                    .as_deref()
-                    .and_then(|id| state.app.registry.get_running(id))
-                    .or_else(|| state.app.registry.try_default_agent())
-            };
-            if let Some(agent) = handle {
-                let preempt_gen = agent.preempt_session(sid);
-                if agent.send_cancel_if_preempt_gen(sid, preempt_gen).await {
-                    cancelled_session = true;
-                }
+        if deferred_run_err.is_some()
+            && let Some(db) = state.db().await
+            && let Ok(Some(newer)) = get_active_run_for_session(db.pool(), sid).await
+            && Some(newer.run_id.as_str()) != run_id
+            && let Ok((run, sent_cancel)) = state.runs.cancel_run_detailed(&newer.run_id).await
+        {
+            cancelled_run = true;
+            if sent_cancel {
+                already_cancelled_sid = Some(run.session_id);
             }
         }
+        cancelled_session = cancel_session_if_needed(
+            &state,
+            sid,
+            req.agent_id.as_deref(),
+            already_cancelled_sid.as_deref(),
+            deferred_run_err.is_some() && !cancelled_run,
+        )
+        .await;
+    }
+    if !cancelled_run
+        && !cancelled_session
+        && let Some(err) = deferred_run_err
+    {
+        return run_error_response(err);
     }
     Json(json!({
         "ok": true,
@@ -453,4 +456,38 @@ async fn cancel_target_handler(
         "cancelled_session": cancelled_session,
     }))
     .into_response()
+}
+
+async fn cancel_session_if_needed(
+    state: &RouterState,
+    sid: &str,
+    explicit_agent: Option<&str>,
+    already_cancelled_sid: Option<&str>,
+    require_active_turn: bool,
+) -> bool {
+    if already_cancelled_sid == Some(sid) {
+        return true;
+    }
+    let active_agent = state
+        .app
+        .registry
+        .active_turns()
+        .into_iter()
+        .find(|t| t.session_id == sid)
+        .map(|t| t.agent_id);
+    if require_active_turn && active_agent.is_none() {
+        return false;
+    }
+    let handle = match explicit_agent.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => state.app.registry.get_running(id),
+        None => active_agent
+            .as_deref()
+            .and_then(|id| state.app.registry.get_running(id))
+            .or_else(|| state.app.registry.try_default_agent()),
+    };
+    let Some(agent) = handle else {
+        return false;
+    };
+    let preempt_gen = agent.preempt_session(sid);
+    agent.send_cancel_if_preempt_gen(sid, preempt_gen).await
 }

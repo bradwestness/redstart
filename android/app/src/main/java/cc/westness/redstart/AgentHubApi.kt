@@ -12,7 +12,7 @@ import uniffi.redstart_core.coreWakeAgentHubDag
 internal enum class AgentHubFilterTab(val apiKey: String, val label: String) {
     ALL("all", "All"),
     ACTIVE("active", "Live"),
-    DAG("dag", "DAGs"),
+    DAG("dag", "Tasks"),
     FORKS("forks", "Forks"),
 }
 
@@ -95,21 +95,21 @@ internal object AgentHubApi {
 internal fun agentHubKindLabel(kind: String): String = when (kind.lowercase()) {
     "fork" -> "Fork"
     "revision" -> "Revision"
-    "subagent" -> "Subagent"
-    "dag_run" -> "Run DAG"
-    "dag_child" -> "DAG Child"
+    "subagent" -> "Sub-agent"
+    "dag_run" -> "Task"
+    "dag_child" -> "Sub-task"
     else -> "Session"
 }
 
 internal fun agentHubStatusLabel(status: String): String = when (status.lowercase()) {
-    "active_turn" -> "Active turn"
+    "active_turn" -> "Working"
     "running" -> "Running"
-    "waiting_children" -> "Waiting DAG"
-    "parked" -> "Parked"
+    "waiting_children" -> "Waiting on sub-tasks"
+    "parked" -> "Waiting"
     "interrupted" -> "Interrupted"
     "live_local" -> "Live"
     "live_external" -> "External"
-    "completed" -> "Completed"
+    "completed" -> "Done"
     "failed" -> "Failed"
     "cancelled" -> "Cancelled"
     else -> "Idle"
@@ -142,8 +142,8 @@ internal fun executeAgentHubSteer(
 }
 
 internal fun executeAgentHubWakeDag(wsUrl: String, token: String?, runId: String): String =
-    if (AgentHubApi.wakeDag(wsUrl, token, runId)) "Woke waiting DAG parent early."
-    else "Failed to wake DAG."
+    if (AgentHubApi.wakeDag(wsUrl, token, runId)) "Resumed waiting task early."
+    else "Failed to resume task."
 
 internal fun executeAgentHubRewindRetry(wsUrl: String, token: String?, runId: String): String =
     if (AgentHubApi.rewindRetryRun(wsUrl, token, runId)) "Rewound & retried run."

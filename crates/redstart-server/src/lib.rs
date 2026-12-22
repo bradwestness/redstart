@@ -17,6 +17,7 @@ pub mod agent_fast_model;
 pub mod agent_frame_security;
 pub mod agent_hub;
 pub(crate) mod agent_hub_routes;
+pub(crate) mod agent_hub_runs;
 pub mod agent_interactive;
 pub mod agent_interactive_pending;
 pub(crate) mod agent_interactive_state;

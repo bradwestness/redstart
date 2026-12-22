@@ -124,7 +124,7 @@ internal fun AgentHubNodeRow(
                         HubActionButton("Fork", Icons.AutoMirrored.Filled.CallSplit, !busy, onFork)
                     }
                     if (node.actions.canWakeDag) {
-                        HubActionButton("Wake DAG", Icons.Default.Bolt, !busy, onWakeDag)
+                        HubActionButton("Resume", Icons.Default.Bolt, !busy, onWakeDag)
                     }
                     if (node.actions.canRewindRetry) {
                         HubActionButton("Rewind", Icons.Default.Replay, !busy, onRewindRetry)

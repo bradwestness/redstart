@@ -276,3 +276,68 @@ Deno.test(
     }
   },
 );
+
+Deno.test(
+  'agent_hub refreshes partial on failed cancel so stale folded run_id is cleared',
+  async () => {
+    const body = makeMockEl('div', 'rs-agent-hub-body');
+    const feedback = makeMockEl('div', 'rs-agent-hub-feedback');
+    const dlg = makeMockEl('dialog', 'rs-agent-hub-dialog') as unknown as HTMLDialogElement & {
+      open: boolean;
+    };
+    dlg.open = true;
+    const doc = makeMockDocument({
+      'rs-agent-hub-body': body,
+      'rs-agent-hub-feedback': feedback,
+      'rs-agent-hub-dialog': dlg as unknown as ReturnType<typeof makeMockEl>,
+    });
+
+    const origFetch = globalThis.fetch;
+    const seenUrls: string[] = [];
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+        ? input.toString()
+        : input.url;
+      seenUrls.push(url);
+      if (url.includes('/api/agent-hub/cancel')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: 'run already completed' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response('<div class="rs-agent-hub-content" data-active-count="0">fresh</div>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      );
+    }) as typeof fetch;
+
+    setEnvConfigForTest({ basePrefix: '', token: '' });
+    try {
+      await withBrowserEnv({ document: doc }, async () => {
+        resetAgentHubForTest();
+        const ok = await handleAgentHubAction('cancel', {
+          sessionId: 'sess-1',
+          runId: 'run-stale',
+        });
+        assertStrictEqual(ok, false);
+        // Allow microtask refresh to settle.
+        await new Promise((r) => setTimeout(r, 10));
+        assert(seenUrls.some((u) => u.includes('/api/agent-hub/cancel')));
+        assert(
+          seenUrls.some((u) => u.includes('/partials/agent-hub')),
+          `expected failed cancel to trigger partial refresh, got: ${seenUrls.join(', ')}`,
+        );
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+      setEnvConfigForTest(null);
+      resetAgentHubForTest();
+    }
+  },
+);

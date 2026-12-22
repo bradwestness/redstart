@@ -191,7 +191,7 @@ private fun TopBarAgentHubButton(
         ) {
             Icon(
                 imageVector = Icons.Default.Hub,
-                contentDescription = "Open Session Tree & Agent Hub",
+                contentDescription = "Open Agent Hub",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

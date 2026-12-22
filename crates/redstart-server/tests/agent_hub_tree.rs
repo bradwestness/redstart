@@ -243,7 +243,7 @@ async fn agent_hub_unifies_lineage_dag_telemetry_and_supports_fork_steer_cancel(
     .await;
     assert_eq!(html_st, StatusCode::OK);
     assert!(html.contains("rs-hub-rail-svg"));
-    assert!(html.contains("Wake DAG"));
+    assert!(html.contains("Resume Early"));
     assert!(html.contains("claude-sonnet-4"));
 
     // 4. POST /api/agent-hub/fork creates a linked fork and appears under sess-root.
@@ -471,6 +471,107 @@ async fn agent_hub_only_advertises_can_rewind_retry_for_interrupted_runs() {
         json!(true),
         "Interrupted runs with pre-turn checkpoint should advertise can_rewind_retry"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_hub_folds_ordinary_turns_and_deduplicates_live_session_runs() {
+    let (app, db, dir) = setup_hub_app().await;
+    let cwd = dir.to_string_lossy().into_owned();
+
+    db.upsert_meta(
+        "sess-rolling",
+        None,
+        None,
+        Some("Rolling Session"),
+        Some(&cwd),
+    )
+    .await
+    .expect("upsert session");
+    db.record_session_agent("sess-rolling", "mock")
+        .await
+        .expect("record agent");
+
+    // Seed 3 historical Completed/Cancelled single-turn runs + 1 currently Running single-turn run.
+    for (idx, status) in [
+        (1, RunStatus::Completed),
+        (2, RunStatus::Cancelled),
+        (3, RunStatus::Completed),
+    ] {
+        let past = create_agent_run(
+            db.pool(),
+            &NewAgentRun {
+                session_id: "sess-rolling".to_owned(),
+                agent_id: "mock".to_owned(),
+                cwd: cwd.clone(),
+                worktree_path: None,
+                title: Some("Rolling Session".to_owned()),
+                prompt_text: format!("past turn {idx}"),
+                recovery_policy: RecoveryPolicy::Ask,
+                isolation_mode: RunIsolationMode::None,
+                source: "interactive".to_owned(),
+            },
+        )
+        .await
+        .expect("create past run");
+        finish_agent_run(db.pool(), &past.run_id, status, "done")
+            .await
+            .expect("finish past run");
+    }
+
+    let live_run = create_agent_run(
+        db.pool(),
+        &NewAgentRun {
+            session_id: "sess-rolling".to_owned(),
+            agent_id: "mock".to_owned(),
+            cwd: cwd.clone(),
+            worktree_path: None,
+            title: Some("Rolling Session".to_owned()),
+            prompt_text: "live turn".to_owned(),
+            recovery_policy: RecoveryPolicy::Ask,
+            isolation_mode: RunIsolationMode::None,
+            source: "interactive".to_owned(),
+        },
+    )
+    .await
+    .expect("create live run");
+    redstart_server::run_store_steps::append_run_step(
+        db.pool(),
+        &live_run.run_id,
+        "plan_update",
+        "Editing lib.rs",
+        None,
+        None,
+    )
+    .await
+    .expect("update progress");
+
+    let (st, body) = send_req(&app, Method::GET, "/api/agent-hub", Some(TEST_TOKEN), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let snap: Value = serde_json::from_str(&body).expect("json");
+    let nodes = snap["nodes"].as_array().expect("nodes");
+
+    // Only the single Session row should appear (no duplicate Running child and no 3 historical turns).
+    assert_eq!(
+        nodes.len(),
+        1,
+        "ordinary single-turn runs must not clutter tree: {nodes:?}"
+    );
+    assert_eq!(snap["counts"]["active"], json!(1));
+    assert_eq!(snap["counts"]["dag_runs"], json!(0));
+    assert_eq!(nodes[0]["node_id"], json!("session:sess-rolling"));
+    assert_eq!(nodes[0]["status"], json!("active_turn"));
+    assert_eq!(nodes[0]["run_id"], json!(live_run.run_id));
+    assert!(
+        nodes[0]["subtitle"]
+            .as_str()
+            .is_some_and(|s| s.contains("Editing lib.rs")),
+        "live step should fold into session subtitle: {:?}",
+        nodes[0]["subtitle"]
+    );
+    assert_eq!(nodes[0]["actions"]["can_cancel"], json!(true));
+    assert_eq!(nodes[0]["actions"]["can_steer"], json!(true));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

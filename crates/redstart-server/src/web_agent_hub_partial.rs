@@ -30,7 +30,7 @@ const ICON_ACTIVITY: &str = r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8
 #[must_use]
 pub(crate) fn render_agent_hub_topbar_btn() -> Markup {
     html! {
-        button type="button" class="rs-icon-btn rs-agent-hub-btn" id="rs-agent-hub-btn" title="Session Tree & Live DAG Agent Hub (Alt+A)" aria-label="Open Session Tree and Agent Hub" aria-haspopup="dialog" {
+        button type="button" class="rs-icon-btn rs-agent-hub-btn" id="rs-agent-hub-btn" title="Agent Hub: live sessions, forks & background tasks (Alt+A)" aria-label="Open Agent Hub" aria-haspopup="dialog" {
             (lucide(ICON_AGENT_HUB, 16))
             span id="rs-agent-hub-badge" class="rs-inbox-badge" hidden {}
         }
@@ -41,16 +41,16 @@ pub(crate) fn render_agent_hub_topbar_btn() -> Markup {
 #[must_use]
 pub(crate) fn render_agent_hub_dialog() -> Markup {
     html! {
-        dialog id="rs-agent-hub-dialog" class="rs-modal rs-agent-hub-dialog" aria-label="Visual Session Tree and Live DAG Agent Hub" {
+        dialog id="rs-agent-hub-dialog" class="rs-modal rs-agent-hub-dialog" aria-label="Agent Hub" {
             article class="rs-agent-hub-card" {
                 header class="rs-agent-hub-hdr" {
                     div class="rs-agent-hub-title-wrap" {
                         span class="rs-agent-hub-hdr-icon" { (lucide(ICON_AGENT_HUB, 16)) }
-                        strong { "Session Tree & Agent Hub" }
+                        strong { "Agent Hub" }
                         span class="rs-kbd-hint rs-mono" { "Alt+A" }
                     }
                     div class="rs-agent-hub-hdr-actions" {
-                        button type="button" class="rs-icon-btn" id="rs-agent-hub-refresh-btn" title="Refresh session tree and Run DAGs" aria-label="Refresh Agent Hub" {
+                        button type="button" class="rs-icon-btn" id="rs-agent-hub-refresh-btn" title="Refresh active sessions, forks, and tasks" aria-label="Refresh Agent Hub" {
                             (lucide(ICON_REFRESH, 15))
                         }
                         button type="button" class="rs-icon-btn" id="rs-agent-hub-close-btn" title="Close Agent Hub" aria-label="Close Agent Hub" {
@@ -114,13 +114,13 @@ pub(crate) fn render_agent_hub_partial(
             div class="rs-agent-hub-filters" role="tablist" aria-label="Agent Hub filter" {
                 (render_filter_chip("all", "All", counts.total, active_filter == AgentHubFilter::All))
                 (render_filter_chip("active", "Live", counts.active, active_filter == AgentHubFilter::Active))
-                (render_filter_chip("dag", "Run DAGs", counts.dag_runs, active_filter == AgentHubFilter::Dag))
+                (render_filter_chip("dag", "Tasks", counts.dag_runs, active_filter == AgentHubFilter::Dag))
                 (render_filter_chip("forks", "Forks", counts.forks, active_filter == AgentHubFilter::Forks))
             }
             @if snapshot.nodes.is_empty() {
                 div class="rs-agent-hub-empty rs-muted" {
                     (lucide(ICON_GIT_BRANCH, 24))
-                    p { "No matching sessions, forks, or durable Run DAGs yet." }
+                    p { "No matching sessions, forks, or background tasks yet." }
                 }
             } @else {
                 div class="rs-agent-hub-tree" role="list" {
@@ -170,9 +170,9 @@ fn render_node_row(
         AgentHubNodeKind::Session => "Session",
         AgentHubNodeKind::Fork => "Fork",
         AgentHubNodeKind::Revision => "Revision",
-        AgentHubNodeKind::Subagent => "Subagent",
-        AgentHubNodeKind::DagRun => "Run DAG",
-        AgentHubNodeKind::DagChild => "DAG Child",
+        AgentHubNodeKind::Subagent => "Sub-agent",
+        AgentHubNodeKind::DagRun => "Task",
+        AgentHubNodeKind::DagChild => "Sub-task",
     };
     let status_cls = status_tone_class(node.status);
     let status_label = status_display_label(node.status);
@@ -252,7 +252,7 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
                     data-hub-action="wake-dag"
                     data-run-id=(node.run_id.as_deref().unwrap_or("")) {
                     (lucide(ICON_ZAP, 12))
-                    span { "Wake DAG" }
+                    span { "Resume Early" }
                 }
             }
             @if node.actions.can_rewind_retry {
@@ -379,15 +379,15 @@ const fn status_tone_class(status: AgentHubNodeStatus) -> &'static str {
 
 const fn status_display_label(status: AgentHubNodeStatus) -> &'static str {
     match status {
-        AgentHubNodeStatus::ActiveTurn => "Active turn",
+        AgentHubNodeStatus::ActiveTurn => "Working",
         AgentHubNodeStatus::Running => "Running",
-        AgentHubNodeStatus::WaitingChildren => "Waiting DAG",
-        AgentHubNodeStatus::Parked => "Parked",
+        AgentHubNodeStatus::WaitingChildren => "Waiting on sub-tasks",
+        AgentHubNodeStatus::Parked => "Waiting",
         AgentHubNodeStatus::Interrupted => "Interrupted",
         AgentHubNodeStatus::LiveLocal => "Live",
         AgentHubNodeStatus::LiveExternal => "External",
         AgentHubNodeStatus::Idle => "Idle",
-        AgentHubNodeStatus::Completed => "Completed",
+        AgentHubNodeStatus::Completed => "Done",
         AgentHubNodeStatus::Failed => "Failed",
         AgentHubNodeStatus::Cancelled => "Cancelled",
     }
