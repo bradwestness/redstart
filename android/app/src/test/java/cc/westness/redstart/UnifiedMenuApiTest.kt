@@ -88,7 +88,7 @@ class UnifiedMenuApiTest {
         assertEquals("peer returned HTTP 401 Unauthorized", snap.errors[0].error)
 
         val defaultVisible = UnifiedMenuLogic.filterSessions(snap.sessions, UnifiedFilterState(), "")
-        assertEquals(listOf("s-live"), defaultVisible.map { it.sessionId })
+        assertEquals(listOf("s-live", "s-pin"), defaultVisible.map { it.sessionId })
 
         val allVisible = UnifiedMenuLogic.filterSessions(
             snap.sessions,
@@ -97,12 +97,12 @@ class UnifiedMenuApiTest {
         )
         assertEquals(listOf("s-live", "s-pin"), allVisible.map { it.sessionId })
 
-        val liveOnly = UnifiedMenuLogic.filterSessions(
+        val recentVisible = UnifiedMenuLogic.filterSessions(
             snap.sessions,
-            UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+            UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
             "",
         )
-        assertEquals(listOf("s-live"), liveOnly.map { it.sessionId })
+        assertEquals(listOf("s-live", "s-pin"), recentVisible.map { it.sessionId })
 
         val pinnedOnly = UnifiedMenuLogic.filterSessions(
             snap.sessions,
@@ -313,7 +313,7 @@ class UnifiedMenuApiTest {
         )
 
         val idleNewer = mk("idle-new", updatedAt = 5000)
-        val pinnedIdle = mk("pinned-idle", updatedAt = 1000, pinned = true)
+        val pinnedIdle = mk("pinned-idle", updatedAt = 1000, pinned = true).copy(isSelf = true)
         val liveExternal = mk("live-ext", updatedAt = 2000, liveState = "live_external")
         val liveLocal = mk("live-loc", updatedAt = 3000, liveState = "live_local")
         val activeTurn = mk("active", updatedAt = 500, activeTurn = "Running")
@@ -332,30 +332,60 @@ class UnifiedMenuApiTest {
             sorted.map { it.sessionId },
         )
 
-        val liveOnly = UnifiedMenuLogic.filterSessions(
+        val recentCapped = UnifiedMenuLogic.filterSessions(
             sorted,
-            UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+            UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
             "",
+            activeSessionId = "pinned-idle",
+            recentLimit = 1,
         )
-        assertEquals(listOf("active", "live-loc", "live-ext"), liveOnly.map { it.sessionId })
+        assertEquals(
+            listOf("active", "live-loc", "live-ext", "idle-new", "pinned-idle"),
+            recentCapped.map { it.sessionId },
+        )
+
+        val recentWithoutActive = UnifiedMenuLogic.filterSessions(
+            sorted,
+            UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
+            "",
+            recentLimit = 1,
+        )
+        assertEquals(
+            listOf("active", "live-loc", "live-ext", "idle-new"),
+            recentWithoutActive.map { it.sessionId },
+        )
+
+        val recentSearchAll = UnifiedMenuLogic.filterSessions(
+            sorted,
+            UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
+            "pinned-idle",
+            recentLimit = 1,
+        )
+        assertEquals(listOf("pinned-idle"), recentSearchAll.map { it.sessionId })
 
         val partAll = UnifiedMenuLogic.partitionLiveAndRecent(sorted, UnifiedFilterTab.ALL)
         assertTrue(partAll.showDividers)
         assertEquals(3, partAll.live.size)
         assertEquals(2, partAll.recent.size)
 
-        val partLive = UnifiedMenuLogic.partitionLiveAndRecent(liveOnly, UnifiedFilterTab.LIVE)
-        assertFalse(partLive.showDividers)
+        val partRecent = UnifiedMenuLogic.partitionLiveAndRecent(recentWithoutActive, UnifiedFilterTab.RECENT)
+        assertTrue(partRecent.showDividers)
+        assertEquals(3, partRecent.live.size)
+        assertEquals(1, partRecent.recent.size)
 
-        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterTab.fromStored("live"))
+        val partPinned = UnifiedMenuLogic.partitionLiveAndRecent(sorted, UnifiedFilterTab.PINNED)
+        assertFalse(partPinned.showDividers)
+
+        assertEquals(UnifiedFilterTab.RECENT, UnifiedFilterTab.fromStored("live"))
+        assertEquals(UnifiedFilterTab.RECENT, UnifiedFilterTab.fromStored("recent"))
         assertEquals(UnifiedFilterTab.PINNED, UnifiedFilterTab.fromStored("pinned"))
-        assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored("recent"))
-        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterTab.fromStored(null))
-        assertEquals(UnifiedFilterTab.LIVE, UnifiedFilterState().tab)
-        assertEquals("No live sessions.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.LIVE))
+        assertEquals(UnifiedFilterTab.ALL, UnifiedFilterTab.fromStored("all"))
+        assertEquals(UnifiedFilterTab.RECENT, UnifiedFilterTab.fromStored(null))
+        assertEquals(UnifiedFilterTab.RECENT, UnifiedFilterState().tab)
+        assertEquals("No sessions yet.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.RECENT))
         assertEquals("No pinned sessions.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.PINNED))
         assertEquals("No sessions yet.", UnifiedMenuLogic.emptyListMessage("", UnifiedFilterTab.ALL))
-        assertEquals("No matching live sessions.", UnifiedMenuLogic.emptyListMessage("foo", UnifiedFilterTab.LIVE))
+        assertEquals("No matching sessions.", UnifiedMenuLogic.emptyListMessage("foo", UnifiedFilterTab.RECENT))
         assertEquals("No matching pinned sessions.", UnifiedMenuLogic.emptyListMessage("foo", UnifiedFilterTab.PINNED))
         assertEquals("No matching sessions.", UnifiedMenuLogic.emptyListMessage("foo", UnifiedFilterTab.ALL))
         assertEquals(0, normalizeAutoArchiveDays("0"))

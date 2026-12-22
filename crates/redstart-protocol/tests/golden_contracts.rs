@@ -13,10 +13,11 @@ use redstart_protocol::diff_domain::{
 };
 use redstart_protocol::diff_structured::{StructuredDiffRowKind, parse_structured_diff_model};
 use redstart_protocol::unified_menu::{
-    LaunchRepoLocationSummary, UnifiedMenuFilters, UnifiedSessionSummary,
-    filter_and_sort_unified_sessions, folder_name_from_cwd, format_short_age,
-    format_unified_session_title, is_session_live, live_state_rank, normalize_repo_grouping_key,
-    partition_unified_live_recent, pick_recommended_host_index, score_launch_location,
+    DEFAULT_RECENT_NON_LIVE_LIMIT, LaunchRepoLocationSummary, UnifiedMenuFilters,
+    UnifiedRecentContext, UnifiedSessionSummary, filter_and_sort_unified_sessions_with_context,
+    folder_name_from_cwd, format_short_age, format_unified_session_title, is_session_live,
+    live_state_rank, normalize_repo_grouping_key, partition_unified_live_recent,
+    pick_recommended_host_index, score_launch_location,
 };
 use serde::Deserialize;
 
@@ -91,6 +92,12 @@ struct RecommendedHostCase {
 struct FilterSortCase {
     name: String,
     filters: UnifiedMenuFilters,
+    #[serde(default)]
+    recent_limit: Option<usize>,
+    #[serde(default)]
+    active_session_id: Option<String>,
+    #[serde(default)]
+    active_agent_id: Option<String>,
     query: String,
     snippets: HashMap<String, String>,
     expected_ids: Vec<String>,
@@ -265,11 +272,16 @@ fn assert_unified_menu_launch_and_filter(fixture: &UnifiedMenuFixture) {
         assert_eq!(picked, c.expected_host_id);
     }
     for c in &fixture.filter_sort_cases {
-        let filtered = filter_and_sort_unified_sessions(
+        let filtered = filter_and_sort_unified_sessions_with_context(
             &fixture.sessions,
             &c.filters,
             &c.query,
             Some(&c.snippets),
+            UnifiedRecentContext {
+                active_session_id: c.active_session_id.as_deref(),
+                active_agent_id: c.active_agent_id.as_deref(),
+                recent_limit: c.recent_limit.unwrap_or(DEFAULT_RECENT_NON_LIVE_LIMIT),
+            },
         );
         let ids: Vec<String> = filtered.iter().map(|s| s.session_id.clone()).collect();
         assert_eq!(ids, c.expected_ids, "case {}", c.name);

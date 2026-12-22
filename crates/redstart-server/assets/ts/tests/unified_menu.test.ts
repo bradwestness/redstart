@@ -116,7 +116,7 @@ Deno.test('unified_menu parses fleet sessions, filters tabs/host/agent/archived,
   assertEq(parsed.errors[0]?.error, 'peer returned HTTP 401 Unauthorized');
 
   const base: UnifiedMenuFilters = {
-    tab: 'recent',
+    tab: 'all',
     hostId: null,
     agentId: null,
     includeArchived: false,
@@ -124,9 +124,9 @@ Deno.test('unified_menu parses fleet sessions, filters tabs/host/agent/archived,
   assertEq(countActiveAdvancedFilters(base), 0);
   assertEq(filterUnifiedSessions(parsed.sessions, base, '').length, 2);
   assertEq(
-    filterUnifiedSessions(parsed.sessions, { ...base, tab: 'live' }, '').map((s) => s.session_id)
+    filterUnifiedSessions(parsed.sessions, { ...base, tab: 'recent' }, '').map((s) => s.session_id)
       .join(','),
-    's-live',
+    's-live,s-pin',
   );
   assertEq(
     filterUnifiedSessions(parsed.sessions, { ...base, tab: 'pinned' }, '').map((s) => s.session_id)
@@ -321,13 +321,38 @@ Deno.test('unified_menu sorts live_external and active turns first, partitions L
     'active,live-loc,live-ext,pinned-idle,idle-new',
   );
 
-  const partAll = partitionUnifiedLiveRecent(sorted, 'recent');
-  assertEq(partAll.showDividers, true);
-  assertEq(partAll.live.length, 3);
-  assertEq(partAll.recent.length, 2);
+  const partRecent = partitionUnifiedLiveRecent(sorted, 'recent');
+  assertEq(partRecent.showDividers, true);
+  assertEq(partRecent.live.length, 3);
+  assertEq(partRecent.recent.length, 2);
 
-  const partLive = partitionUnifiedLiveRecent(partAll.live, 'live');
-  assertEq(partLive.showDividers, false);
+  const partAll = partitionUnifiedLiveRecent(sorted, 'all');
+  assertEq(partAll.showDividers, true);
+
+  const partPinned = partitionUnifiedLiveRecent(sorted, 'pinned');
+  assertEq(partPinned.showDividers, false);
+
+  // Recent keeps all live sessions + up to 5 most recent non-live sessions by recency (not pinned),
+  // plus preserves an older currently open self session; search spans all non-archived sessions.
+  const manyIdle = Array.from({ length: 7 }, (_, i) => mk(`idle-${i}`, 100 + i * 10));
+  const oldPinned = { ...mk('pinned-ancient', 1, { pinned: true }), is_self: true };
+  const recentFiltered = filterUnifiedSessions(
+    [active, liveLoc, oldPinned, ...manyIdle],
+    { tab: 'recent', hostId: null, agentId: null, includeArchived: false },
+    '',
+    undefined,
+    { activeSessionId: 'pinned-ancient' },
+  );
+  assertEq(
+    recentFiltered.map((s) => s.session_id).join(','),
+    'active,live-loc,idle-6,idle-5,idle-4,idle-3,idle-2,pinned-ancient',
+  );
+  const recentSearch = filterUnifiedSessions(
+    [active, oldPinned, ...manyIdle],
+    { tab: 'recent', hostId: null, agentId: null, includeArchived: false },
+    'idle-0',
+  );
+  assertEq(recentSearch.map((s) => s.session_id).join(','), 'idle-0');
 
   const store = new Map<string, string>();
   const orig = globalThis.localStorage;
@@ -339,9 +364,11 @@ Deno.test('unified_menu sorts live_external and active turns first, partitions L
     },
   });
   try {
-    assertEq(readStoredUnifiedTab(), 'live');
-    writeStoredUnifiedTab('recent');
     assertEq(readStoredUnifiedTab(), 'recent');
+    store.set('rs_unified_menu_tab', 'live');
+    assertEq(readStoredUnifiedTab(), 'recent');
+    writeStoredUnifiedTab('all');
+    assertEq(readStoredUnifiedTab(), 'all');
     writeStoredUnifiedTab('pinned');
     assertEq(readStoredUnifiedTab(), 'pinned');
   } finally {

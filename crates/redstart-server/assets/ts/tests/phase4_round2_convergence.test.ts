@@ -164,7 +164,11 @@ Deno.test('P4R2-2: overlayLocalLiveState preserves fleet active turns before syn
             state.ws = new WebSocket('ws://test');
             state.activeAgentId = 'omp';
             state.agents = [{ id: 'omp', label: 'Oh My Pi' }];
-            setUnifiedFilterTab('live');
+            setUnifiedFilterTab('recent');
+            const hasLiveDot = (sid: string): boolean => {
+              const row = listEl.children.find((c) => c.dataset?.sessionId === sid);
+              return Boolean(row && row.innerHTML.includes('rs-live-dot'));
+            };
 
             // (a) Boot/reconnect before syncActiveTurns() finishes does NOT wipe fleet active turns.
             await refreshUnifiedSessions({ force: true });
@@ -172,16 +176,17 @@ Deno.test('P4R2-2: overlayLocalLiveState preserves fleet active turns before syn
             setSessionActiveTurn('s-unrelated', 'Working…', 'omp');
             clearSessionActiveTurn('s-unrelated');
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Running Session'), true);
-            assert.strictEqual(listEl.innerHTML.includes('Other Running'), true);
+            assert.strictEqual(hasLiveDot('s-running'), true);
+            assert.strictEqual(hasLiveDot('s-other'), true);
 
             // (b) Fresher /api/fleet/sessions active turn is NOT wiped by an older idle syncActiveTurns().
             activeTurnsResp = [];
             await syncActiveTurns();
-            // After syncActiveTurns() completes, stale fleet rows from before sync are cleared.
+            // After syncActiveTurns() completes, stale fleet live dots clear while rows remain visible in Recent.
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Running Session'), false);
-            assert.strictEqual(listEl.innerHTML.includes('Other Running'), false);
+            assert.strictEqual(hasLiveDot('s-running'), false);
+            assert.strictEqual(hasLiveDot('s-other'), false);
+            assert.strictEqual(listEl.innerHTML.includes('Running Session'), true);
 
             // Now a fresher fleet payload reports a newly active session while local activeTurns is still idle.
             fleetResp = makeFleetPayload([
@@ -200,20 +205,20 @@ Deno.test('P4R2-2: overlayLocalLiveState preserves fleet active turns before syn
             ]);
             await refreshUnifiedSessions({ force: true });
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Fresh Fleet Turn'), true);
-            assert.strictEqual(listEl.innerHTML.includes('Peer Fleet Turn'), true);
+            assert.strictEqual(hasLiveDot('s-fresh'), true);
+            assert.strictEqual(hasLiveDot('s-peer'), true);
 
-            // (c1) Stop (clearSessionActiveTurn) immediately clears ONLY the stopped session, leaving peers intact.
+            // (c1) Stop (clearSessionActiveTurn) immediately clears ONLY the stopped session's live state.
             clearSessionActiveTurn('s-fresh');
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Fresh Fleet Turn'), false);
-            assert.strictEqual(listEl.innerHTML.includes('Peer Fleet Turn'), true);
+            assert.strictEqual(hasLiveDot('s-fresh'), false);
+            assert.strictEqual(hasLiveDot('s-peer'), true);
 
-            // (c2) A newer syncActiveTurns() clears the remaining finished turn immediately.
+            // (c2) A newer syncActiveTurns() clears the remaining finished turn's live state immediately.
             activeTurnsResp = [];
             await syncActiveTurns();
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Peer Fleet Turn'), false);
+            assert.strictEqual(hasLiveDot('s-peer'), false);
 
             // Reconnect case: after disconnect/reconnect before new syncActiveTurns, fresh fleet turns are kept.
             handleWsClosed(state.ws);

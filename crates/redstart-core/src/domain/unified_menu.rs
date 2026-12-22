@@ -3,15 +3,15 @@
 use std::collections::HashSet;
 
 use redstart_protocol::unified_menu::{
-    LaunchRepoLocationSummary, UnifiedSessionSortKey, compare_unified_session_order,
-    folder_name_from_cwd, format_short_age, format_unified_session_title, is_session_live,
-    pick_recommended_host_index,
+    DEFAULT_RECENT_NON_LIVE_LIMIT, LaunchRepoLocationSummary, UnifiedSessionSortKey,
+    compare_unified_session_order, folder_name_from_cwd, format_short_age,
+    format_unified_session_title, is_session_live, pick_recommended_host_index,
 };
 
 /// Active filter tab in the unified multi-host session menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CoreUnifiedFilterTab {
-    Live,
+    Recent,
     All,
     Pinned,
 }
@@ -42,6 +42,9 @@ pub struct CoreUnifiedFilterState {
     pub host_id: Option<String>,
     pub agent_id: Option<String>,
     pub include_archived: bool,
+    pub active_session_id: Option<String>,
+    pub active_agent_id: Option<String>,
+    pub recent_limit: Option<u32>,
 }
 
 /// Minimal host-location descriptor for [`core_pick_recommended_host_index`].
@@ -85,14 +88,8 @@ pub fn core_filter_and_sort_unified_sessions(
             if !filters.include_archived && item.archived {
                 return false;
             }
-            match filters.tab {
-                CoreUnifiedFilterTab::Live
-                    if !is_session_live(item.has_active_turn, item.live_state.as_deref()) =>
-                {
-                    return false;
-                }
-                CoreUnifiedFilterTab::Pinned if !item.pinned => return false,
-                _ => {}
+            if filters.tab == CoreUnifiedFilterTab::Pinned && !item.pinned {
+                return false;
             }
             if let Some(hid) = host_filter
                 && item.host_id != hid
@@ -127,7 +124,69 @@ pub fn core_filter_and_sort_unified_sessions(
         .map(|(idx, _)| idx)
         .collect();
 
-    matched.sort_by(|&ia, &ib| {
+    if filters.tab == CoreUnifiedFilterTab::Recent && q.is_empty() {
+        return select_recent_indices(&sessions, matched, &filters);
+    }
+
+    sort_indices_canonical(&sessions, &mut matched);
+
+    matched
+        .into_iter()
+        .filter_map(|idx| u32::try_from(idx).ok())
+        .collect()
+}
+
+fn select_recent_indices(
+    sessions: &[CoreUnifiedMenuSessionInput],
+    matched: Vec<usize>,
+    filters: &CoreUnifiedFilterState,
+) -> Vec<u32> {
+    let limit = filters
+        .recent_limit
+        .map_or(DEFAULT_RECENT_NON_LIVE_LIMIT, |n| n as usize);
+    let (mut live, mut non_live): (Vec<usize>, Vec<usize>) = matched.into_iter().partition(|&i| {
+        is_session_live(
+            sessions[i].has_active_turn,
+            sessions[i].live_state.as_deref(),
+        )
+    });
+    sort_indices_canonical(sessions, &mut live);
+    non_live.sort_by(|&ia, &ib| {
+        sessions[ib]
+            .updated_at
+            .cmp(&sessions[ia].updated_at)
+            .then_with(|| sessions[ia].session_id.cmp(&sessions[ib].session_id))
+    });
+    let active_session = filters
+        .active_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let active_agent = filters
+        .active_agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let extra_active = active_session.and_then(|sid| {
+        non_live.iter().skip(limit).copied().find(|&idx| {
+            let item = &sessions[idx];
+            item.is_self
+                && item.session_id == sid
+                && active_agent.is_none_or(|aid| item.agent_id.is_empty() || item.agent_id == aid)
+        })
+    });
+    non_live.truncate(limit);
+    if let Some(active_idx) = extra_active {
+        non_live.push(active_idx);
+    }
+    live.extend(non_live);
+    live.into_iter()
+        .filter_map(|idx| u32::try_from(idx).ok())
+        .collect()
+}
+
+fn sort_indices_canonical(sessions: &[CoreUnifiedMenuSessionInput], indices: &mut [usize]) {
+    indices.sort_by(|&ia, &ib| {
         let a = &sessions[ia];
         let b = &sessions[ib];
         compare_unified_session_order(
@@ -147,11 +206,6 @@ pub fn core_filter_and_sort_unified_sessions(
             },
         )
     });
-
-    matched
-        .into_iter()
-        .filter_map(|idx| u32::try_from(idx).ok())
-        .collect()
 }
 
 /// Picks the index of the highest-scoring host location for a repo (stable on ties).
@@ -180,12 +234,10 @@ pub fn core_pick_recommended_host_index(
 pub fn core_unified_empty_list_message(search_query: &str, tab: CoreUnifiedFilterTab) -> String {
     let searching = !search_query.trim().is_empty();
     match (searching, tab) {
-        (true, CoreUnifiedFilterTab::Live) => "No matching live sessions.",
         (true, CoreUnifiedFilterTab::Pinned) => "No matching pinned sessions.",
-        (true, CoreUnifiedFilterTab::All) => "No matching sessions.",
-        (false, CoreUnifiedFilterTab::Live) => "No live sessions.",
+        (true, CoreUnifiedFilterTab::Recent | CoreUnifiedFilterTab::All) => "No matching sessions.",
         (false, CoreUnifiedFilterTab::Pinned) => "No pinned sessions.",
-        (false, CoreUnifiedFilterTab::All) => "No sessions yet.",
+        (false, CoreUnifiedFilterTab::Recent | CoreUnifiedFilterTab::All) => "No sessions yet.",
     }
     .to_owned()
 }

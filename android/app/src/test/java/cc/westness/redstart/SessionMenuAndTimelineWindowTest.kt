@@ -127,9 +127,10 @@ class SessionMenuAndTimelineWindowTest {
             ),
         )
 
-        val liveRows = buildUnifiedDrawerSessions(afterCatalog, snap, UnifiedFilterState(tab = UnifiedFilterTab.LIVE))
-        assertTrue("Expected s-new-1 in Live drawer rows: $liveRows", liveRows.any { it.sessionId == "s-new-1" })
-        assertFalse("Idle s-old should not appear in Live tab", liveRows.any { it.sessionId == "s-old" })
+        val recentRows = buildUnifiedDrawerSessions(afterCatalog, snap, UnifiedFilterState(tab = UnifiedFilterTab.RECENT))
+        assertEquals(listOf("s-new-1", "s-old"), recentRows.map { it.sessionId })
+        assertTrue("Expected s-new-1 live in Recent drawer rows: $recentRows", recentRows.first().isLive)
+        assertFalse("Expected s-old non-live in Recent drawer rows: $recentRows", recentRows.last().isLive)
 
         val allRows = buildUnifiedDrawerSessions(afterCatalog, snap, UnifiedFilterState(tab = UnifiedFilterTab.ALL))
         assertEquals(listOf("s-new-1", "s-old"), allRows.map { it.sessionId })
@@ -194,7 +195,7 @@ class SessionMenuAndTimelineWindowTest {
             ),
         )
 
-        val rows = buildUnifiedDrawerSessions(state, snap, UnifiedFilterState(tab = UnifiedFilterTab.LIVE))
+        val rows = buildUnifiedDrawerSessions(state, snap, UnifiedFilterState(tab = UnifiedFilterTab.RECENT))
         assertEquals(listOf("s-active-now", "s-top-stale"), rows.map { it.sessionId })
     }
 

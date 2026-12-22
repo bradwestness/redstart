@@ -131,16 +131,43 @@ export function matchesLegacySessionFilter(
       s.liveState === 'live_external'
     );
   }
-  if (filter === 'recent') return !meta?.archived;
+  if (filter === 'recent' || filter === 'all') return !meta?.archived;
   if (filter === 'pinned') return Boolean(meta?.pinned) && !meta?.archived;
   if (filter === 'archived') return Boolean(meta?.archived);
   return true;
 }
 
 export function legacySessionEmptyMessage(filter: string, hasQuery: boolean): string {
-  if (hasQuery) return 'No sessions match.';
-  if (filter === 'live') return 'No live sessions.';
+  if (hasQuery) {
+    return filter === 'pinned' ? 'No matching pinned sessions.' : 'No matching sessions.';
+  }
   if (filter === 'pinned') return 'No pinned sessions.';
   if (filter === 'archived') return 'No archived sessions.';
-  return 'No recent sessions yet.';
+  return 'No sessions yet.';
+}
+
+export function selectLegacyRecentSessions(
+  matched: readonly SessionRecord[],
+  activeSessionId: string | null,
+  activeTurns: ReadonlyMap<string, ActiveTurnInfo>,
+  recencyScore: (s: SessionRecord) => number,
+  recentLimit: number,
+): SessionRecord[] {
+  const isLive = (s: SessionRecord): boolean =>
+    activeTurns.has(s.sessionId) || s.liveState === 'active_turn' ||
+    s.liveState === 'live_local' || s.liveState === 'live_external';
+  const liveItems = matched.filter(isLive);
+  const nonLive = matched.filter((s) => !isLive(s)).sort((a, b) =>
+    recencyScore(b) - recencyScore(a)
+  );
+  const capped = nonLive.slice(0, recentLimit);
+  if (
+    activeSessionId &&
+    !liveItems.some((s) => s.sessionId === activeSessionId) &&
+    !capped.some((s) => s.sessionId === activeSessionId)
+  ) {
+    const current = nonLive.find((s) => s.sessionId === activeSessionId);
+    if (current) capped.push(current);
+  }
+  return [...liveItems, ...capped];
 }

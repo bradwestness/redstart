@@ -213,8 +213,8 @@
   ],
   "filter_sort_cases": [
     {
-      "name": "all_default_excludes_archived_and_sorts_live_pinned_recency_id",
-      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "name": "all_excludes_archived_and_sorts_live_pinned_recency_id",
+      "filters": { "tab": "all", "host_id": null, "agent_id": null, "include_archived": false },
       "query": "",
       "snippets": {},
       "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a", "s-pinned-idle", "s-idle-old"],
@@ -223,14 +223,38 @@
       "expected_recent_ids": ["s-pinned-idle", "s-idle-old"]
     },
     {
-      "name": "live_tab_only_live_sessions_no_dividers",
-      "filters": { "tab": "live", "host_id": null, "agent_id": null, "include_archived": false },
+      "name": "recent_keeps_all_live_plus_most_recent_non_live_by_recency_and_active",
+      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "recent_limit": 1,
+      "active_session_id": "s-pinned-idle",
       "query": "",
       "snippets": {},
-      "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
-      "expected_show_dividers": false,
+      "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a", "s-idle-old", "s-pinned-idle"],
+      "expected_show_dividers": true,
       "expected_live_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
-      "expected_recent_ids": []
+      "expected_recent_ids": ["s-idle-old", "s-pinned-idle"]
+    },
+    {
+      "name": "recent_caps_non_live_when_not_searching",
+      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "recent_limit": 1,
+      "query": "",
+      "snippets": {},
+      "expected_ids": ["s-turn", "s-live-ext", "s-live-local-a", "s-idle-old"],
+      "expected_show_dividers": true,
+      "expected_live_ids": ["s-turn", "s-live-ext", "s-live-local-a"],
+      "expected_recent_ids": ["s-idle-old"]
+    },
+    {
+      "name": "recent_search_spans_all_matching_sessions_without_cap",
+      "filters": { "tab": "recent", "host_id": null, "agent_id": null, "include_archived": false },
+      "recent_limit": 1,
+      "query": "doc",
+      "snippets": {},
+      "expected_ids": ["s-pinned-idle"],
+      "expected_show_dividers": false,
+      "expected_live_ids": [],
+      "expected_recent_ids": ["s-pinned-idle"]
     },
     {
       "name": "pinned_with_archived_includes_archived_pinned",
@@ -244,7 +268,7 @@
     },
     {
       "name": "host_and_agent_filter",
-      "filters": { "tab": "recent", "host_id": "h-gpu", "agent_id": "qwen", "include_archived": false },
+      "filters": { "tab": "all", "host_id": "h-gpu", "agent_id": "qwen", "include_archived": false },
       "query": "",
       "snippets": {},
       "expected_ids": ["s-live-ext"],

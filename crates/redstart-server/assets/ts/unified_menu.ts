@@ -28,7 +28,6 @@ import {
   partitionUnifiedLiveRecent,
   readStoredUnifiedTab,
   resolveLocalSessionUpdatedAt,
-  sortUnifiedSessions,
   type UnifiedFilterTab,
   type UnifiedMenuFilters,
   type UnifiedRowRenderOptions,
@@ -249,16 +248,17 @@ export function renderUnifiedSessionsInto(list: HTMLElement): boolean {
     return false;
   }
   const query = state.searchQuery || ($<HTMLInputElement>('rs-search-input')?.value ?? '');
-  const merged = sortUnifiedSessions(overlayLocalLiveState(payload.sessions));
-  const matched = filterUnifiedSessions(merged, filters, query, state.searchSnippets);
+  const overlaid = overlayLocalLiveState(payload.sessions);
+  const matched = filterUnifiedSessions(overlaid, filters, query, state.searchSnippets, {
+    activeSessionId: state.sessionId,
+    activeAgentId: state.activeAgentId,
+  });
   const showHost = payload.has_multiple_hosts;
   const showAgent = payload.agents.length > 1 || state.agents.length > 1;
 
   const emptyCopy = query.trim()
-    ? 'No matching sessions.'
-    : (filters.tab === 'live'
-      ? 'No live sessions.'
-      : (filters.tab === 'pinned' ? 'No pinned sessions.' : 'No sessions yet.'));
+    ? (filters.tab === 'pinned' ? 'No matching pinned sessions.' : 'No matching sessions.')
+    : (filters.tab === 'pinned' ? 'No pinned sessions.' : 'No sessions yet.');
 
   const rowOpts = (item: UnifiedSessionRecord): UnifiedRowRenderOptions => ({
     isActive: Boolean(

@@ -9,24 +9,29 @@ use std::hash::BuildHasher;
 
 use serde::{Deserialize, Serialize};
 
+/// Default number of non-live sessions retained in the `Recent` tab (in addition to all live
+/// sessions and the currently active session).
+pub const DEFAULT_RECENT_NON_LIVE_LIMIT: usize = 5;
+
 /// Active filter tab in the unified multi-host session menu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnifiedFilterTab {
     #[default]
-    Live,
     Recent,
+    All,
     Pinned,
 }
 
 impl UnifiedFilterTab {
-    /// Parses a stored/wire tab value (`"recent"`, `"all"`, `"pinned"`, or defaults to `Live`).
+    /// Parses a stored/wire tab value (`"all"`, `"pinned"`, or defaults to `Recent`, including
+    /// migrating legacy `"live"` values to `Recent`).
     #[must_use]
     pub fn from_stored(raw: Option<&str>) -> Self {
         match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-            Some("recent" | "all") => Self::Recent,
+            Some("all") => Self::All,
             Some("pinned") => Self::Pinned,
-            _ => Self::Live,
+            _ => Self::Recent,
         }
     }
 
@@ -34,9 +39,27 @@ impl UnifiedFilterTab {
     #[must_use]
     pub const fn wire_value(self) -> &'static str {
         match self {
-            Self::Live => "live",
             Self::Recent => "recent",
+            Self::All => "all",
             Self::Pinned => "pinned",
+        }
+    }
+}
+
+/// Optional active-session context and recency cap applied when rendering the `Recent` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnifiedRecentContext<'a> {
+    pub active_session_id: Option<&'a str>,
+    pub active_agent_id: Option<&'a str>,
+    pub recent_limit: usize,
+}
+
+impl Default for UnifiedRecentContext<'_> {
+    fn default() -> Self {
+        Self {
+            active_session_id: None,
+            active_agent_id: None,
+            recent_limit: DEFAULT_RECENT_NON_LIVE_LIMIT,
         }
     }
 }
@@ -172,13 +195,32 @@ pub fn sort_unified_session_summaries(items: &mut [UnifiedSessionSummary]) {
 }
 
 /// Filters and sorts unified session summaries using the shared tab, host, agent, archived,
-/// full-text query, and local search-snippet rules.
+/// full-text query, and local search-snippet rules with default `Recent` tab capping.
 #[must_use]
 pub fn filter_and_sort_unified_sessions<S: BuildHasher>(
     items: &[UnifiedSessionSummary],
     filters: &UnifiedMenuFilters,
     raw_query: &str,
     search_snippets: Option<&HashMap<String, String, S>>,
+) -> Vec<UnifiedSessionSummary> {
+    filter_and_sort_unified_sessions_with_context(
+        items,
+        filters,
+        raw_query,
+        search_snippets,
+        UnifiedRecentContext::default(),
+    )
+}
+
+/// Filters and sorts unified session summaries with explicit `Recent`-tab context (preserving the
+/// active session even if idle/older than the top `recent_limit` non-live sessions).
+#[must_use]
+pub fn filter_and_sort_unified_sessions_with_context<S: BuildHasher>(
+    items: &[UnifiedSessionSummary],
+    filters: &UnifiedMenuFilters,
+    raw_query: &str,
+    search_snippets: Option<&HashMap<String, String, S>>,
+    ctx: UnifiedRecentContext<'_>,
 ) -> Vec<UnifiedSessionSummary> {
     let q = raw_query.trim().to_ascii_lowercase();
     let host_filter = filters.host_id.as_deref().filter(|s| !s.is_empty());
@@ -190,14 +232,8 @@ pub fn filter_and_sort_unified_sessions<S: BuildHasher>(
             if !filters.include_archived && item.archived {
                 return false;
             }
-            match filters.tab {
-                UnifiedFilterTab::Live
-                    if !is_session_live(item.has_active_turn, item.live_state.as_deref()) =>
-                {
-                    return false;
-                }
-                UnifiedFilterTab::Pinned if !item.pinned => return false,
-                _ => {}
+            if filters.tab == UnifiedFilterTab::Pinned && !item.pinned {
+                return false;
             }
             if let Some(hid) = host_filter
                 && item.host_id != hid
@@ -235,11 +271,56 @@ pub fn filter_and_sort_unified_sessions<S: BuildHasher>(
         .cloned()
         .collect();
 
+    if filters.tab == UnifiedFilterTab::Recent && q.is_empty() {
+        return select_recent_window(filtered, ctx);
+    }
+
     sort_unified_session_summaries(&mut filtered);
     filtered
 }
 
-/// Splits sorted unified sessions into Live and Recent sections for subtle dividers on `Recent`.
+fn select_recent_window(
+    items: Vec<UnifiedSessionSummary>,
+    ctx: UnifiedRecentContext<'_>,
+) -> Vec<UnifiedSessionSummary> {
+    let (mut live, mut non_live): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| is_session_live(item.has_active_turn, item.live_state.as_deref()));
+
+    sort_unified_session_summaries(&mut live);
+    non_live.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+
+    let active_session = ctx
+        .active_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let active_agent = ctx.active_agent_id.map(str::trim).filter(|s| !s.is_empty());
+    let extra_active = active_session.and_then(|sid| {
+        non_live
+            .iter()
+            .skip(ctx.recent_limit)
+            .find(|item| {
+                item.is_self
+                    && item.session_id == sid
+                    && active_agent
+                        .is_none_or(|aid| item.agent_id.is_empty() || item.agent_id == aid)
+            })
+            .cloned()
+    });
+    non_live.truncate(ctx.recent_limit);
+    if let Some(active_item) = extra_active {
+        non_live.push(active_item);
+    }
+
+    live.extend(non_live);
+    live
+}
+
+/// Splits sorted unified sessions into Live and Recent sections for subtle dividers on `Recent`/`All`.
 #[must_use]
 pub fn partition_unified_live_recent(
     items: &[UnifiedSessionSummary],
@@ -254,7 +335,9 @@ pub fn partition_unified_live_recent(
             recent.push(item.clone());
         }
     }
-    let show_dividers = tab == UnifiedFilterTab::Recent && !live.is_empty() && !recent.is_empty();
+    let show_dividers = matches!(tab, UnifiedFilterTab::Recent | UnifiedFilterTab::All)
+        && !live.is_empty()
+        && !recent.is_empty();
     UnifiedLiveRecentPartition {
         show_dividers,
         live,

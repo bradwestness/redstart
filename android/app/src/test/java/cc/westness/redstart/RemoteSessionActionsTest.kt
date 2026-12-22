@@ -70,7 +70,7 @@ class RemoteSessionActionsTest {
             RedstartTheme {
                 UnifiedSessionList(
                     sessions = listOf(localSession, remoteSession),
-                    filters = UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+                    filters = UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
                     selfHostId = "self",
                     hostErrors = emptyList(),
                     activeSessionId = "s-local",
@@ -357,7 +357,7 @@ class RemoteSessionActionsTest {
         val coordinator = RemoteSessionMetaCoordinator { _, _, _, _, _, _ ->
             postGates[postIdx++].await()
         }
-        val modals = RedstartModalState(UnifiedFilterTab.LIVE, coordinator)
+        val modals = RedstartModalState(UnifiedFilterTab.RECENT, coordinator)
         modals.unifiedSnapshot = makeSnap()
 
         // 1. Pre-mutation GET started before dispatch must be dropped after dispatch invalidates it.
@@ -424,7 +424,7 @@ class RemoteSessionActionsTest {
             }
         }
         hostGetStarted.await()
-        modals.resetForHostSwitch(UnifiedFilterTab.LIVE)
+        modals.resetForHostSwitch(UnifiedFilterTab.RECENT)
         hostGetGate.complete(makeSnap())
         hostFetchJob.await()
         assertNull(modals.unifiedSnapshot)

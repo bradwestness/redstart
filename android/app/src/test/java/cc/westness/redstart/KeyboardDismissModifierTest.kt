@@ -155,7 +155,7 @@ class KeyboardDismissModifierTest {
     fun collapsedDrawerSearchIsDisabledAndLiveTabHidesCachedRemoteHits() {
         var drawerOpen by mutableStateOf(false)
         var query by mutableStateOf("")
-        var filters by mutableStateOf(UnifiedFilterState(tab = UnifiedFilterTab.LIVE))
+        var filters by mutableStateOf(UnifiedFilterState(tab = UnifiedFilterTab.PINNED))
         val uuid = "3ab8c54b-d008-48d4-8867-111122223333"
         val fleet = FleetUiState(
             searchQuery = "let's check",
@@ -206,12 +206,19 @@ class KeyboardDismissModifierTest {
             }
         }
 
-        // On Live tab, cached historical remote search hits must NOT appear and raw UUID must never render.
-        composeRule.onNodeWithText("No matching live sessions.").assertExists()
+        // On Pinned tab, cached historical remote search hits must NOT appear and raw UUID must never render.
+        composeRule.onNodeWithText("No matching pinned sessions.").assertExists()
         composeRule.onNodeWithText(uuid).assertDoesNotExist()
         composeRule.onNodeWithText("bazzite · Cached").assertDoesNotExist()
 
-        // Switching to All tab shows remote search hits with formatted fallback title (never raw UUID).
+        // Switching to Recent tab shows remote search hits seamlessly with formatted fallback title (never raw UUID).
+        composeRule.runOnIdle { filters = filters.copy(tab = UnifiedFilterTab.RECENT) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("bazzite · Cached").assertExists()
+        composeRule.onNodeWithText("Untitled session").assertExists()
+        composeRule.onNodeWithText(uuid).assertDoesNotExist()
+
+        // Switching to All tab also shows remote search hits with formatted fallback title (never raw UUID).
         composeRule.runOnIdle { filters = filters.copy(tab = UnifiedFilterTab.ALL) }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("bazzite · Cached").assertExists()
@@ -238,7 +245,7 @@ class KeyboardDismissModifierTest {
         )
         val matched = UnifiedMenuLogic.filterSessions(
             sessions = listOf(selfLive),
-            filters = UnifiedFilterState(tab = UnifiedFilterTab.LIVE),
+            filters = UnifiedFilterState(tab = UnifiedFilterTab.RECENT),
             query = "let's check",
             searchSnippets = mapOf("s-live" to "…let's check the logs…"),
         )

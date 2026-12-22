@@ -23,7 +23,6 @@ import {
   formatUnifiedSessionTitle,
   isUnifiedSessionLive,
   partitionUnifiedLiveRecent,
-  sortUnifiedSessions,
   type UnifiedFilterTab,
   unifiedSessionLiveRank,
   type UnifiedSessionRecord,
@@ -75,6 +74,9 @@ interface UnifiedMenuFixture {
       agent_id: string | null;
       include_archived: boolean;
     };
+    recent_limit?: number;
+    active_session_id?: string | null;
+    active_agent_id?: string | null;
     query: string;
     snippets: Record<string, string>;
     expected_ids: string[];
@@ -227,18 +229,21 @@ Deno.test('golden contract: unified_menu_golden.json matches Web TS', () => {
   }));
 
   for (const c of fixture.filter_sort_cases) {
-    const filtered = sortUnifiedSessions(
-      filterUnifiedSessions(
-        records,
-        {
-          tab: c.filters.tab,
-          hostId: c.filters.host_id,
-          agentId: c.filters.agent_id,
-          includeArchived: c.filters.include_archived,
-        },
-        c.query,
-        c.snippets,
-      ),
+    const filtered = filterUnifiedSessions(
+      records,
+      {
+        tab: c.filters.tab,
+        hostId: c.filters.host_id,
+        agentId: c.filters.agent_id,
+        includeArchived: c.filters.include_archived,
+      },
+      c.query,
+      c.snippets,
+      {
+        recentLimit: c.recent_limit,
+        activeSessionId: c.active_session_id,
+        activeAgentId: c.active_agent_id,
+      },
     );
     assertEquals(
       filtered.map((s) => s.session_id),

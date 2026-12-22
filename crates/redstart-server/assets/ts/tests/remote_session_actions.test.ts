@@ -20,7 +20,7 @@ import {
 Deno.test('remote unified rows render pin/archive actions (without local-only actions) and proxy via /api/fleet/sessions/meta', async () => {
   resetAllClientState();
   resetUnifiedMenuForTest();
-  setUnifiedFilterTab('live');
+  setUnifiedFilterTab('recent');
   const listEl = makeMockEl('div', 'rs-session-list');
   const doc = makeMockDocument({ 'rs-session-list': listEl });
   const listDom = listEl as unknown as HTMLElement;

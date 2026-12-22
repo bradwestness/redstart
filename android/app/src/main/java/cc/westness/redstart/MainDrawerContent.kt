@@ -338,7 +338,14 @@ internal fun buildUnifiedDrawerSessions(
         val hostName = state.hostName.ifBlank { "This host" }
         state.sessions.map { s -> toLocalUnifiedSessionUi(state, s, hostId, hostName, activeLabel, nowSecs) }
     }
-    return UnifiedMenuLogic.filterSessions(base, filters, state.sessionSearchQuery, state.searchSnippets)
+    return UnifiedMenuLogic.filterSessions(
+        sessions = base,
+        filters = filters,
+        query = state.sessionSearchQuery,
+        searchSnippets = state.searchSnippets,
+        activeSessionId = state.sessionId,
+        activeAgentId = state.activeAgentId,
+    )
 }
 
 /**

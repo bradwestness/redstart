@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Main Session List `Recent | All | Pinned` Modalities (`redstart-protocol`, `redstart-core`, Web UI & Android):**
+  - Replaced the `Live`-only default sidebar/drawer tab with **`Recent`** (`Recent | All | Pinned`) so finished turns no longer vanish the moment an agent stops; `Recent` always shows all live sessions, the currently open session, plus the 5 most recently updated non-live sessions (ordered by recency), while **`All`** shows the full catalog and searching from `Recent` seamlessly spans all matching local and fleet sessions (migrating stored `"live"` preferences to `"recent"`) ([unified_menu.rs](crates/redstart-protocol/src/unified_menu.rs), [unified_menu.rs](crates/redstart-core/src/domain/unified_menu.rs), [web.rs](crates/redstart-server/src/web.rs), [unified_menu_logic.ts](crates/redstart-server/assets/ts/unified_menu_logic.ts), [unified_menu.ts](crates/redstart-server/assets/ts/unified_menu.ts), [UnifiedDrawerContent.kt](android/app/src/main/java/cc/westness/redstart/UnifiedDrawerContent.kt), [UnifiedMenuModels.kt](android/app/src/main/java/cc/westness/redstart/UnifiedMenuModels.kt)).
+
 ### Fixed
 - **Agent Hub Clarity & Rolling-Session De-Duplication (`redstart-server`, Web UI & Android):**
   - Folded in-flight single-turn `agent_runs` (live tool/step preview and `run_id`) directly onto their parent `Session` card and hid ordinary completed/cancelled single-turn history from the tree, eliminating duplicate `Live` rows, 10-lane parallel rail clutter on rolling sessions, and cloned session-wide telemetry on child tasks ([agent_hub.rs](crates/redstart-server/src/agent_hub.rs), [agent_hub_runs.rs](crates/redstart-server/src/agent_hub_runs.rs), [agent_hub_tree.rs](crates/redstart-server/tests/agent_hub_tree.rs)).

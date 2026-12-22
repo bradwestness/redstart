@@ -105,12 +105,13 @@ export function respondPermission(
 }
 
 export function setSessionFilter(filterName: string): void {
-  state.filter = filterName;
-  if (filterName === 'recent' || filterName === 'live' || filterName === 'pinned') {
-    unifiedMenu.setUnifiedFilterTab(filterName);
+  const normalized = filterName === 'live' ? 'recent' : filterName;
+  state.filter = normalized;
+  if (normalized === 'recent' || normalized === 'all' || normalized === 'pinned') {
+    unifiedMenu.setUnifiedFilterTab(normalized);
   }
   $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip[data-filter]').forEach((c) => {
-    c.classList.toggle('active', c.dataset.filter === filterName);
+    c.classList.toggle('active', c.dataset.filter === normalized);
   });
   renderSessions();
 }
@@ -262,12 +263,16 @@ export function renderSessions(): void {
     })
     .map((x) => x.s);
 
-  const isCappedRecent = !q && state.filter === 'recent' && matched.length > RECENT_SESSION_LIMIT;
-  const visible = isCappedRecent ? matched.slice(0, RECENT_SESSION_LIMIT) : matched;
-  if (isCappedRecent && state.sessionId && !visible.some((s) => s.sessionId === state.sessionId)) {
-    const current = matched.find((s) => s.sessionId === state.sessionId);
-    if (current) visible.push(current);
-  }
+  const visible = !q && state.filter === 'recent'
+    ? badges.selectLegacyRecentSessions(
+      matched,
+      state.sessionId,
+      state.activeTurns,
+      sessionRecencyScore,
+      RECENT_SESSION_LIMIT,
+    )
+    : matched;
+  const isCappedRecent = !q && state.filter === 'recent' && visible.length < matched.length;
 
   if (!visible.length) {
     const emptyMsg = badges.legacySessionEmptyMessage(state.filter, Boolean(q));
