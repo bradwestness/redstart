@@ -1,26 +1,41 @@
 /**
- * Sandboxed Virtual Browser session & E2EE WebSocket controller.
+ * Sandboxed Virtual Browser bottom-pane / full-screen E2EE WebSocket controller
+ * (behaves consistently with Private Shell `#rs-pty-pane`).
  */
 import * as api from '@rs/api';
 import { $, getBasePrefix, getToken } from '@rs/dom';
 import { isSecurePtyContext } from '@rs/pty_crypto';
+import { hidePrivateShell } from '@rs/pty_terminal';
 import { showTransientNotice } from '@rs/state';
 import {
   createVdisplayHandshake,
   type DisplayControlMode,
   finishVdisplayHandshake,
+  parseVdisplayServerHello,
   validateSandboxUrl,
   VDISPLAY_PROTOCOL_VERSION,
   type VdisplayCipher,
-  type VdisplayServerHello,
   videoFormatMime,
   type VirtualDisplayFrame,
   type VirtualDisplaySessionSummary,
 } from '@rs/vdisplay_crypto';
 import {
+  applySavedVdisplayPaneHeight,
+  bindVdisplayControls,
+  bindVdisplayShortcut,
+  dismissMobileShellDrawers,
+  fitVdisplayCanvasToStage,
+  hideVdisplayPaneElement,
+  isVdisplayPaneVisible,
+  paneEl,
+  registerHideVirtualBrowser,
+  resetVdisplayPaneForTest,
+  syncVdisplayLiveButton,
+} from '@rs/vdisplay_pane';
+import {
   bindCanvasInteraction,
+  clearReticle,
   createVideoFrameCoalescer,
-  dialogEl,
   populateSelector,
   setEmptyState,
   showReticle,
@@ -48,70 +63,40 @@ let activeWs: WebSocket | null = null;
 let activeCipher: VdisplayCipher | null = null;
 let activeSummary: VirtualDisplaySessionSummary | null = null;
 let activeCoalescer: VideoFrameCoalescer | null = null;
+let knownHostSessionCount = 0;
+let hostCountSeq = 0;
 let sendChain: Promise<void> = Promise.resolve();
 let connectEpoch = 0;
-let dialogGen = 0;
+let sessionGen = 0;
+let sessionActive = false;
+let launchInFlight = false;
 
-function isDialogStillActive(expectedGen: number): boolean {
-  return expectedGen === dialogGen && Boolean(dialogEl()?.open);
-}
-
-function isSessionSummary(val: unknown): val is VirtualDisplaySessionSummary {
-  if (!val || typeof val !== 'object') return false;
-  return (
-    'id' in val && typeof val.id === 'string' &&
-    'url' in val && typeof val.url === 'string' &&
-    'control_mode' in val && typeof val.control_mode === 'string'
+const isSessionStillActive = (expectedGen: number): boolean =>
+  expectedGen === sessionGen && sessionActive;
+const hasOpenStream = (): boolean => Boolean(activeWs && activeWs.readyState === WebSocket.OPEN);
+const hasActiveOrPendingStream = (): boolean =>
+  Boolean(
+    activeWs &&
+      (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING),
   );
+
+function updateLiveIndicator(): void {
+  syncVdisplayLiveButton(hasActiveOrPendingStream() || knownHostSessionCount > 0);
 }
 
-function parseServerHello(raw: string): VdisplayServerHello | { type: 'error'; message: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('Malformed virtual display handshake JSON');
-  }
-  if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
-    throw new Error('Invalid virtual display handshake payload');
-  }
-  if (parsed.type === 'error') {
-    const message = 'message' in parsed && typeof parsed.message === 'string'
-      ? parsed.message
-      : 'Handshake rejected';
-    return { type: 'error', message };
-  }
-  if (
-    parsed.type !== 'server_hello' ||
-    !('v' in parsed) || parsed.v !== VDISPLAY_PROTOCOL_VERSION ||
-    !('pub_key' in parsed) || typeof parsed.pub_key !== 'string' ||
-    !('salt' in parsed) || typeof parsed.salt !== 'string' ||
-    !('fingerprint' in parsed) || typeof parsed.fingerprint !== 'string' ||
-    !('session' in parsed) || !isSessionSummary(parsed.session)
-  ) {
-    throw new Error('Invalid or unsupported virtual display server_hello');
-  }
-  return {
-    type: 'server_hello',
-    v: parsed.v,
-    pub_key: parsed.pub_key,
-    salt: parsed.salt,
-    fingerprint: parsed.fingerprint,
-    session: parsed.session,
-  };
+function applyHostSessionCount(seq: number, count: number): void {
+  if (seq !== hostCountSeq) return;
+  knownHostSessionCount = count;
+  updateLiveIndicator();
 }
 
-function disconnectStream(): void {
+function clearStreamRefs(): void {
   connectEpoch += 1;
   sendChain = Promise.resolve();
   activeCoalescer?.clear();
   activeCoalescer = null;
-  if (activeWs) {
-    try {
-      activeWs.close();
-    } catch { /* ignore */ }
-    activeWs = null;
-  }
+  clearReticle();
+  activeWs = null;
   if (activeCipher) {
     activeCipher.destroy();
     activeCipher = null;
@@ -120,12 +105,45 @@ function disconnectStream(): void {
   updateModeUi(null);
   const fp = $('rs-vdisplay-fp');
   if (fp) fp.textContent = 'E2EE';
+  updateLiveIndicator();
+}
+
+function disconnectStream(): void {
+  const prevWs = activeWs;
+  clearStreamRefs();
+  if (prevWs) {
+    try {
+      prevWs.close();
+    } catch { /* ignore */ }
+  }
 }
 
 export function resetVdisplayForTest(): void {
-  dialogGen += 1;
+  sessionGen += 1;
+  hostCountSeq += 1;
+  sessionActive = false;
+  launchInFlight = false;
+  knownHostSessionCount = 0;
   disconnectStream();
-  activeSummary = null;
+  hideVdisplayPaneElement();
+  resetVdisplayPaneForTest();
+}
+
+export function hideVirtualBrowserPane(): void {
+  if (!hasOpenStream()) {
+    sessionGen += 1;
+    sessionActive = false;
+    disconnectStream();
+  }
+  hideVdisplayPaneElement();
+  updateLiveIndicator();
+}
+
+export function closeVirtualBrowser(): void {
+  sessionGen += 1;
+  sessionActive = false;
+  disconnectStream();
+  hideVdisplayPaneElement();
 }
 
 function queueEncryptedFrame(frame: VirtualDisplayFrame): void {
@@ -148,35 +166,49 @@ function buildVdisplayWsUrl(): string {
   return url.toString();
 }
 
-async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen): Promise<void> {
+function showInsecureContextState(): void {
+  setEmptyState(
+    true,
+    'Secure Context Required',
+    'Virtual Browser E2EE requires HTTPS/WSS (Tailscale HTTPS) or local loopback.',
+    false,
+  );
+}
+
+async function attachToDisplay(displayId: string, expectedSessionGen = sessionGen): Promise<void> {
   disconnectStream();
-  if (!isDialogStillActive(expectedDialogGen)) return;
-  if (!isSecurePtyContext()) {
-    setEmptyState(
-      true,
-      'Secure Context Required',
-      'Virtual Browser E2EE requires HTTPS/WSS (Tailscale HTTPS) or local loopback.',
-    );
-    return;
-  }
+  if (!isSessionStillActive(expectedSessionGen)) return;
+  if (!isSecurePtyContext()) return showInsecureContextState();
   const myEpoch = ++connectEpoch;
   setEmptyState(true, 'Connecting E2EE stream…', 'Establishing P-256 ECDH + AES-256-GCM viewport.');
 
-  const kp = await createVdisplayHandshake();
-  if (myEpoch !== connectEpoch || !isDialogStillActive(expectedDialogGen)) return;
+  let kp: Awaited<ReturnType<typeof createVdisplayHandshake>>;
+  let ws: WebSocket;
+  try {
+    kp = await createVdisplayHandshake();
+    if (myEpoch !== connectEpoch || !isSessionStillActive(expectedSessionGen)) return;
+    ws = new WebSocket(buildVdisplayWsUrl());
+  } catch (err) {
+    if (myEpoch !== connectEpoch || !isSessionStillActive(expectedSessionGen)) return;
+    const msg = err instanceof Error ? err.message : 'Could not connect E2EE stream';
+    setEmptyState(true, 'Connection failed', msg);
+    showTransientNotice(`Virtual Browser: ${msg}`);
+    return;
+  }
 
-  const ws = new WebSocket(buildVdisplayWsUrl());
   ws.binaryType = 'arraybuffer';
   activeWs = ws;
+  updateLiveIndicator();
   let handshaken = false;
   let recvChain: Promise<void> = Promise.resolve();
   const isStreamCurrent = (): boolean =>
-    myEpoch === connectEpoch && isDialogStillActive(expectedDialogGen);
+    myEpoch === connectEpoch && isSessionStillActive(expectedSessionGen);
   const frameCoalescer = createVideoFrameCoalescer(isStreamCurrent);
   activeCoalescer = frameCoalescer;
 
   ws.onopen = () => {
-    if (myEpoch !== connectEpoch || !isDialogStillActive(expectedDialogGen)) return;
+    if (!isStreamCurrent()) return;
+    updateLiveIndicator();
     ws.send(JSON.stringify({
       type: 'client_hello',
       v: VDISPLAY_PROTOCOL_VERSION,
@@ -189,12 +221,12 @@ async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen)
   };
 
   const handleInboundMessage = async (ev: MessageEvent): Promise<void> => {
-    if (myEpoch !== connectEpoch || !isDialogStillActive(expectedDialogGen)) return;
+    if (!isStreamCurrent()) return;
     if (!handshaken) {
       if (typeof ev.data !== 'string') {
         throw new Error('Unexpected binary frame before E2EE handshake completed');
       }
-      const parsed = parseServerHello(ev.data);
+      const parsed = parseVdisplayServerHello(ev.data);
       if (parsed.type === 'error') {
         showTransientNotice(`Virtual Browser: ${parsed.message}`);
         disconnectStream();
@@ -207,10 +239,7 @@ async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen)
         parsed.pub_key,
         parsed.salt,
       );
-      if (myEpoch !== connectEpoch || !isDialogStillActive(expectedDialogGen)) {
-        cipher.destroy();
-        return;
-      }
+      if (!isStreamCurrent()) return cipher.destroy();
       if (fingerprint !== parsed.fingerprint) {
         cipher.destroy();
         disconnectStream();
@@ -223,6 +252,7 @@ async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen)
       const fpEl = $('rs-vdisplay-fp');
       if (fpEl) fpEl.textContent = `E2EE ${fingerprint}`;
       updateModeUi(activeSummary);
+      updateLiveIndicator();
       return;
     }
 
@@ -247,8 +277,8 @@ async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen)
       } else if (frame.kind === 'closed') {
         disconnectStream();
         setEmptyState(true, 'Browser Closed', frame.reason);
-        if (isDialogStillActive(expectedDialogGen)) {
-          void refreshSessionsList(false, undefined, expectedDialogGen);
+        if (isSessionStillActive(expectedSessionGen)) {
+          void refreshSessionsList(false, undefined, expectedSessionGen);
         }
       }
     }
@@ -268,40 +298,40 @@ async function attachToDisplay(displayId: string, expectedDialogGen = dialogGen)
 
   ws.onclose = () => {
     if (myEpoch !== connectEpoch) return;
-    connectEpoch += 1;
-    sendChain = Promise.resolve();
     frameCoalescer.clear();
-    if (activeCoalescer === frameCoalescer) activeCoalescer = null;
-    activeWs = null;
-    if (activeCipher) {
-      activeCipher.destroy();
-      activeCipher = null;
-    }
-    activeSummary = null;
-    updateModeUi(null);
-    const fp = $('rs-vdisplay-fp');
-    if (fp) fp.textContent = 'E2EE';
-    if (isDialogStillActive(expectedDialogGen)) {
-      setEmptyState(true, 'Disconnected', 'Virtual Browser stream disconnected.');
+    clearStreamRefs();
+    if (isSessionStillActive(expectedSessionGen)) {
+      if (!isVdisplayPaneVisible()) sessionActive = false;
+      else setEmptyState(true, 'Disconnected', 'Virtual Browser stream disconnected.');
     }
   };
+}
+
+async function probeHostSessionsForBadge(): Promise<void> {
+  const mySeq = ++hostCountSeq;
+  try {
+    const resp = await api.apiGet<DisplayListResponse>('/api/vdisplay/sessions');
+    applyHostSessionCount(mySeq, resp.sessions?.length ?? 0);
+  } catch { /* ignore background probe errors */ }
 }
 
 async function refreshSessionsList(
   autoAttach: boolean,
   preferId?: string,
-  expectedDialogGen = dialogGen,
+  expectedSessionGen = sessionGen,
 ): Promise<void> {
+  const mySeq = ++hostCountSeq;
   try {
     const resp = await api.apiGet<DisplayListResponse>('/api/vdisplay/sessions');
-    if (!isDialogStillActive(expectedDialogGen)) return;
     const sessions = resp.sessions ?? [];
+    applyHostSessionCount(mySeq, sessions.length);
+    if (!isSessionStillActive(expectedSessionGen)) return;
     const target = preferId
       ? sessions.find((s) => s.id === preferId)
       : sessions[sessions.length - 1];
     populateSelector(sessions, target?.id);
     if (autoAttach && target) {
-      await attachToDisplay(target.id, expectedDialogGen);
+      await attachToDisplay(target.id, expectedSessionGen);
     } else if (!target) {
       activeSummary = null;
       updateModeUi(null);
@@ -311,10 +341,11 @@ async function refreshSessionsList(
         resp.browser_available
           ? 'Launch an isolated headless sandbox browser. It never touches your real display, cookies, or input devices.'
           : 'Install Chrome, Chromium, Brave, or Edge on the host (or set REDSTART_BROWSER_BIN) to enable Virtual Browser.',
+        resp.browser_available,
       );
     }
   } catch (err) {
-    if (!isDialogStillActive(expectedDialogGen)) return;
+    if (!isSessionStillActive(expectedSessionGen)) return;
     setEmptyState(
       true,
       'Unavailable',
@@ -324,35 +355,58 @@ async function refreshSessionsList(
 }
 
 async function launchNewBrowser(initialUrl?: string): Promise<void> {
-  const myDialogGen = dialogGen;
-  if (!isDialogStillActive(myDialogGen)) return;
+  if (!isSecurePtyContext()) return showInsecureContextState();
+  if (launchInFlight) return;
+  const mySessionGen = ++sessionGen;
+  sessionActive = true;
+  launchInFlight = true;
   setEmptyState(true, 'Launching sandboxed browser…', 'Starting isolated headless profile.');
   try {
     const created = await api.apiPost<VirtualDisplaySessionSummary>('/api/vdisplay/sessions', {
       url: initialUrl || 'about:blank',
       control_mode: 'human_control',
     });
-    if (!isDialogStillActive(myDialogGen)) return;
+    if (!isSessionStillActive(mySessionGen)) return;
     if (!created) throw new Error('Empty response creating virtual browser');
-    await refreshSessionsList(false, created.id, myDialogGen);
-    if (!isDialogStillActive(myDialogGen)) return;
-    await attachToDisplay(created.id, myDialogGen);
+    await refreshSessionsList(false, created.id, mySessionGen);
+    if (!isSessionStillActive(mySessionGen)) return;
+    await attachToDisplay(created.id, mySessionGen);
   } catch (err) {
-    if (!isDialogStillActive(myDialogGen)) return;
+    if (!isSessionStillActive(mySessionGen)) return;
     setEmptyState(
       true,
       'Launch Failed',
       err instanceof Error ? err.message : 'Could not launch virtual browser',
     );
+  } finally {
+    launchInFlight = false;
   }
 }
 
 export async function openVirtualBrowserDialog(preferDisplayId?: string): Promise<void> {
-  const dlg = dialogEl();
-  if (!dlg) return;
-  const myDialogGen = ++dialogGen;
-  if (!dlg.open) dlg.showModal();
-  await refreshSessionsList(true, preferDisplayId, myDialogGen);
+  const pane = paneEl();
+  if (!pane) return;
+  dismissMobileShellDrawers();
+  hidePrivateShell();
+  const wasActive = sessionActive;
+  sessionActive = true;
+  if (pane.hidden) {
+    applySavedVdisplayPaneHeight(pane);
+    pane.hidden = false;
+  }
+  fitVdisplayCanvasToStage();
+  if (!isSecurePtyContext()) {
+    disconnectStream();
+    return showInsecureContextState();
+  }
+  if (
+    wasActive && hasActiveOrPendingStream() &&
+    (!preferDisplayId || activeSummary?.id === preferDisplayId)
+  ) {
+    return;
+  }
+  const mySessionGen = ++sessionGen;
+  await refreshSessionsList(true, preferDisplayId, mySessionGen);
 }
 
 function sendControl(mode: DisplayControlMode): void {
@@ -364,11 +418,16 @@ export function handleVdisplayPhoneAction(
   showToast: ToastFn,
 ): boolean {
   if (params.action === 'vdisplay_changed') {
-    if (dialogEl()?.open) void refreshSessionsList(!activeWs);
+    if (sessionActive) {
+      void refreshSessionsList(isVdisplayPaneVisible() && !activeWs, activeSummary?.id);
+    } else {
+      void probeHostSessionsForBadge();
+    }
     return true;
   }
   if (params.action === 'notify' && typeof params.display_id === 'string' && params.display_id) {
     const displayId = params.display_id;
+    void probeHostSessionsForBadge();
     showToast({
       icon: 'eye',
       title: typeof params.title === 'string' ? params.title : 'Virtual Browser Needs You',
@@ -382,69 +441,36 @@ export function handleVdisplayPhoneAction(
 }
 
 export function bindVirtualDisplay(): void {
-  const btn = $('rs-vdisplay-btn');
-  if (btn) btn.onclick = () => void openVirtualBrowserDialog();
-
-  const dlg = dialogEl();
-  const closeBtn = $('rs-vdisplay-modal-close');
-  if (closeBtn) closeBtn.onclick = () => dlg?.close();
-  dlg?.addEventListener('close', () => {
-    dialogGen += 1;
-    disconnectStream();
-  });
-
-  const newBtn = $('rs-vdisplay-new-btn');
-  if (newBtn) newBtn.onclick = () => void launchNewBrowser();
-  const launchCta = $('rs-vdisplay-launch-cta');
-  if (launchCta) launchCta.onclick = () => void launchNewBrowser();
-
-  const sel = $<HTMLSelectElement>('rs-vdisplay-select');
-  if (sel) sel.onchange = () => sel.value && void attachToDisplay(sel.value, dialogGen);
-
-  const takeBtn = $('rs-vdisplay-take-btn');
-  if (takeBtn) takeBtn.onclick = () => sendControl('human_control');
-  const pauseBtn = $('rs-vdisplay-pause-btn');
-  if (pauseBtn) pauseBtn.onclick = () => sendControl('paused');
-  const handbackBtn = $('rs-vdisplay-handback-btn');
-  if (handbackBtn) handbackBtn.onclick = () => sendControl('agent_autonomous');
-
-  const killBtn = $('rs-vdisplay-kill-btn');
-  if (killBtn) {
-    killBtn.onclick = async () => {
+  registerHideVirtualBrowser(hideVirtualBrowserPane);
+  bindVdisplayControls(paneEl(), {
+    onOpen: () => void openVirtualBrowserDialog(),
+    onHide: () => hideVirtualBrowserPane(),
+    onClose: () => closeVirtualBrowser(),
+    onNew: () => void launchNewBrowser(),
+    onSelect: (id) => {
+      const mySessionGen = ++sessionGen;
+      void attachToDisplay(id, mySessionGen);
+    },
+    onControl: (mode) => sendControl(mode),
+    onKill: () => {
       if (!activeSummary) return;
-      const myDialogGen = dialogGen;
+      const mySessionGen = ++sessionGen;
       const id = activeSummary.id;
       disconnectStream();
-      try {
-        await fetch(`${getBasePrefix()}/api/vdisplay/sessions/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: api.authHeaders(),
-        });
-      } catch { /* ignore */ }
-      if (!isDialogStillActive(myDialogGen)) return;
-      await refreshSessionsList(true, undefined, myDialogGen);
-    };
-  }
-
-  for (
-    const [id, direction] of [
-      ['rs-vdisplay-back', 'back'],
-      ['rs-vdisplay-fwd', 'forward'],
-      ['rs-vdisplay-reload', 'reload'],
-    ] as const
-  ) {
-    const el = $(id);
-    if (el) {
-      el.onclick = () =>
-        queueEncryptedFrame({ kind: 'input', event: { kind: 'history', direction } });
-    }
-  }
-
-  const urlForm = $<HTMLFormElement>('rs-vdisplay-url-form');
-  if (urlForm) {
-    urlForm.onsubmit = (ev: SubmitEvent) => {
-      ev.preventDefault();
-      const raw = $<HTMLInputElement>('rs-vdisplay-url')?.value.trim() ?? '';
+      void fetch(`${getBasePrefix()}/api/vdisplay/sessions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: api.authHeaders(),
+      }).catch(() => {/* ignore */}).finally(() => {
+        if (isSessionStillActive(mySessionGen)) {
+          void refreshSessionsList(isVdisplayPaneVisible(), undefined, mySessionGen);
+        } else {
+          void probeHostSessionsForBadge();
+        }
+      });
+    },
+    onHistory: (direction) =>
+      queueEncryptedFrame({ kind: 'input', event: { kind: 'history', direction } }),
+    onSubmitUrl: (raw) => {
       const withScheme = /^https?:\/\//i.test(raw) || raw.toLowerCase() === 'about:blank'
         ? raw
         : `https://${raw}`;
@@ -456,15 +482,13 @@ export function bindVirtualDisplay(): void {
       if (!activeSummary) return void launchNewBrowser(safe);
       if (activeSummary.control_mode !== 'human_control') sendControl('human_control');
       queueEncryptedFrame({ kind: 'input', event: { kind: 'navigate', url: safe } });
-    };
-  }
+    },
+  });
 
   bindCanvasInteraction(() => activeSummary, queueEncryptedFrame);
-
-  document.addEventListener('keydown', (ev) => {
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'b') {
-      ev.preventDefault();
-      void openVirtualBrowserDialog();
-    }
+  bindVdisplayShortcut(() => {
+    if (isVdisplayPaneVisible()) hideVirtualBrowserPane();
+    else void openVirtualBrowserDialog();
   });
+  if (isSecurePtyContext()) void probeHostSessionsForBadge();
 }

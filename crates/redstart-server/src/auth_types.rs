@@ -395,15 +395,11 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         }
         "homelab_op" | "expose_preview" | "homelab_services" | "gpu_processes"
         | "watch_threshold" => CapabilitySet::HOST_OPS,
-        "desktop_list"
-        | "desktop_open_url"
-        | "desktop_screenshot"
-        | "desktop_click"
-        | "desktop_type"
-        | "desktop_scroll"
-        | "desktop_key"
-        | "desktop_request_human_takeover"
-        | "desktop_close" => CapabilitySet::DESKTOP,
+        "desktop_list" | "desktop_open_url" | "desktop_screenshot" | "desktop_click"
+        | "desktop_type" | "desktop_scroll" | "desktop_key" | "desktop_close" => {
+            CapabilitySet::DESKTOP
+        }
+        "desktop_request_human_takeover" => CapabilitySet::DESKTOP.union(CapabilitySet::SESSIONS),
         "run_matrix_verify" => CapabilitySet::FLEET_EXEC
             .union(CapabilitySet::WORKSPACE)
             .union(CapabilitySet::HOST_OPS),

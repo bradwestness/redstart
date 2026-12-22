@@ -349,6 +349,15 @@ fn desktop_capability_is_isolated_from_sandbox_and_host_peer_defaults() {
         })),
         CapabilitySet::DESKTOP
     );
+    assert_eq!(
+        required_capability_for_mcp_payload(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "desktop_request_human_takeover", "arguments": {} }
+        })),
+        CapabilitySet::DESKTOP.union(CapabilitySet::SESSIONS)
+    );
 }
 
 #[test]
@@ -358,7 +367,11 @@ fn web_ui_renders_vdisplay_button_dialog_and_lucide_controls() {
     for css in [
         "#rs-vdisplay-btn",
         "#rs-vdisplay-btn svg",
-        "#rs-vdisplay-dialog",
+        "#rs-vdisplay-pane",
+        "#rs-vdisplay-resizer",
+        "#rs-vdisplay-hide-btn",
+        "#rs-vdisplay-max-btn",
+        "#rs-vdisplay-close-btn",
         "#rs-vdisplay-canvas",
         "#rs-vdisplay-reticle",
         "#rs-vdisplay-url-form",

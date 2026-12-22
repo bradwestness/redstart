@@ -25,6 +25,7 @@ import {
   encodeVdisplayFrame,
   MAX_VDISPLAY_PLAINTEXT_BYTES,
   MAX_VDISPLAY_WIRE_FRAME_BYTES,
+  VDISPLAY_PROTOCOL_VERSION,
   type VirtualDisplayFrame,
   type VirtualDisplaySessionSummary,
 } from '@rs/vdisplay_frames';
@@ -55,6 +56,53 @@ export interface VdisplayServerHello {
   salt: string;
   fingerprint: string;
   session: VirtualDisplaySessionSummary;
+}
+
+function isSessionSummary(val: unknown): val is VirtualDisplaySessionSummary {
+  if (!val || typeof val !== 'object') return false;
+  return (
+    'id' in val && typeof val.id === 'string' &&
+    'url' in val && typeof val.url === 'string' &&
+    'control_mode' in val && typeof val.control_mode === 'string'
+  );
+}
+
+export function parseVdisplayServerHello(
+  raw: string,
+): VdisplayServerHello | { type: 'error'; message: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Malformed virtual display handshake JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
+    throw new Error('Invalid virtual display handshake payload');
+  }
+  if (parsed.type === 'error') {
+    const message = 'message' in parsed && typeof parsed.message === 'string'
+      ? parsed.message
+      : 'Handshake rejected';
+    return { type: 'error', message };
+  }
+  if (
+    parsed.type !== 'server_hello' ||
+    !('v' in parsed) || parsed.v !== VDISPLAY_PROTOCOL_VERSION ||
+    !('pub_key' in parsed) || typeof parsed.pub_key !== 'string' ||
+    !('salt' in parsed) || typeof parsed.salt !== 'string' ||
+    !('fingerprint' in parsed) || typeof parsed.fingerprint !== 'string' ||
+    !('session' in parsed) || !isSessionSummary(parsed.session)
+  ) {
+    throw new Error('Invalid or unsupported virtual display server_hello');
+  }
+  return {
+    type: 'server_hello',
+    v: parsed.v,
+    pub_key: parsed.pub_key,
+    salt: parsed.salt,
+    fingerprint: parsed.fingerprint,
+    session: parsed.session,
+  };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

@@ -137,6 +137,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "vdisplay",
     "vdisplay_crypto",
     "vdisplay_frames",
+    "vdisplay_pane",
     "vdisplay_view",
     "viewer",
     "voice",

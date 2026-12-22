@@ -274,6 +274,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                         }
                         (crate::web_pty_dialog::render_pty_pane(&assets.xterm_css, &assets.xterm_js, &assets.xterm_fit_js))
+                        (crate::web_vdisplay_dialog::render_vdisplay_pane())
                     }
 
                     // Right Workspace Inspector Pane (Changes, History & Host rendered as HTMX Maud partials)
@@ -289,22 +290,10 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                             }
                         }
                         div class="rs-inspector-actions" role="toolbar" aria-label="Workspace actions" {
-                            button type="button" class="rs-inspector-action-btn" id="rs-handoff-btn" title="Continue this session with another agent in this workspace" {
-                                (lucide(ICON_BOT, 13))
-                                span { "Switch agent" }
-                            }
-                            button type="button" class="rs-inspector-action-btn" id="rs-teleport-btn" title="Copy worktree and continue on another host" {
-                                (lucide(ICON_MONITOR_UP, 13))
-                                span { "Move to host" }
-                            }
-                            button type="button" class="rs-inspector-action-btn" id="rs-matrix-btn" title="Run build and test checks across hosts" {
-                                (lucide(ICON_LAYERS, 13))
-                                span { "Cross-OS verify" }
-                            }
-                            button type="button" class="rs-inspector-action-btn" id="rs-pty-btn" title="Open end-to-end encrypted, agent-blind Private Shell" {
-                                (lucide(crate::web_pty_dialog::ICON_TERMINAL, 13))
-                                span { "Private Shell" }
-                            }
+                            (render_ws_action("rs-handoff-btn", "Continue this session with another agent in this workspace", ICON_BOT, "Switch agent"))
+                            (render_ws_action("rs-teleport-btn", "Copy worktree and continue on another host", ICON_MONITOR_UP, "Move to host"))
+                            (render_ws_action("rs-matrix-btn", "Run build and test checks across hosts", ICON_LAYERS, "Cross-OS verify"))
+                            (render_ws_action("rs-pty-btn", "Open end-to-end encrypted, agent-blind Private Shell", crate::web_pty_dialog::ICON_TERMINAL, "Private Shell"))
                             (crate::web_vdisplay_dialog::render_vdisplay_action_btn())
                         }
                         div class="rs-chips rs-inspector-tabs" id="rs-inspector-tabs" {
@@ -334,6 +323,15 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 (render_dialogs(&favicon_href, &schedules_post_url, base_prefix))
                 script type="module" src=(assets.entry_module_js) {}
             }
+        }
+    }
+}
+
+fn render_ws_action(id: &str, title: &str, icon: &str, label: &str) -> Markup {
+    html! {
+        button type="button" class="rs-inspector-action-btn" id=(id) title=(title) {
+            (lucide(icon, 13))
+            span { (label) }
         }
     }
 }
@@ -479,7 +477,6 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         (crate::web_fleet_partial::render_fleet_dialog(base_prefix))
         (crate::web_teleport_dialogs::render_teleport_and_matrix_dialogs())
         (crate::web_agent_hub_partial::render_agent_hub_dialog())
-        (crate::web_vdisplay_dialog::render_vdisplay_dialog())
         dialog id="rs-viewer-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" {
                 header class="rs-viewer-hdr" {
