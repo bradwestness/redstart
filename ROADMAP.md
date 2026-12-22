@@ -2,6 +2,15 @@
 
 This is a living, prioritized roadmap organized into **Now / Next / Later** by impact, designed to leverage the full **Agent Client Protocol (ACP)** surface area across Web UI and Android. Completed work moves off this roadmap and into [`CHANGELOG.md`](CHANGELOG.md).
 
+## Now
+
+- **Sandboxed Virtual Display, Live Feed & Guarded Computer Use (`redstart-protocol`, `redstart-server`, `redstart-core`, Web UI & Android)** — Tailscale-native, zero-cloud-relay GUI automation and live remote viewing centralized in the shared Rust core so Web and Android clients stay thin:
+  - **Shared Protocol & E2EE Viewport Streaming (`redstart-protocol` + `redstart-core`):** Define canonical encrypted binary frame types (reusing Private Shell's `P-256 ECDH + AES-256-GCM` channel pattern) for adaptive screen-frame streaming, pointer/scroll/keyboard input events, live agent target-reticle overlays, and control-state handoff (`watching` / `agent_driving` / `human_control` / `paused`), exported to Web and Android via `redstart-core` UniFFI.
+  - **Sandboxed Virtual Display & Headless Browser Backend First (`redstart-server`):** Run an isolated virtual Wayland/browser display per session on the host (works even on headless servers like `gpu-box`) so agents never hijack the user's physical cursor/keyboard or touch personal desktop windows.
+  - **Live Feed & One-Tap Human Takeover (Web UI & Android):** Stream the virtual display live inside a dockable Web viewport and Android sheet with virtual trackpad/tap-to-click + keyboard input, a persistent 1-tap **Pause / Take Control** kill switch, and seamless `wait_for_human` handoff so the user can complete logins, 2FA, CAPTCHAs, or final approvals directly from their phone or browser before handing control back.
+  - **Opt-In Capability-Gated Computer Use MCP Tools:** Expose strictly opt-in (`--enable-computer-use` + dedicated Tailscale `desktop` capability) MCP tools (`desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_scroll`, `desktop_key`, `desktop_open_url`) with per-action visual reticles on the live feed and confirmation gates on high-risk actions.
+  - **Optional Real Host Desktop Portal (Later):** Extend the same backend trait with OS-native permission-prompted capture & input (`xdg-desktop-portal` `ScreenCast` + `RemoteDesktop` via PipeWire on Linux/Wayland, ScreenCaptureKit + CGEvent on macOS, DXGI + SendInput on Windows).
+
 ## Next
 
 - **Additional Contextual Feature-Discovery Nudges** — Extend the cross-platform coach-mark system with strictly contextual nudges for hidden gestures and collapsed powers: tap-to-comment inline diff review (first diff opened with hunks), Android mic slide-left hands-free PTT lock (after first hold-to-talk), clickable Changes Pill (`+N -M` turn-diff reviewer), isolated Git worktrees inside `+ New Session` (when running multiple sessions in the same repo), Android `+` Attach Document Scanner/OCR, and the multi-agent/multi-host Needs Attention Inbox.
