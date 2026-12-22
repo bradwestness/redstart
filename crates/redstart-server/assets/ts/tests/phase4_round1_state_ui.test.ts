@@ -117,13 +117,18 @@ Deno.test('P4-3: unified_menu preserves local updated_at/live_state, clears stal
             ];
             await refreshUnifiedSessions({ force: true });
             await syncActiveTurns();
-            setUnifiedFilterTab('live');
+            setUnifiedFilterTab('recent');
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
-            assert.strictEqual(listEl.innerHTML.includes('Finished Turn'), false);
+            // Finished turn stays visible in Recent (no longer vanishes!) while its live dot is cleared
+            // and Ancient Local remains live at the top above the Recent divider.
+            assert.strictEqual(listEl.innerHTML.includes('Finished Turn'), true);
             assert.strictEqual(listEl.innerHTML.includes('Ancient Local'), true);
+            const liveGroupIdx = listEl.innerHTML.indexOf('Ancient Local');
+            const recentGroupIdx = listEl.innerHTML.indexOf('Finished Turn');
+            assert.ok(liveGroupIdx >= 0 && recentGroupIdx > liveGroupIdx);
 
             state.sessions[0]!.liveState = null;
-            setUnifiedFilterTab('recent');
+            setUnifiedFilterTab('all');
             renderUnifiedSessionsInto(listEl as unknown as HTMLElement);
             const idxFinished = listEl.innerHTML.indexOf('Finished Turn');
             const idxAncient = listEl.innerHTML.indexOf('Ancient Local');

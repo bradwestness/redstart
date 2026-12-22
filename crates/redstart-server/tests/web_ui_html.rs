@@ -225,8 +225,8 @@ fn rendered_web_ui_stage3_unified_primary_menu_and_footer_dock() {
         .collect();
     assert_eq!(
         filter_tabs,
-        vec![("live", true), ("recent", false), ("pinned", false)],
-        "Live must be the first and default-active session filter chip"
+        vec![("recent", true), ("all", false), ("pinned", false)],
+        "Recent must be the first and default-active session filter chip"
     );
     for removed in [
         ".rs-topbar-actions #rs-mcp-hub-btn",

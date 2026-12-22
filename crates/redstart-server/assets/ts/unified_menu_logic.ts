@@ -2,7 +2,8 @@
 import { escapeHtml, isRecord, lucideSvg } from '@rs/dom';
 import type { ActiveTurnInfo } from '@rs/types';
 
-export type UnifiedFilterTab = 'recent' | 'live' | 'pinned';
+export const DEFAULT_RECENT_NON_LIVE_LIMIT = 5;
+export type UnifiedFilterTab = 'recent' | 'all' | 'pinned';
 
 export interface UnifiedSessionRecord {
   host_id: string;
@@ -152,14 +153,14 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
 export const UNIFIED_TAB_STORAGE_KEY = 'rs_unified_menu_tab';
 
 export function normalizeUnifiedFilterTab(raw: unknown): UnifiedFilterTab {
-  return raw === 'recent' || raw === 'pinned' ? raw : 'live';
+  return raw === 'all' || raw === 'pinned' ? raw : 'recent';
 }
 
 export function readStoredUnifiedTab(): UnifiedFilterTab {
   try {
     return normalizeUnifiedFilterTab(globalThis.localStorage?.getItem(UNIFIED_TAB_STORAGE_KEY));
   } catch {
-    return 'live';
+    return 'recent';
   }
 }
 
@@ -197,7 +198,7 @@ export function sortUnifiedSessions(
   });
 }
 
-/** Splits sorted sessions into Live and Recent groups for subtle section dividers in `All`. */
+/** Splits sorted sessions into Live and Recent groups for subtle section dividers in `Recent`/`All`. */
 export function partitionUnifiedLiveRecent(
   items: readonly UnifiedSessionRecord[],
   tab: UnifiedFilterTab,
@@ -209,10 +210,16 @@ export function partitionUnifiedLiveRecent(
     else recent.push(item);
   }
   return {
-    showDividers: tab === 'recent' && live.length > 0 && recent.length > 0,
+    showDividers: (tab === 'recent' || tab === 'all') && live.length > 0 && recent.length > 0,
     live,
     recent,
   };
+}
+
+export interface UnifiedRecentContextOptions {
+  activeSessionId?: string | null;
+  activeAgentId?: string | null;
+  recentLimit?: number;
 }
 
 export function filterUnifiedSessions(
@@ -220,11 +227,11 @@ export function filterUnifiedSessions(
   f: UnifiedMenuFilters,
   rawQuery: string,
   searchSnippets?: Readonly<Record<string, string>>,
+  ctx?: UnifiedRecentContextOptions,
 ): UnifiedSessionRecord[] {
   const q = rawQuery.trim().toLowerCase();
-  return items.filter((item) => {
+  const matched = items.filter((item) => {
     if (!f.includeArchived && item.archived) return false;
-    if (f.tab === 'live' && !isUnifiedSessionLive(item)) return false;
     if (f.tab === 'pinned' && !item.pinned) return false;
     if (f.hostId && item.host_id !== f.hostId) return false;
     if (f.agentId && item.agent_id !== f.agentId) return false;
@@ -242,6 +249,26 @@ export function filterUnifiedSessions(
     }
     return true;
   });
+  if (f.tab === 'recent' && !q) {
+    const limit = Math.max(0, ctx?.recentLimit ?? DEFAULT_RECENT_NON_LIVE_LIMIT);
+    const live = sortUnifiedSessions(matched.filter(isUnifiedSessionLive));
+    const nonLive = matched.filter((it) => !isUnifiedSessionLive(it)).sort((a, b) => {
+      const tsDiff = (b.updated_at || 0) - (a.updated_at || 0);
+      return tsDiff !== 0 ? tsDiff : a.session_id.localeCompare(b.session_id);
+    });
+    const activeSid = (ctx?.activeSessionId ?? '').trim();
+    const activeAid = (ctx?.activeAgentId ?? '').trim();
+    const extraActive = activeSid
+      ? nonLive.slice(limit).find((it) =>
+        it.is_self && it.session_id === activeSid &&
+        (!activeAid || !it.agent_id || it.agent_id === activeAid)
+      )
+      : undefined;
+    const capped = nonLive.slice(0, limit);
+    if (extraActive) capped.push(extraActive);
+    return [...live, ...capped];
+  }
+  return sortUnifiedSessions(matched);
 }
 
 export function formatShortAge(epochSecs: number, nowMs: number = Date.now()): string {

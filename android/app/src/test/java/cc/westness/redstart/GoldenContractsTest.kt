@@ -173,7 +173,18 @@ class GoldenContractsTest {
                     put(k, snippetsJson.getString(k))
                 }
             }
-            val filtered = UnifiedMenuLogic.filterSessions(sessions, filters, c.getString("query"), snippets)
+            val recentLimit = if (c.has("recent_limit") && !c.isNull("recent_limit")) c.getInt("recent_limit") else null
+            val activeSessionId = optNullableString(c, "active_session_id")
+            val activeAgentId = optNullableString(c, "active_agent_id")
+            val filtered = UnifiedMenuLogic.filterSessions(
+                sessions = sessions,
+                filters = filters,
+                query = c.getString("query"),
+                searchSnippets = snippets,
+                activeSessionId = activeSessionId,
+                activeAgentId = activeAgentId,
+                recentLimit = recentLimit,
+            )
             assertEquals(name, toStringList(c.getJSONArray("expected_ids")), filtered.map { it.sessionId })
 
             val part = UnifiedMenuLogic.partitionLiveAndRecent(filtered, tab)

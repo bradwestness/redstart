@@ -13,16 +13,16 @@ import uniffi.redstart_core.coreUnifiedFormatRowMetaLine
 import uniffi.redstart_core.coreUnifiedFormatShortAge
 
 enum class UnifiedFilterTab(val wireValue: String) {
-    LIVE("live"),
-    ALL("recent"),
+    RECENT("recent"),
+    ALL("all"),
     PINNED("pinned"),
     ;
 
     companion object {
         fun fromStored(raw: String?): UnifiedFilterTab = when (raw?.trim()?.lowercase()) {
-            "recent", "all" -> ALL
+            "all" -> ALL
             "pinned" -> PINNED
-            else -> LIVE
+            else -> RECENT
         }
     }
 }
@@ -149,7 +149,7 @@ internal data class FleetLaunchResultUi(
 )
 
 internal data class UnifiedFilterState(
-    val tab: UnifiedFilterTab = UnifiedFilterTab.LIVE,
+    val tab: UnifiedFilterTab = UnifiedFilterTab.RECENT,
     val hostId: String? = null,
     val agentId: String? = null,
     val includeArchived: Boolean = false,
@@ -168,7 +168,7 @@ internal data class UnifiedSessionPartition(
 )
 
 private fun UnifiedFilterTab.toCore(): CoreUnifiedFilterTab = when (this) {
-    UnifiedFilterTab.LIVE -> CoreUnifiedFilterTab.LIVE
+    UnifiedFilterTab.RECENT -> CoreUnifiedFilterTab.RECENT
     UnifiedFilterTab.ALL -> CoreUnifiedFilterTab.ALL
     UnifiedFilterTab.PINNED -> CoreUnifiedFilterTab.PINNED
 }
@@ -199,6 +199,9 @@ internal object UnifiedMenuLogic {
                 hostId = null,
                 agentId = null,
                 includeArchived = true,
+                activeSessionId = null,
+                activeAgentId = null,
+                recentLimit = null,
             ),
             query = "",
             searchSnippetSessionIds = emptyList(),
@@ -212,7 +215,8 @@ internal object UnifiedMenuLogic {
     ): UnifiedSessionPartition {
         val (live, recent) = sessions.partition { it.isLive }
         return UnifiedSessionPartition(
-            showDividers = tab == UnifiedFilterTab.ALL && live.isNotEmpty() && recent.isNotEmpty(),
+            showDividers = (tab == UnifiedFilterTab.RECENT || tab == UnifiedFilterTab.ALL) &&
+                live.isNotEmpty() && recent.isNotEmpty(),
             live = live,
             recent = recent,
         )
@@ -221,11 +225,15 @@ internal object UnifiedMenuLogic {
     fun emptyListMessage(searchQuery: String, activeTab: UnifiedFilterTab): String =
         coreUnifiedEmptyListMessage(searchQuery, activeTab.toCore())
 
+    @Suppress("LongParameterList")
     fun filterSessions(
         sessions: List<UnifiedSessionUi>,
         filters: UnifiedFilterState,
         query: String,
         searchSnippets: Map<String, String> = emptyMap(),
+        activeSessionId: String? = null,
+        activeAgentId: String? = null,
+        recentLimit: Int? = null,
     ): List<UnifiedSessionUi> {
         if (sessions.isEmpty()) return emptyList()
         val snippetIds = searchSnippets.entries.mapNotNull { (k, v) -> k.takeIf { v.isNotBlank() } }
@@ -236,6 +244,9 @@ internal object UnifiedMenuLogic {
                 hostId = filters.hostId,
                 agentId = filters.agentId,
                 includeArchived = filters.includeArchived,
+                activeSessionId = activeSessionId,
+                activeAgentId = activeAgentId,
+                recentLimit = recentLimit?.coerceAtLeast(0)?.toUInt(),
             ),
             query = query,
             searchSnippetSessionIds = snippetIds,
@@ -249,7 +260,7 @@ internal object UnifiedMenuLogic {
         filters: UnifiedFilterState,
         selfHostId: String?,
     ): List<FleetSearchHitUi> {
-        if (filters.tab != UnifiedFilterTab.ALL || query.trim().length < 2) return emptyList()
+        if (filters.tab == UnifiedFilterTab.PINNED || query.trim().length < 2) return emptyList()
         if (filters.hostId != null && filters.hostId == selfHostId) return emptyList()
         return fleetState.remoteSearchHitsFor(query).filter { hit ->
             (filters.hostId == null || hit.hostId == filters.hostId) &&

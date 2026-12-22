@@ -145,7 +145,7 @@ internal fun UnifiedSearchAndFilterBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(selected = filters.tab == UnifiedFilterTab.LIVE, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.LIVE)) }, label = { Text("Live") }, border = null, colors = chipColors)
+            FilterChip(selected = filters.tab == UnifiedFilterTab.RECENT, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.RECENT)) }, label = { Text("Recent") }, border = null, colors = chipColors)
             FilterChip(selected = filters.tab == UnifiedFilterTab.ALL, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.ALL)) }, label = { Text("All") }, border = null, colors = chipColors)
             FilterChip(selected = filters.tab == UnifiedFilterTab.PINNED, onClick = { onFiltersChange(filters.copy(tab = UnifiedFilterTab.PINNED)) }, label = { Text("Pinned") }, border = null, colors = chipColors)
             val adv = filters.advancedCount
@@ -262,7 +262,7 @@ internal fun UnifiedSessionList(
     val filteredRemoteHits = remember(fleetState.searchHits, fleetState.searchResultsQuery, searchQuery, filters, selfHostId) {
         UnifiedMenuLogic.filterDrawerRemoteSearchHits(fleetState, searchQuery, filters, selfHostId)
     }
-    val showRemoteHits = activeTab == UnifiedFilterTab.ALL &&
+    val showRemoteHits = activeTab != UnifiedFilterTab.PINNED &&
         !hostFilteredToSelf &&
         searchQuery.trim().length >= 2 &&
         (fleetState.searchLoading || filteredRemoteHits.isNotEmpty())

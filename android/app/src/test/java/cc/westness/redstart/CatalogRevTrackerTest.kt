@@ -149,7 +149,7 @@ class CatalogRevTrackerTest {
         )
         val liveEpoch = AtomicLong(1L)
         val tracker = CatalogRevTracker(liveEpoch::get)
-        val modals = RedstartModalState(UnifiedFilterTab.LIVE, catalogRevTracker = tracker)
+        val modals = RedstartModalState(UnifiedFilterTab.RECENT, catalogRevTracker = tracker)
         val gen = modals.unifiedFetchGen
         assertTrue(modals.applyFetchedUnifiedSnapshot(gen, fleetNew, expectedEpoch = 1L))
         assertFalse(modals.applyFetchedUnifiedSnapshot(gen, fleetStale, expectedEpoch = 1L))
@@ -168,7 +168,7 @@ class CatalogRevTrackerTest {
     fun inFlightFleetSnapshotFromSupersededEpochCannotPoisonPostRestartWatermark() = runBlocking {
         val liveEpoch = AtomicLong(1L)
         val tracker = CatalogRevTracker(liveEpoch::get)
-        val modals = RedstartModalState(UnifiedFilterTab.LIVE, catalogRevTracker = tracker)
+        val modals = RedstartModalState(UnifiedFilterTab.RECENT, catalogRevTracker = tracker)
 
         val makeFleet = { rev: Long ->
             FleetSessionsSnapshotUi(

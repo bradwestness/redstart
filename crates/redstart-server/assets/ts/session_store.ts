@@ -64,7 +64,7 @@ function createInitialSessionStoreState(): SessionStoreState {
     unifiedPayloadSyncedRev: 0,
     unifiedFetchStatus: 'idle',
     unifiedFilters: {
-      tab: 'live',
+      tab: 'recent',
       hostId: null,
       agentId: null,
       includeArchived: false,
@@ -177,7 +177,7 @@ export function reduceSessionStore(
         unifiedPayloadSyncedRev: 0,
         unifiedFetchStatus: 'idle',
         unifiedFilters: {
-          tab: 'live',
+          tab: 'recent',
           hostId: null,
           agentId: null,
           includeArchived: false,

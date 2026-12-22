@@ -108,7 +108,7 @@ Deno.test('startNewSession surfaces immediately in Live tab and survives catalog
           post: (<T>() => Promise.resolve({} as T)) as typeof import('@rs/api').apiPost,
         },
         async () => {
-          setUnifiedFilterTab('live');
+          setUnifiedFilterTab('recent');
           await refreshUnifiedSessions({ force: true });
 
           const newId = await startNewSession('/repo/redstart');

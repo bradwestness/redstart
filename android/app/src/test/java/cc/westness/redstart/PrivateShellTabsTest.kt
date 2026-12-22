@@ -440,11 +440,11 @@ class PrivateShellTabsTest {
         assertEquals(setOf("tab-3"), synced.ptyTabsAttentionIds)
 
         // Modal state stores and clears deep-link sessionId.
-        val modals = RedstartModalState(UnifiedFilterTab.LIVE)
+        val modals = RedstartModalState(UnifiedFilterTab.RECENT)
         modals.openPrivateShell(cwd = "/repo", sessionId = "tab-3")
         assertTrue(modals.showPrivateShell)
         assertEquals("tab-3", modals.privateShellSessionId)
-        modals.resetForHostSwitch(UnifiedFilterTab.LIVE)
+        modals.resetForHostSwitch(UnifiedFilterTab.RECENT)
         assertFalse(modals.showPrivateShell)
         assertNull(modals.privateShellSessionId)
     }
