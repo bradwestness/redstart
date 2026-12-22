@@ -291,6 +291,7 @@ pub mod vdisplay_agent_ops;
 pub mod vdisplay_backend;
 pub mod vdisplay_cdp;
 pub(crate) mod vdisplay_cdp_input;
+pub(crate) mod vdisplay_cdp_io;
 pub(crate) mod vdisplay_cdp_proc;
 pub mod vdisplay_manager;
 pub mod vdisplay_routes;

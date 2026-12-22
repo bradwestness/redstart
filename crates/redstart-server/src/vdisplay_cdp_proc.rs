@@ -1,25 +1,17 @@
-//! Process lifecycle, isolated `--user-data-dir` profile management, loopback `DevTools`
-//! target discovery, and CDP WebSocket I/O pump for [`crate::vdisplay_cdp::ChromiumCdpBackend`].
+//! Process lifecycle, isolated `--user-data-dir` profile management, and loopback `DevTools`
+//! target discovery for [`crate::vdisplay_cdp::ChromiumCdpBackend`].
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use futures_util::{SinkExt, StreamExt};
-use redstart_protocol::virtual_display::{MAX_VDISPLAY_PLAINTEXT_BYTES, VideoFrameFormat};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio_tungstenite::tungstenite::Message as WsMsg;
-use tracing::{debug, warn};
-
-use crate::vdisplay_backend::CapturedFrame;
+use tokio::sync::watch;
+use tracing::warn;
 
 pub(crate) const CDP_STARTUP_TIMEOUT: Duration = Duration::from_secs(12);
 const SENSITIVE_ENV_VARS: &[&str] = &[
@@ -35,21 +27,6 @@ const SENSITIVE_ENV_VARS: &[&str] = &[
 ];
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
-
-pub(crate) struct PendingRpc {
-    pub(crate) id: u64,
-    pub(crate) method: String,
-    pub(crate) params: Value,
-    pub(crate) reply: oneshot::Sender<Result<Value, String>>,
-}
-
-pub(crate) struct CdpSessionDims {
-    pub(crate) width: u16,
-    pub(crate) height: u16,
-    pub(crate) url: String,
-    pub(crate) title: String,
-    pub(crate) latest_frame: Option<Arc<CapturedFrame>>,
-}
 
 pub(crate) struct TempProfileDirGuard {
     dir: Option<PathBuf>,
@@ -270,111 +247,6 @@ pub(crate) async fn resolve_page_ws_url(port: u16) -> Result<String, String> {
     }
     warn!(port, "Could not locate CDP page target");
     Err("could not find loopback CDP page target".to_owned())
-}
-
-pub(crate) struct CdpIoContext {
-    pub(crate) rpc_rx: mpsc::Receiver<PendingRpc>,
-    pub(crate) frame_tx: broadcast::Sender<Arc<CapturedFrame>>,
-    pub(crate) frame_seq: Arc<AtomicU32>,
-    pub(crate) state: Arc<Mutex<CdpSessionDims>>,
-    pub(crate) guard: Arc<ChildGuard>,
-    pub(crate) exit_tx: watch::Sender<bool>,
-    pub(crate) min_frame_interval: Duration,
-}
-
-pub(crate) async fn run_cdp_io_loop(
-    ws_stream: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    mut ctx: CdpIoContext,
-) {
-    let (mut ws_tx, mut ws_rx) = ws_stream.split();
-    let mut inflight: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
-    let mut last_emit = Instant::now()
-        .checked_sub(ctx.min_frame_interval)
-        .unwrap_or_else(Instant::now);
-
-    loop {
-        tokio::select! {
-            maybe_rpc = ctx.rpc_rx.recv() => {
-                let Some(req) = maybe_rpc else { break };
-                let payload = json!({
-                    "id": req.id,
-                    "method": req.method,
-                    "params": req.params,
-                })
-                .to_string();
-                inflight.insert(req.id, req.reply);
-                if ws_tx.send(WsMsg::Text(payload.into())).await.is_err() {
-                    break;
-                }
-            }
-            maybe_msg = ws_rx.next() => {
-                let Some(Ok(msg)) = maybe_msg else { break };
-                let WsMsg::Text(text) = msg else { continue };
-                let Ok(val) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                if let Some(id) = val.get("id").and_then(Value::as_u64) {
-                    if let Some(tx) = inflight.remove(&id) {
-                        if let Some(err) = val.get("error") {
-                            let msg = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("CDP error")
-                                .to_owned();
-                            let _ = tx.send(Err(msg));
-                        } else {
-                            let _ = tx.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
-                        }
-                    }
-                    continue;
-                }
-                if val.get("method").and_then(Value::as_str) == Some("Page.screencastFrame")
-                    && let Some(params) = val.get("params")
-                {
-                    if let Some(sid) = params.get("sessionId").and_then(Value::as_i64) {
-                        let ack = json!({
-                            "id": 9_000_000_000_u64.saturating_add(u64::try_from(sid.max(0)).unwrap_or(0)),
-                            "method": "Page.screencastFrameAck",
-                            "params": { "sessionId": sid },
-                        })
-                        .to_string();
-                        if ws_tx.send(WsMsg::Text(ack.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    let now = Instant::now();
-                    if now.duration_since(last_emit) < ctx.min_frame_interval {
-                        continue;
-                    }
-                    if let Some(data_b64) = params.get("data").and_then(Value::as_str)
-                        && let Ok(bytes) = BASE64.decode(data_b64)
-                        && bytes.len() + 16 <= MAX_VDISPLAY_PLAINTEXT_BYTES
-                    {
-                        last_emit = now;
-                        let (w, h) = ctx.state.lock().map_or((1280, 800), |s| (s.width, s.height));
-                        let frame = Arc::new(CapturedFrame {
-                            format: VideoFrameFormat::Jpeg,
-                            width: w,
-                            height: h,
-                            seq: ctx.frame_seq.fetch_add(1, Ordering::Relaxed),
-                            payload: bytes,
-                        });
-                        if let Ok(mut st) = ctx.state.lock() {
-                            st.latest_frame = Some(Arc::clone(&frame));
-                        }
-                        let _ = ctx.frame_tx.send(frame);
-                    }
-                }
-            }
-        }
-    }
-
-    for (_, tx) in inflight {
-        let _ = tx.send(Err("CDP WebSocket closed".to_owned()));
-    }
-    ctx.guard.cleanup_async().await;
-    let _ = ctx.exit_tx.send(true);
-    debug!("CDP I/O loop exited");
 }
 
 #[cfg(test)]
