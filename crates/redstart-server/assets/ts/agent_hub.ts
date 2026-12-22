@@ -278,7 +278,7 @@ export async function handleAgentHubAction(
     if (action === 'wake-dag') {
       const rid = (ds.runId || '').trim();
       await postJsonAction(`/api/runs/${encodeURIComponent(rid)}/wake-dag`);
-      setHubFeedback('Woke waiting DAG parent early.');
+      setHubFeedback('Resumed waiting task early.');
       if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
       return true;
     }
@@ -304,6 +304,12 @@ export async function handleAgentHubAction(
     }
   } catch (err) {
     setHubFeedback(`Action failed: ${getErrorMessage(err)}`, true);
+    if (
+      (action === 'cancel' || action === 'wake-dag' || action === 'rewind-retry') &&
+      isHubDialogStillOpen()
+    ) {
+      void refreshAgentHubPartial(activeFilter);
+    }
     return false;
   } finally {
     inFlightActions.delete(dedupKey);

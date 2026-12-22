@@ -18,12 +18,12 @@ class AgentHubTest {
     @Test
     fun `agentHubKindLabel and agentHubStatusLabel map canonical protocol tokens`() {
         assertEquals("Fork", agentHubKindLabel("fork"))
-        assertEquals("Run DAG", agentHubKindLabel("dag_run"))
-        assertEquals("DAG Child", agentHubKindLabel("dag_child"))
+        assertEquals("Task", agentHubKindLabel("dag_run"))
+        assertEquals("Sub-task", agentHubKindLabel("dag_child"))
         assertEquals("Session", agentHubKindLabel("session"))
 
-        assertEquals("Active turn", agentHubStatusLabel("active_turn"))
-        assertEquals("Waiting DAG", agentHubStatusLabel("waiting_children"))
+        assertEquals("Working", agentHubStatusLabel("active_turn"))
+        assertEquals("Waiting on sub-tasks", agentHubStatusLabel("waiting_children"))
         assertEquals("Interrupted", agentHubStatusLabel("interrupted"))
         assertEquals("Idle", agentHubStatusLabel("unknown"))
     }

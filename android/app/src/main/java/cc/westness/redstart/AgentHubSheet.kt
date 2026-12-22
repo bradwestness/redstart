@@ -359,7 +359,7 @@ private fun AgentHubSheetHeader(
             modifier = Modifier.size(20.dp),
         )
         Text(
-            text = "Session Tree & Agent Hub",
+            text = "Agent Hub",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
@@ -413,7 +413,7 @@ private fun AgentHubNodeList(
                 modifier = Modifier.size(28.dp),
             )
             Text(
-                text = "No matching sessions, forks, or durable Run DAGs.",
+                text = "No matching sessions, forks, or background tasks yet.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
