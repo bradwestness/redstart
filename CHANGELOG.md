@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-23
+
 ### Added
 - **External CLI Session Ownership Banner & Copy Resume Command (`redstart-protocol`, `redstart-core`, `redstart-server`, Web UI & Android):**
   - Added a shared, shell-safe `format_cli_resume_command` helper in `redstart-protocol` (exported via `core_format_cli_resume_command` in `redstart-core`) mapping local agents (`agy`, `omp`, `claude`, `codex`, `gemini`, `qwen`, `opencode`, `goose`) to their native terminal resume commands while rejecting remote tunnel proxies and control characters ([cli_resume.rs](crates/redstart-protocol/src/cli_resume.rs), [mod.rs](crates/redstart-core/src/domain/mod.rs)).
@@ -17,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Prevented switching back to cached, active, or silently refreshed sessions from re-streaming already-seen assistant paragraphs from character 0 by seeding `stream_smooth` (Web) and `CoreStreamPacer::new_seeded` (Android) with the already-displayed prefix while continuing to smooth-pace genuinely new arriving deltas ([stream_smooth.ts](crates/redstart-server/assets/ts/stream_smooth.ts), [timeline.ts](crates/redstart-server/assets/ts/timeline.ts), [history.ts](crates/redstart-server/assets/ts/history.ts), [streaming_text.rs](crates/redstart-core/src/domain/streaming_text.rs), [StreamingTextSmoother.kt](android/app/src/main/java/cc/westness/redstart/StreamingTextSmoother.kt)).
   - Fixed Web UI session-switch scroll restoration by persisting `TimelineAnchor` alongside `scrollTop` in `SessionCacheEntry`, resetting scroll tracking *before* `renderTimeline(true)` so post-layout scroll restore `requestAnimationFrame` is no longer cancelled immediately, and applying the same restoration path on agent switches (`connectAgent`) ([timeline_scroll.ts](crates/redstart-server/assets/ts/timeline_scroll.ts), [plan.ts](crates/redstart-server/assets/ts/plan.ts), [ws.ts](crates/redstart-server/assets/ts/ws.ts)).
 - **Workspace Action Buttons Layout (Web UI):**
-  - Removed `flex: 1 1 auto` stretching on `.rs-inspector-action-btn` and added a container-query balanced 3+2 grid in the mid-width range (`390px–550px`) so a 5th action button (`Virtual Browser`) no longer gets widowed onto its own stretched full-width row ([02-shell-sidebar.css](crates/redstart-server/assets/css/02-shell-sidebar.css), [04-inspector-diff.css](crates/redstart-server/assets/css/04-inspector-diff.css)).
+  - Removed `flex: 1 1 auto` stretching on `.rs-inspector-action-btn` and added a container-query balanced 3+2 grid in the mid-width range (`390px–615px`) so a 5th action button (`Virtual Browser`) no longer gets widowed onto its own stretched full-width row ([02-shell-sidebar.css](crates/redstart-server/assets/css/02-shell-sidebar.css), [04-inspector-diff.css](crates/redstart-server/assets/css/04-inspector-diff.css)).
 
 ## [0.10.1] - 2026-12-23
 
