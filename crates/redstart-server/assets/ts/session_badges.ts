@@ -5,6 +5,12 @@ import type { ActiveTurnInfo, SessionRecord } from '@rs/types';
 export type SessionLiveState = 'active_turn' | 'live_local' | 'live_external' | 'idle';
 export type SessionRole = 'main' | 'subagent' | 'fork' | 'revision';
 
+export interface SessionCatalogPayload {
+  catalog_rev?: number;
+  sessions?: SessionMetaRecord[];
+  active_turns?: ActiveTurnInfo[];
+}
+
 export interface SessionMetaRecord {
   session_id?: string;
   title?: string | null;

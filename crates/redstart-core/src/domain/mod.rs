@@ -18,12 +18,21 @@ pub use timeline_reconcile::*;
 pub use turn_telemetry::*;
 pub use unified_menu::*;
 
+use redstart_protocol::cli_resume::format_cli_resume_command;
 use redstart_protocol::{
     CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, evaluate_server_compatibility,
     parse_healthz_handshake, parse_server_handshake,
 };
 
 use crate::{ServerHandshakeEventInfo, map_handshake_report};
+
+/// Formats a shell-safe local terminal command for resuming `session_id` in `agent_id`'s native
+/// CLI (e.g., `agy -r <id>`, `omp -r <id>`, `claude --resume <id>`).
+#[uniffi::export]
+#[must_use]
+pub fn core_format_cli_resume_command(agent_id: &str, session_id: &str) -> Option<String> {
+    format_cli_resume_command(agent_id, session_id)
+}
 
 /// Evaluates client ↔ server compatibility from an authenticated `GET /healthz` JSON payload.
 #[uniffi::export]

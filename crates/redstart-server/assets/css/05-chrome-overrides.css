@@ -98,7 +98,7 @@ details.rs-tool-card[open] > :not(summary) {
   }
   dialog[open], dialog[open]::backdrop, .rs-drop-overlay, .rs-plan-bar, .rs-usage-popover,
   .rs-attention-popover, .rs-attention-strip,
-  .rs-config-popover, .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-enter, .rs-stream-block-in,
+  .rs-config-popover, .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-external-cli-banner, .rs-enter, .rs-stream-block-in,
   .rs-table-row-in, .rs-token-fade, .rs-img-reveal, .rs-activity-pill, .rs-activity-text.is-swapping,
   .rs-agent-body.rs-streaming > *::after,
   .rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,

@@ -1,4 +1,5 @@
 pub mod agent_hub;
+pub mod cli_resume;
 pub mod code_fold;
 pub mod diff_domain;
 pub mod diff_structured;
@@ -54,12 +55,11 @@ pub use pty_frames::{
     PtyFrame, PtyServerHello, clamp_pty_dimensions, is_secure_pty_url,
     is_strict_loopback_authority, sanitize_terminal_command,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tool_detail::extract_tool_detail;
 pub use usage::{ContextUsage, parse_context_usage};
 pub use user_chunk::{is_user_message_chunk, parse_user_text_delta};
-
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 /// Metadata about a connected ACP agent server returned by `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

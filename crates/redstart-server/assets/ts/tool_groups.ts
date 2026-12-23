@@ -366,7 +366,7 @@ function isDetailsElementOpen(el: Element): boolean {
 }
 
 export function captureTimelineAnchor(el: HTMLElement | null | undefined): TimelineAnchor | null {
-  if (!el || !el.children.length) return null;
+  if (!el || !el.children.length || typeof el.getBoundingClientRect !== 'function') return null;
   const elRect = el.getBoundingClientRect();
   for (const child of el.children) {
     const key = readElementRsKey(child);

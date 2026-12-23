@@ -241,7 +241,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 }
                             }
                         }
-
+                        (crate::web_partials::render_external_cli_banner())
                         div class="rs-timeline-wrap" {
                             div class="rs-timeline" id="rs-timeline" {}
                             button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" aria-hidden="true" tabindex="-1" disabled {

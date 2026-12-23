@@ -259,6 +259,10 @@ private fun TimelineEntriesList(
     val seenEntryKeys = remember(state.sessionRenderRevision) {
         displayEntries.map { it.stableKey }.toMutableSet()
     }
+    remember(state.sessionRenderRevision, state.snapshotSeedRevision) {
+        seenEntryKeys.addAll(displayEntries.map { it.stableKey })
+        state.snapshotSeedRevision
+    }
     val lastVisibleId = allItems.lastOrNull()?.id
     val loadMedia: suspend (String, String) -> ByteArray? = { mediaCwd, mediaPath ->
         WorkspaceClient.fetchRawMedia(state.url, state.token?.ifBlank { null }, mediaCwd, mediaPath)
@@ -303,6 +307,7 @@ private fun TimelineEntriesList(
                                 vm = vm,
                                 lastUserIdx = lastUserIdx,
                                 lastVisibleId = lastVisibleId,
+                                snapInitial = !isFreshLiveEntry,
                                 loadMedia = loadMedia,
                             )
                         }
@@ -313,6 +318,7 @@ private fun TimelineEntriesList(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun TimelineEntryRow(
     entry: TimelineDisplayEntry,
@@ -320,6 +326,7 @@ private fun TimelineEntryRow(
     vm: RedstartViewModel,
     lastUserIdx: Int,
     lastVisibleId: String?,
+    snapInitial: Boolean,
     loadMedia: suspend (String, String) -> ByteArray?,
 ) {
     when (entry) {
@@ -337,6 +344,7 @@ private fun TimelineEntryRow(
                 is TimelineItem.Chat -> ChatMessageCard(
                     item = item,
                     isLive = state.isGenerating && item.id == lastVisibleId,
+                    snapInitial = snapInitial,
                     isSpeakingThis = state.isSpeaking && state.speakingItemId == item.id,
                     onToggleSpeak = if (item.sender == "Agent" && item.body.isNotBlank()) {
                         { vm.toggleSpeakTurn(item.id, item.body) }

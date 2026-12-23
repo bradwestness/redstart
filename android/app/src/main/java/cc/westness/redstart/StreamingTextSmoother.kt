@@ -75,16 +75,27 @@ private suspend fun runStreamPacerFrameLoop(
 internal fun rememberSmoothedStreamingState(
     text: String,
     isStreaming: Boolean,
+    snapInitial: Boolean = false,
 ): SmoothedStreamingSnapshot {
     val latestStreaming by rememberUpdatedState(isStreaming)
     var everStreamed by remember { mutableStateOf(isStreaming) }
     val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
     val pacer = remember {
-        CoreStreamPacer(
-            initialTarget = text,
-            isStreaming = isStreaming,
-            nowMs = android.os.SystemClock.uptimeMillis().coerceAtLeast(0L).toULong(),
-        )
+        val nowMs = android.os.SystemClock.uptimeMillis().coerceAtLeast(0L).toULong()
+        if (snapInitial) {
+            CoreStreamPacer.newSeeded(
+                initialTarget = text,
+                initialDisplayedU16 = text.length.coerceAtLeast(0).toUInt(),
+                isStreaming = isStreaming,
+                nowMs = nowMs,
+            )
+        } else {
+            CoreStreamPacer(
+                initialTarget = text,
+                isStreaming = isStreaming,
+                nowMs = nowMs,
+            )
+        }
     }
     DisposableEffect(pacer) {
         onDispose { pacer.close() }

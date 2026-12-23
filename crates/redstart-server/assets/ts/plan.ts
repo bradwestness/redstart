@@ -5,6 +5,7 @@ import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
 import * as ss from '@rs/session_store';
 import { appHooks, state } from '@rs/state';
 import { notifyTurnReady } from '@rs/tab_status';
+import { captureTimelineAnchor } from '@rs/tool_groups';
 import type { ActiveTurnInfo, PlanStep, SessionDraft } from '@rs/types';
 
 export interface PlanStepEntry extends PlanStep {
@@ -462,6 +463,7 @@ export function saveSessionCache(): void {
     configOptions: (state.configOptions || []).slice(),
     usage: state.usage ? { ...state.usage } : null,
     scrollTop: el ? el.scrollTop : 0,
+    scrollAnchor: !state.isPinnedToBottom && el ? captureTimelineAnchor(el) : null,
     isPinnedToBottom: state.isPinnedToBottom,
     expandedDetails: Array.from(state.expandedDetails),
     expandedTopLevelDetails: Array.from(state.expandedTopLevelDetails),

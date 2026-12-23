@@ -127,8 +127,13 @@ fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
+    snapInitial: Boolean = false,
 ) {
-    val smoothed = rememberSmoothedStreamingState(text = markdown, isStreaming = isStreaming)
+    val smoothed = rememberSmoothedStreamingState(
+        text = markdown,
+        isStreaming = isStreaming,
+        snapInitial = snapInitial,
+    )
     val smoothedMarkdown = smoothed.text
     val effectiveStreaming = isStreaming || smoothed.isDraining
     val displayMarkdown = remember(smoothedMarkdown, effectiveStreaming) {

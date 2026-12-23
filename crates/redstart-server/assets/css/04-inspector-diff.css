@@ -5,15 +5,24 @@
 }
 .rs-inspector-action-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.28rem;
-  margin: 0; flex: 1 1 auto; white-space: nowrap;
-  padding: 0.24rem 0.48rem; border-radius: 7px;
+  margin: 0; flex: 0 0 auto; white-space: nowrap; min-width: 0;
+  padding: 0.24rem 0.52rem; border-radius: 7px;
   border: 1px solid var(--rs-border);
   background: rgba(148, 163, 184, 0.08);
   color: var(--rs-text); font-size: 0.72rem; font-weight: 500; line-height: 1.25;
   cursor: pointer;
   transition: background-color var(--rs-dur-fast) ease, border-color var(--rs-dur-fast) ease;
 }
+.rs-inspector-action-btn > svg { flex-shrink: 0; }
+.rs-inspector-action-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rs-inspector-action-btn:hover { background: rgba(var(--rs-accent-rgb), 0.14); border-color: var(--rs-accent); color: var(--rs-text); }
+@container (min-width: 390px) and (max-width: 615px) {
+  .rs-inspector-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .rs-inspector-action-btn { width: 100%; overflow: hidden; padding: 0.24rem 0.36rem; }
+}
 .rs-inspector-tabs {
   display: flex; align-items: center; gap: 1.05rem;
   padding: 0 0.9rem; border-bottom: 1px solid var(--rs-border);

@@ -16,17 +16,14 @@ import {
 } from '@rs/state';
 import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
+import { syncExternalCliBanner } from '@rs/external_cli_banner';
 import * as badges from '@rs/session_badges';
 import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
 import type * as T from '@rs/types';
 
 export const RECENT_SESSION_LIMIT = 5;
-export interface SessionCatalogPayload {
-  catalog_rev?: number;
-  sessions?: T.SessionMetaRecord[];
-  active_turns?: T.ActiveTurnInfo[];
-}
+export type SessionCatalogPayload = badges.SessionCatalogPayload;
 
 function closestElement(target: EventTarget | null, selector: string): HTMLElement | null {
   return isRecord(target) && typeof target.closest === 'function' ? target.closest(selector) : null;
@@ -230,6 +227,7 @@ function patchSessionRow(row: HTMLElement, s: T.SessionRecord): void {
 
 export function renderSessions(): void {
   const list = $('rs-session-list');
+  syncExternalCliBanner();
   if (!list) return;
   ensureSessionListDelegation(list);
   if (unifiedMenu.renderUnifiedSessionsInto(list)) {

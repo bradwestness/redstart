@@ -336,6 +336,7 @@ fun RedstartApp(
                             state = state,
                             vm = vm,
                             showTailscaleCard = showTailscaleCard,
+                            unifiedSnapshot = modals.unifiedSnapshot,
                             onOpenAttention = {
                                 vm.refreshAttentionInbox()
                                 modals.showAttentionSheet = true

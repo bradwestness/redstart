@@ -56,6 +56,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "effect_slots",
     "elicitation",
     "elicitation_card",
+    "external_cli_banner",
     "fleet",
     "fleet_matrix",
     "fleet_ops",

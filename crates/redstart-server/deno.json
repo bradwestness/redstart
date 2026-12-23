@@ -71,6 +71,7 @@
     "@rs/dir_browser": "./assets/ts/dir_browser.ts",
     "@rs/elicitation_card": "./assets/ts/elicitation_card.ts",
     "@rs/elicitation": "./assets/ts/elicitation.ts",
+    "@rs/external_cli_banner": "./assets/ts/external_cli_banner.ts",
     "@rs/phase3": "./assets/ts/phase3.ts",
     "@rs/phase3_composer": "./assets/ts/phase3_composer.ts",
     "@rs/history": "./assets/ts/history.ts",

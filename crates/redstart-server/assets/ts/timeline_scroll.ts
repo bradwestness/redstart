@@ -1,8 +1,16 @@
 /** Timeline scroll-pin tracking and exponential-decay smooth scroll follower for streaming text. */
 import { $ } from '@rs/dom';
 import * as ps from '@rs/panel_store';
+import { getSessionStoreState } from '@rs/session_store';
 import { state } from '@rs/state';
-import { hasAnyActiveStreamReveal } from '@rs/stream_smooth';
+import { hasAnyActiveStreamReveal, resetStreamSmoother } from '@rs/stream_smooth';
+import { restoreTimelineAnchor, type TimelineAnchor } from '@rs/tool_groups';
+import { teardownMediaElements } from '@rs/workspace_media';
+
+export interface ScrollRestoreTarget {
+  scrollTop: number;
+  anchor?: TimelineAnchor | null;
+}
 
 const SCROLL_SNAP_EPSILON_PX = 1.0;
 const SCROLL_TELEPORT_THRESHOLD_PX = 900.0;
@@ -50,6 +58,13 @@ export function clearPendingScrollRaf(): void {
   pendingScrollRaf = null;
 }
 
+export function cancelPendingRenderTimeline(): void {
+  if (state.renderRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(state.renderRaf);
+  }
+  state.renderRaf = null;
+}
+
 export function clearSmoothScrollFollow(): void {
   if (smoothFollowRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
     globalThis.cancelAnimationFrame(smoothFollowRaf);
@@ -62,6 +77,45 @@ export function setPendingScrollRaf(id: number | null): void {
   pendingScrollRaf = id;
 }
 
+/**
+ * Re-applies either pinned-bottom or a saved scroll anchor on the next animation frame after
+ * initial DOM layout settles on a session switch, cancelling cleanly if the user scrolls first.
+ */
+export function schedulePostLayoutScrollRestore(
+  el: HTMLElement,
+  restoreScroll: ScrollRestoreTarget | null,
+): void {
+  if (typeof globalThis.requestAnimationFrame !== 'function') return;
+  clearPendingScrollRaf();
+  const snapSid = state.sessionId;
+  const snapLoadGen = getSessionStoreState().loadGen;
+  setPendingScrollRaf(
+    globalThis.requestAnimationFrame(() => {
+      setPendingScrollRaf(null);
+      if (
+        ps.getPanelStoreState().timelineScroll.userUp ||
+        state.sessionId !== snapSid ||
+        getSessionStoreState().loadGen !== snapLoadGen
+      ) {
+        return;
+      }
+      if (restoreScroll) {
+        if (state.isPinnedToBottom) return;
+        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 250);
+        restoreTimelineAnchor(el, restoreScroll.anchor, restoreScroll.scrollTop);
+        ps.dispatchPanelAction({
+          type: 'timeline_scroll_synced',
+          trackTop: el.scrollTop,
+          trackHeight: el.scrollHeight,
+        });
+        return;
+      }
+      if (!state.isPinnedToBottom || hasAnyActiveStreamReveal()) return;
+      syncTimelinePinnedBottom(true);
+    }),
+  );
+}
+
 export function resetTimelineScrollTracking(el?: HTMLElement | null): void {
   clearPendingScrollRaf();
   clearSmoothScrollFollow();
@@ -71,6 +125,18 @@ export function resetTimelineScrollTracking(el?: HTMLElement | null): void {
     trackTop: tl ? tl.scrollTop : 0,
     trackHeight: tl ? tl.scrollHeight : 0,
   });
+}
+
+/** Cancels stale render/stream/scroll rAFs and mounts the loading shimmer cleanly. */
+export function mountTimelineLoadingShimmer(tl: HTMLElement | null, shimmerHtml: string): void {
+  cancelPendingRenderTimeline();
+  resetStreamSmoother();
+  if (!tl) return;
+  teardownMediaElements(tl);
+  tl.innerHTML = shimmerHtml;
+  state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+  tl.scrollTop = tl.scrollHeight;
+  resetTimelineScrollTracking(tl);
 }
 
 export function syncTimelinePinnedBottom(force = false): void {
