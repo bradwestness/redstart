@@ -231,7 +231,7 @@ private fun DynamicPanelsEmptyState() {
             style = MaterialTheme.typography.titleSmall,
         )
         Text(
-            text = "Agents can pin live dashboards, checklists, tables, Mermaid diagrams, and interactive controls here via upsert_panel.",
+            text = "Agents can pin live dashboards, checklists, tables, Mermaid diagrams, and interactive controls here.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

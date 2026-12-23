@@ -313,7 +313,7 @@ private fun buildUsageTiles(usage: SessionUsageUi, tokens: RedstartTokens): List
     usage.thoughtTokens?.let { th ->
         tiles += UsageTileData("Thinking", numFmt.format(th.toLong()), accent = tokens.purpleText)
     }
-    buildCostOrRemainingTile(usage, numFmt)?.let { tiles += it }
+    buildCostOrRemainingTile(usage)?.let { tiles += it }
     return tiles
 }
 
@@ -324,17 +324,11 @@ private fun formatCacheHitSubtitle(input: ULong, cachedRead: ULong?): String? {
     return "$pct% cached (${formatCompactTokens(cached)})"
 }
 
-private fun buildCostOrRemainingTile(usage: SessionUsageUi, numFmt: NumberFormat): UsageTileData? {
-    val costAmt = usage.costAmount?.takeIf { it.isFinite() && it >= 0.0 }
-    if (costAmt != null) {
-        val cur = (usage.costCurrency?.takeIf { it.isNotBlank() } ?: "USD").uppercase()
-        val fmt = if (costAmt >= 0.01) String.format("%.2f", costAmt) else String.format("%.4f", costAmt)
-        return UsageTileData("Session Cost", if (cur == "USD") "\$$fmt" else "$fmt $cur")
-    }
-    val used = usage.usedTokens ?: return null
-    val max = usage.maxTokens?.takeIf { it > 0u } ?: return null
-    val rem = if (max > used) max - used else 0u
-    return UsageTileData("Remaining", numFmt.format(rem.toLong()), "tokens left")
+private fun buildCostOrRemainingTile(usage: SessionUsageUi): UsageTileData? {
+    val costAmt = usage.costAmount?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+    val cur = (usage.costCurrency?.takeIf { it.isNotBlank() } ?: "USD").uppercase()
+    val fmt = if (costAmt >= 0.01) String.format("%.2f", costAmt) else String.format("%.4f", costAmt)
+    return UsageTileData("Session Cost", if (cur == "USD") "\$$fmt" else "$fmt $cur")
 }
 
 @Composable

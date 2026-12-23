@@ -147,3 +147,35 @@ pub fn describe_cron_human(raw: &str) -> Option<String> {
     }
     None
 }
+
+fn is_markdown_table_divider(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.contains('|')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+/// Strips Markdown headings, bold/italic/code punctuation, and pipe-table dividers so schedule
+/// prompts and last-reply previews read as clean plain text.
+#[must_use]
+pub(crate) fn strip_markdown_preview(raw: &str) -> String {
+    let mut parts = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_markdown_table_divider(trimmed) {
+            continue;
+        }
+        let no_heading = trimmed.trim_start_matches('#').trim_start();
+        let no_quote = no_heading.trim_start_matches('>').trim_start();
+        let cleaned: String = no_quote
+            .replace("**", "")
+            .replace("__", "")
+            .replace(['`', '*', '|'], " ");
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            parts.push(collapsed);
+        }
+    }
+    parts.join(" · ")
+}

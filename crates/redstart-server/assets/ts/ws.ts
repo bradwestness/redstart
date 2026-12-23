@@ -83,6 +83,8 @@ function setConnStatus(text: string, isHealthy = false): void {
   setText('rs-conn-status', text);
   $('rs-conn-status')?.classList.toggle('is-healthy', isHealthy);
   $('rs-topbar-cwd-sep')?.classList.toggle('is-healthy', isHealthy);
+  const hostAgentEl = $('rs-topbar-host-agent');
+  if (hostAgentEl) hostAgentEl.title = isHealthy ? text : '';
 }
 
 async function initializeWsHandshake(

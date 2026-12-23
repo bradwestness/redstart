@@ -404,11 +404,19 @@ button.rs-stop-btn.is-visible {
   }
   .rs-composer-row textarea { min-height: 38px; padding: 0.22rem 0.3rem; font-size: 16px; }
 }
+#rs-topbar-cwd-sep.is-healthy,
+#rs-conn-status.is-healthy {
+  display: none;
+}
+.rs-attention-pop-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--rs-border);
+}
 @media (max-width: 540px) {
-  #rs-topbar-cwd-sep.is-healthy,
-  #rs-conn-status.is-healthy {
-    display: none;
-  }
   .rs-topbar-host-agent {
     max-width: 118px;
     overflow: hidden;

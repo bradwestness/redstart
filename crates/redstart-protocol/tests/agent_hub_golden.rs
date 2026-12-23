@@ -1,8 +1,8 @@
 use redstart_protocol::agent_hub::{
     AgentHubAvailableActions, AgentHubCounts, AgentHubFilter, AgentHubNodeInput, AgentHubNodeKind,
     AgentHubNodeStatus, AgentHubRailNodeKind, AgentHubRailTrackKind, MAX_AGENT_HUB_LANES,
-    build_agent_hub_snapshot, filter_agent_hub_snapshot, format_telemetry_compact,
-    sanitize_hub_text,
+    agent_display_label, build_agent_hub_snapshot, filter_agent_hub_snapshot,
+    format_duration_compact, format_telemetry_compact, sanitize_hub_text,
 };
 use serde::Deserialize;
 
@@ -49,6 +49,27 @@ fn agent_hub_golden_fixture_matches_topology_counts_and_rails() {
         format_telemetry_compact(tel),
         "claude-sonnet-4 · 3 turns · 6.0k tok · 52 t/s · 8.4s · 6 tools"
     );
+    assert_eq!(format_duration_compact(3_200), "3.2s");
+    assert_eq!(format_duration_compact(45_000), "45s");
+    assert_eq!(format_duration_compact(59_600), "1m");
+    assert_eq!(format_duration_compact(751_000), "12m 31s");
+    assert_eq!(format_duration_compact(3_599_600), "1h");
+    assert_eq!(format_duration_compact(180_620_000), "50h 10m");
+    assert!(
+        format_duration_compact(u64::MAX).ends_with('m')
+            || format_duration_compact(u64::MAX).ends_with('h')
+    );
+    assert!(
+        format_duration_compact(u64::MAX - 499).ends_with('m')
+            || format_duration_compact(u64::MAX - 499).ends_with('h')
+    );
+    assert_eq!(agent_display_label("agy"), "Antigravity");
+    assert_eq!(agent_display_label("qwen"), "Qwen Code");
+    assert_eq!(
+        agent_display_label("remote_mac_claude-code_deadbeef"),
+        "Claude Code"
+    );
+    assert_eq!(agent_display_label("custom-agent"), "custom-agent");
 }
 
 #[test]

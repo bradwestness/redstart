@@ -78,17 +78,40 @@ function renderTargetChips(): void {
     selectedTargetAgentId = effective[0]?.id ?? null;
   }
   hostEl.innerHTML = '';
-  for (const agent of effective) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'rs-chip' + (selectedTargetAgentId === agent.id ? ' active' : '');
-    btn.textContent = formatAgentChoiceLabel(agent);
-    btn.disabled = handoffBusy;
-    btn.onclick = () => {
-      selectedTargetAgentId = agent.id;
-      renderTargetChips();
-    };
-    hostEl.appendChild(btn);
+  const localChoices = effective.filter((a) => !a.remote_host_id && !a.remote_host_name);
+  const remoteChoices = effective.filter((a) => Boolean(a.remote_host_id || a.remote_host_name));
+  const appendGroup = (label: string | null, items: readonly AgentDescriptor[]): void => {
+    if (items.length === 0) return;
+    const container = document.createElement('div');
+    container.className = 'rs-handoff-group';
+    if (label) {
+      const hdr = document.createElement('div');
+      hdr.className = 'rs-handoff-group-lbl';
+      hdr.textContent = label;
+      container.appendChild(hdr);
+    }
+    const row = document.createElement('div');
+    row.className = 'rs-chips';
+    for (const agent of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rs-chip' + (selectedTargetAgentId === agent.id ? ' active' : '');
+      btn.textContent = formatAgentChoiceLabel(agent);
+      btn.disabled = handoffBusy;
+      btn.onclick = () => {
+        selectedTargetAgentId = agent.id;
+        renderTargetChips();
+      };
+      row.appendChild(btn);
+    }
+    container.appendChild(row);
+    hostEl.appendChild(container);
+  };
+  if (localChoices.length > 0 && remoteChoices.length > 0) {
+    appendGroup('This Host', localChoices);
+    appendGroup('Remote Peers', remoteChoices);
+  } else {
+    appendGroup(null, effective);
   }
   if (submitBtn) submitBtn.disabled = handoffBusy || !selectedTargetAgentId;
 }

@@ -115,7 +115,7 @@ function syncNotificationPrefsUI(): void {
   const perm = getBrowserNotificationStatus();
   const supported = perm !== 'unsupported';
   cbNotif.disabled = !supported || perm === 'denied';
-  cbNotif.checked = supported && perm !== 'denied' && prefs.browserNotifications;
+  cbNotif.checked = supported && perm === 'granted' && prefs.browserNotifications;
   const notifBadge = $('rs-pref-notif-badge');
   if (notifBadge) {
     notifBadge.textContent = !supported
@@ -136,7 +136,7 @@ function syncNotificationPrefsUI(): void {
       ? 'Blocked by browser site settings. Re-enable notifications for this site in your browser toolbar.'
       : 'Notify when an agent finishes a turn or needs your input while this tab is in the background.';
   }
-  const showEnable = supported && perm === 'default' && prefs.browserNotifications;
+  const showEnable = supported && perm === 'default';
   const showTest = supported && perm === 'granted' && prefs.browserNotifications;
   setHidden('rs-pref-notif-enable', !showEnable);
   setHidden('rs-pref-notif-test', !showTest);

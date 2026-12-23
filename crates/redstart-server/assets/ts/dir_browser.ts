@@ -276,6 +276,7 @@ function normalizeRecentDirKey(raw: string): string {
   return raw
     .trim()
     .replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
+    .replace(/^\/var\/home(?=\/|$)/, '/home')
     .replace(/[\\/]+$/, '');
 }
 
@@ -394,11 +395,13 @@ export function renderRecentDirectories(
   const inp = $<HTMLInputElement>('rs-new-cwd-input');
   if (chips) {
     const prevScrollLeft = chips.scrollLeft || 0;
+    const activeKey = normalizeRecentDirKey(activePath);
     chips.innerHTML = '';
     for (const dir of candidates.slice(0, 12)) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'rs-chip rs-mono' + (dir === activePath ? ' active' : '');
+      const isActive = activeKey ? normalizeRecentDirKey(dir) === activeKey : dir === activePath;
+      b.className = 'rs-chip rs-mono' + (isActive ? ' active' : '');
       b.textContent = dir.split('/').filter(Boolean).slice(-2).join('/') || dir;
       b.title = dir;
       b.onclick = () => {

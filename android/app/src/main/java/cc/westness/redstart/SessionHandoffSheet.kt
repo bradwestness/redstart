@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
@@ -245,6 +246,7 @@ internal fun SessionHandoffBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -272,21 +274,12 @@ internal fun SessionHandoffBottomSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                choices.forEach { agent ->
-                    FilterChip(
-                        selected = selectedAgentId == agent.id,
-                        enabled = !busy,
-                        onClick = { selectedAgentId = agent.id },
-                        label = { Text(formatAgentChipLabel(agent.label, agent.remoteHostName)) },
-                    )
-                }
-            }
+            HandoffAgentSection(
+                choices = choices,
+                selectedAgentId = selectedAgentId,
+                enabled = !busy,
+                onSelect = { selectedAgentId = it },
+            )
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
@@ -331,6 +324,58 @@ internal fun SessionHandoffBottomSheet(
                         Text("Hand off & continue")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HandoffAgentSection(
+    choices: List<ServerAgentInfo>,
+    selectedAgentId: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val (localChoices, remoteChoices) = choices.partition {
+        it.remoteHostId.isNullOrBlank() && it.remoteHostName.isNullOrBlank()
+    }
+    if (localChoices.isNotEmpty() && remoteChoices.isNotEmpty()) {
+        HandoffAgentGroupRow("This host", localChoices, selectedAgentId, enabled, onSelect)
+        HandoffAgentGroupRow("Remote peers", remoteChoices, selectedAgentId, enabled, onSelect)
+    } else {
+        HandoffAgentGroupRow(null, choices, selectedAgentId, enabled, onSelect)
+    }
+}
+
+@Composable
+private fun HandoffAgentGroupRow(
+    label: String?,
+    agents: List<ServerAgentInfo>,
+    selectedAgentId: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            agents.forEach { agent ->
+                FilterChip(
+                    selected = selectedAgentId == agent.id,
+                    enabled = enabled,
+                    onClick = { onSelect(agent.id) },
+                    label = { Text(formatAgentChipLabel(agent.label, agent.remoteHostName)) },
+                )
             }
         }
     }

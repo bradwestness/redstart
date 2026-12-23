@@ -3,14 +3,16 @@
 
 use maud::{Markup, html};
 
+use crate::web::{ICON_X, lucide};
+
 /// Renders `#rs-teleport-dialog` and `#rs-matrix-dialog`.
 pub(crate) fn render_teleport_and_matrix_dialogs() -> Markup {
     html! {
         dialog id="rs-teleport-dialog" {
             article style="max-width: 540px; width: 92vw;" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-teleport-close" {}
+                header class="rs-dialog-hdr" {
                     strong { "Continue on Another Host" }
+                    button type="button" class="rs-icon-btn" aria-label="Close" title="Close (Esc)" id="rs-teleport-close" { (lucide(ICON_X, 15)) }
                 }
                 form id="rs-teleport-form" style="margin:0;display:flex;flex-direction:column;gap:0.75rem;" {
                     div class="rs-muted rs-mono" id="rs-teleport-source-meta" style="font-size:0.78rem;" {}
@@ -45,9 +47,9 @@ pub(crate) fn render_teleport_and_matrix_dialogs() -> Markup {
         }
         dialog id="rs-matrix-dialog" {
             article style="max-width: 660px; width: 94vw;" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-matrix-close" {}
+                header class="rs-dialog-hdr" {
                     strong { "Cross-OS Verify Matrix" }
+                    button type="button" class="rs-icon-btn" aria-label="Close" title="Close (Esc)" id="rs-matrix-close" { (lucide(ICON_X, 15)) }
                 }
                 form id="rs-matrix-form" style="margin:0;display:flex;flex-direction:column;gap:0.72rem;" {
                     div {
@@ -93,9 +95,9 @@ fn render_handoff_dialog() -> Markup {
     html! {
         dialog id="rs-handoff-dialog" {
             article style="max-width: 520px; width: 92vw;" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-handoff-close" {}
+                header class="rs-dialog-hdr" {
                     strong { "Continue with Another Agent" }
+                    button type="button" class="rs-icon-btn" aria-label="Close" title="Close (Esc)" id="rs-handoff-close" { (lucide(ICON_X, 15)) }
                 }
                 form id="rs-handoff-form" style="margin:0;display:flex;flex-direction:column;gap:0.75rem;" {
                     div class="rs-muted rs-mono" id="rs-handoff-source-meta" style="font-size:0.78rem;" {}

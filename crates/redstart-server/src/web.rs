@@ -158,7 +158,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                                 (lucide(ICON_SERVER, 16))
                                 span { "Hosts" }
                             }
-                            button type="button" class="rs-dock-btn" id="rs-mcp-hub-btn" title="MCP OAuth Hub & Catalog" aria-label="MCP OAuth Hub" {
+                            button type="button" class="rs-dock-btn" id="rs-mcp-hub-btn" title="MCP Hub & Catalog" aria-label="MCP Hub" {
                                 (lucide(ICON_PLUG, 16))
                                 span { "MCP" }
                             }
@@ -207,6 +207,12 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
 
                         div class="rs-usage-popover" id="rs-usage-popover" role="region" aria-label="Context and usage inspector" hidden {}
                         div class="rs-attention-popover" id="rs-attention-popover" role="region" aria-label="Needs attention inbox" hidden {
+                            div class="rs-attention-pop-chrome" {
+                                strong { "Needs Attention" }
+                                button type="button" class="rs-mini-icon-btn" id="rs-attention-close-btn" aria-label="Close notifications" title="Close" {
+                                    (lucide(ICON_X, 14))
+                                }
+                            }
                             div class="rs-scope-bar" id="rs-attention-scope-bar" role="tablist" aria-label="Notification scope" {
                                 button type="button" class="rs-scope-tab active" role="tab" data-attention-scope="local" aria-selected="true" { "This host" }
                                 button type="button" class="rs-scope-tab" role="tab" data-attention-scope="all" hx-sync="#rs-attention-all-hosts-body:abort" aria-selected="false" { "All hosts" }
@@ -346,27 +352,42 @@ fn render_chip_rail(list_id: &str) -> Markup {
     }
 }
 
+pub(crate) fn render_dialog_header(title: &str, close_id: &str) -> Markup {
+    html! {
+        header class="rs-dialog-hdr" {
+            strong { (title) }
+            button type="button" class="rs-icon-btn" aria-label="Close" title="Close (Esc)" id=(close_id) { (lucide(ICON_X, 15)) }
+        }
+    }
+}
+
+fn render_about_link(title: &str, href: &str, display_url: &str) -> Markup {
+    html! {
+        a class="rs-about-link" href=(href) target="_blank" rel="noopener noreferrer" {
+            span class="rs-about-link-title" { (title) }
+            span class="rs-about-link-url rs-mono" { (display_url) }
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Markup {
     html! {
         dialog id="rs-new-session-dialog" {
             article style="max-width: 560px; width: 92vw;" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-new-session-close" {}
-                    strong { "New Session" }
-                }
+                (render_dialog_header("New Session", "rs-new-session-close"))
                 form id="rs-new-session-form" style="margin:0;display:flex;flex-direction:column;gap:0.7rem;" {
                     div id="rs-smart-repos-wrap" hidden {
                         div class="rs-section-label" { "Projects" }
                         (render_chip_rail("rs-smart-repos"))
                     }
-                    div id="rs-smart-agents-wrap" hidden {
-                        div class="rs-section-label" { "Agent" }
-                        (render_chip_rail("rs-smart-agents"))
-                    }
                     div id="rs-smart-hosts-wrap" hidden {
                         div class="rs-section-label" { "Host" }
                         (render_chip_rail("rs-smart-hosts"))
+                    }
+                    div id="rs-smart-agents-wrap" hidden {
+                        div class="rs-section-label" { "Agent" }
+                        (render_chip_rail("rs-smart-agents"))
                     }
                     label style="margin:0;" {
                         "Working directory"
@@ -398,10 +419,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         }
         dialog id="rs-pair-dialog" {
             article style="max-width: 400px; text-align: center;" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-pair-close" {}
-                    strong { "Pair Android Phone" }
-                }
+                (render_dialog_header("Pair Android Phone", "rs-pair-close"))
                 p class="rs-muted" { "Scan with the Redstart Android app to connect your phone, or continue straight into the Web UI." }
                 img id="rs-pair-qr-img" alt="Redstart Pairing QR" style="width: 260px; height: 260px; border-radius: 0.75rem; background: #fff; padding: 0.5rem;";
                 footer style="display: flex; justify-content: center; margin-top: 0.75rem;" {
@@ -411,10 +429,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         }
         dialog id="rs-about-dialog" {
             article class="rs-about-article" {
-                header {
-                    button type="button" aria-label="Close" rel="prev" id="rs-about-close" {}
-                    strong { "About Redstart" }
-                }
+                (render_dialog_header("About Redstart", "rs-about-close"))
                 div class="rs-about-hero" {
                     img src=(favicon_href) alt="Redstart logo" class="rs-about-logo";
                     h3 style="margin:0.35rem 0 0.1rem;font-size:1.25rem;" { "Redstart" }
@@ -446,22 +461,10 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     }
                 }
                 div class="rs-about-links" {
-                    a class="rs-about-link" href="https://redstart.westness.cc" target="_blank" rel="noopener noreferrer" {
-                        span class="rs-about-link-title" { "Project Website" }
-                        span class="rs-about-link-url rs-mono" { "redstart.westness.cc" }
-                    }
-                    a class="rs-about-link" href="https://github.com/bradwestness/redstart/wiki" target="_blank" rel="noopener noreferrer" {
-                        span class="rs-about-link-title" { "Documentation & Wiki" }
-                        span class="rs-about-link-url rs-mono" { "github.com/bradwestness/redstart/wiki" }
-                    }
-                    a class="rs-about-link" href="https://github.com/bradwestness/redstart" target="_blank" rel="noopener noreferrer" {
-                        span class="rs-about-link-title" { "GitHub Repository" }
-                        span class="rs-about-link-url rs-mono" { "github.com/bradwestness/redstart" }
-                    }
-                    a class="rs-about-link" href="https://github.com/bradwestness/redstart/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" {
-                        span class="rs-about-link-title" { "MIT License" }
-                        span class="rs-about-link-url rs-mono" { "github.com/bradwestness/redstart/blob/main/LICENSE" }
-                    }
+                    (render_about_link("Project Website", "https://redstart.westness.cc", "redstart.westness.cc"))
+                    (render_about_link("Documentation & Wiki", "https://github.com/bradwestness/redstart/wiki", "github.com/bradwestness/redstart/wiki"))
+                    (render_about_link("GitHub Repository", "https://github.com/bradwestness/redstart", "github.com/bradwestness/redstart"))
+                    (render_about_link("MIT License", "https://github.com/bradwestness/redstart/blob/main/LICENSE", "github.com/bradwestness/redstart/blob/main/LICENSE"))
                 }
                 p class="rs-muted" style="text-align:center;font-size:0.76rem;margin:0.85rem 0 0;" {
                     "MIT Licensed · Built with Rust, Axum, Maud, HTMX, Pico CSS & UniFFI"

@@ -647,6 +647,16 @@ button.rs-config-chip:not(.is-static):hover,
 button.rs-config-chip.active {
   color: var(--rs-text); background: var(--rs-hover-wash);
 }
+[data-theme="light"] button.rs-config-chip:not(.is-static) {
+  border: 1px solid var(--rs-border-strong);
+  background: var(--rs-surface-alt);
+  color: var(--rs-text);
+}
+[data-theme="light"] button.rs-config-chip:not(.is-static):hover,
+[data-theme="light"] button.rs-config-chip.active {
+  border-color: rgba(var(--rs-accent-rgb), 0.45);
+  background: var(--rs-accent-tint);
+}
 .rs-config-chip-lbl { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rs-config-chip-chev {
   display: inline-flex; align-items: center; opacity: 0.78;

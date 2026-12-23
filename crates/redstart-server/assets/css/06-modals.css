@@ -25,7 +25,7 @@
 }
 .rs-pref-seg-btn:hover { color: inherit; }
 .rs-pref-seg-btn.active { background: var(--rs-accent); color: #fff; }
-.rs-pref-copy { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; }
+.rs-pref-copy { display: flex; flex-direction: column; gap: 0.12rem; min-width: 0; flex: 1; }
 .rs-pref-copy strong { font-size: 0.88rem; font-weight: 600; }
 .rs-pref-copy span { font-size: 0.76rem; line-height: 1.35; }
 .rs-pref-sub {
@@ -712,6 +712,49 @@
   background: var(--rs-surface);
   border-bottom: 1px solid var(--rs-border);
   overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+.rs-underline-tabs::-webkit-scrollbar { display: none; }
+.rs-dialog-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.rs-dialog-hdr > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rs-handoff-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.rs-handoff-group { display: flex; flex-direction: column; gap: 0.3rem; }
+.rs-handoff-group-lbl {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rs-muted);
+}
+#rs-handoff-agents .rs-chip {
+  border: 1px solid var(--rs-border-strong);
+  background: var(--rs-surface-2);
+  color: var(--rs-text);
+  border-radius: var(--rs-radius-sm);
+}
+#rs-handoff-agents .rs-chip:hover {
+  border-color: var(--rs-accent);
+  background: var(--rs-accent-tint);
+}
+#rs-handoff-agents .rs-chip.active {
+  border-color: var(--rs-accent);
+  background: var(--rs-accent-tint-strong);
+  color: var(--rs-accent-soft);
+}
+[data-theme="light"] #rs-handoff-agents .rs-chip.active {
+  color: var(--rs-text);
+  font-weight: 600;
 }
 .rs-underline-tab {
   display: inline-flex;
