@@ -178,10 +178,15 @@ private fun McpServerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val approvalNote = if (srv.requireApproval.isNotEmpty()) " · Approval (${srv.requireApproval.size})" else ""
+                val statusColor = when (srv.status) {
+                    "connected", "ready" -> LocalRedstartTokens.current.okText
+                    "auth_expired" -> MaterialTheme.colorScheme.error
+                    else -> LocalRedstartTokens.current.warnText
+                }
                 Text(
                     text = "${mcpStatusLabel(srv.status)}$approvalNote",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (srv.needsReconnect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    color = statusColor,
                 )
                 Spacer(Modifier.weight(1f))
                 if (srv.authMode == "oauth2") {

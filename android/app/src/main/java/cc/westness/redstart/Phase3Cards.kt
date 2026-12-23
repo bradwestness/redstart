@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.AuthMethodInfo
 
 data class PendingAuthPrompt(
@@ -56,7 +57,7 @@ fun SubagentActivityCard(item: TimelineItem.Subagent) {
     val isErr = low == "failed" || low == "error" || low == "cancelled" || low == "canceled"
     val statusTint = when {
         isErr -> MaterialTheme.colorScheme.error
-        isDone -> Color(0xFF4ADE80)
+        isDone -> LocalRedstartTokens.current.okText
         else -> MaterialTheme.colorScheme.primary
     }
 

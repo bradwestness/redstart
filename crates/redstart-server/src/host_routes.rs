@@ -113,6 +113,12 @@ pub(crate) async fn health_handler(
         });
     }
     let catalog = state.app.registry.list_agents();
+    let local_agents: Vec<String> = catalog
+        .agents
+        .into_iter()
+        .filter(|a| a.remote_host_id.is_none() && !a.id.starts_with("remote_"))
+        .map(|a| a.id)
+        .collect();
     let identity = effective_self_identity(&state);
     Json(HealthResponse {
         service: "redstart-server",
@@ -121,7 +127,7 @@ pub(crate) async fn health_handler(
         auth_required,
         tailscale_auth,
         connected_clients: state.app.connected_clients.load(Ordering::Relaxed),
-        agents: catalog.agents.into_iter().map(|a| a.id).collect(),
+        agents: local_agents,
         server_version: Some(crate::SERVER_VERSION),
         api_version: Some(redstart_protocol::CURRENT_SERVER_API_VERSION),
         min_client_api_version: Some(redstart_protocol::CURRENT_MIN_CLIENT_API_VERSION),
@@ -137,8 +143,13 @@ pub(crate) async fn health_handler(
 
 async fn collect_hosts_overview(state: &RouterState, force_refresh: bool) -> HostsOverviewResponse {
     let catalog = state.app.registry.list_agents();
+    let local_agent_count = catalog
+        .agents
+        .iter()
+        .filter(|a| a.remote_host_id.is_none() && !a.id.starts_with("remote_"))
+        .count();
     let self_host =
-        SelfHostOverview::from_identity(effective_self_identity(state), catalog.agents.len());
+        SelfHostOverview::from_identity(effective_self_identity(state), local_agent_count);
     let ((tailnet_name, tailscale_available, mut discovered_peers), mesh_peers) = if force_refresh {
         tokio::join!(
             discover_tailnet_redstart_hosts(true),

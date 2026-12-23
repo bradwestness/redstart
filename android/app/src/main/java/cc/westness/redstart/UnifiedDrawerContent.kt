@@ -437,7 +437,7 @@ private fun UnifiedSessionRow(
 private fun UnifiedSessionTitleRow(title: String, isSelected: Boolean, liveRank: Int, isPinned: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (liveRank > 0) {
-            val dotColor = if (liveRank >= 2) MaterialTheme.colorScheme.primary else Color(0xFF22C55E)
+            val dotColor = if (liveRank >= 2) MaterialTheme.colorScheme.primary else LocalRedstartTokens.current.okText
             Surface(shape = CircleShape, color = dotColor, modifier = Modifier.size(7.dp)) {}
         }
         Text(

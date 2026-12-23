@@ -257,3 +257,65 @@ async fn git_commit_diff_and_file_diff_override_user_diff_config_and_preserve_ab
         "working tree diff must not include ANSI escape sequences"
     );
 }
+
+#[tokio::test]
+async fn git_history_graph_excludes_redstart_checkpoints_by_default_and_includes_on_opt_in() {
+    let unique = format!(
+        "redstart-git-history-cp-test-{}-{}",
+        std::process::id(),
+        crate::host_identity::generate_host_id()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.name", "Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    std::fs::write(dir.join("README.md"), "hello\n").expect("write");
+    run(&["add", "README.md"]);
+    run(&["commit", "-m", "Real branch commit"]);
+
+    let tree = run(&["write-tree"]);
+    let head = run(&["rev-parse", "HEAD"]);
+    let cp_sha = run(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &head,
+        "-m",
+        "redstart checkpoint run-1 pre-turn",
+    ]);
+    run(&["update-ref", "refs/redstart/checkpoints/run-1/0", &cp_sha]);
+
+    let default_hist = git_history_graph(&dir, None, Some(20), false).await;
+    let with_cp_hist = git_history_graph(&dir, None, Some(20), true).await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(default_hist.is_repo);
+    assert!(!default_hist.include_checkpoints);
+    assert_eq!(default_hist.commits.len(), 1);
+    assert_eq!(default_hist.commits[0].subject, "Real branch commit");
+
+    assert!(with_cp_hist.is_repo);
+    assert!(with_cp_hist.include_checkpoints);
+    assert_eq!(with_cp_hist.commits.len(), 2);
+    assert!(
+        with_cp_hist
+            .commits
+            .iter()
+            .any(|c| c.subject.contains("redstart checkpoint"))
+    );
+}

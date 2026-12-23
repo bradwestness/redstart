@@ -301,7 +301,7 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
     assert_eq!(git.files.len(), 1);
     assert_eq!(git.files[0].path, "src/lib.rs");
 
-    let hist = core_fetch_git_history(&ws_url, tok.clone(), "/repo", None).expect("history");
+    let hist = core_fetch_git_history(&ws_url, tok.clone(), "/repo", None, false).expect("history");
     assert_eq!(hist.commits.len(), 1);
     let rail = hist.commits[0].rail.as_ref().expect("rail");
     assert_eq!(rail.node.kind, CoreRailNodeKind::Tip);

@@ -246,6 +246,7 @@ export function createInitialState(): WebState {
     wsExpandedDirs: new Set(),
     gitHistory: null,
     historyPath: null,
+    historyIncludeCheckpoints: false,
     hostStats: null,
     slashCommands: [],
     dirListing: null,

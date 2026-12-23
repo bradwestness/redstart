@@ -458,6 +458,7 @@ export interface WebState {
   wsExpandedDirs: Set<string>;
   gitHistory: unknown;
   historyPath: string | null;
+  historyIncludeCheckpoints?: boolean;
   hostStats: unknown;
   hostWindow?: string | null;
   slashCommands: SlashCommandEntry[];

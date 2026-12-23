@@ -36,8 +36,17 @@
   --rs-text: #d4dae6;
   --rs-muted: #858f9f;
   --rs-hover-wash: rgba(255, 255, 255, 0.055);
+  --rs-row-hover-bg: #25292f;
   --rs-seg-active-bg: #2e3545;
   --rs-seg-active-fg: #eef2f9;
+  --rs-ok-text: #4ade80;
+  --rs-ok-bg: rgba(74, 222, 128, 0.14);
+  --rs-warn-text: #fbbf24;
+  --rs-caution-text: #fb923c;
+  --rs-err-text: #f87171;
+  --rs-info-text: #38bdf8;
+  --rs-purple-text: #c084fc;
+  --rs-folder-icon: #e2a74e;
 
   /* Radius & Elevation Scale */
   --rs-radius-xs: 4px;
@@ -133,8 +142,17 @@
   --rs-text: #1f242d;
   --rs-muted: #5d6676;
   --rs-hover-wash: rgba(15, 23, 42, 0.045);
+  --rs-row-hover-bg: #e8eaee;
   --rs-seg-active-bg: #ffffff;
   --rs-seg-active-fg: #181c23;
+  --rs-ok-text: #166534;
+  --rs-ok-bg: rgba(21, 128, 61, 0.11);
+  --rs-warn-text: #92400e;
+  --rs-caution-text: #9a3412;
+  --rs-err-text: #b91c1c;
+  --rs-info-text: #0369a1;
+  --rs-purple-text: #7e22ce;
+  --rs-folder-icon: #b45309;
 
   --rs-shadow-modal: 0 24px 56px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.08);
   --rs-shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(15, 23, 42, 0.07);

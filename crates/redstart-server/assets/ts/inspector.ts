@@ -109,7 +109,11 @@ const isStalePanelXhr = (
   );
 
 const panelSig = (tab: string): string =>
-  `${tab}:${state.cwd}:${tab === 'history' ? (state.historyPath || '') : ''}`;
+  `${tab}:${state.cwd}:${
+    tab === 'history'
+      ? `${state.historyPath || ''}:${state.historyIncludeCheckpoints ? '1' : '0'}`
+      : ''
+  }`;
 
 export const abortActiveInspectorPanelXhr = abortActiveHostXhr;
 
@@ -144,7 +148,8 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
       if (!target) return;
       const winBtn = target.closest<HTMLElement>('button[data-host-window]');
       if (winBtn) return selectHostWindow(winBtn.dataset.hostWindow);
-      if (target.closest('[data-clear-history-path]')) return void (state.historyPath = null);
+      if (target.closest('[data-clear-history-path]')) return;
+      if (target.closest('[data-toggle-history-checkpoints]')) return;
       const allBtn = target.closest<HTMLElement>('button[data-preview-all-diff]');
       if (allBtn?.dataset.previewAllDiff) {
         return void previewAllChanges(
@@ -196,6 +201,16 @@ export function ensureInspectorPanels(): Partial<Record<InspectorTab, HtmxPanelE
         cancelPendingChangesPoll();
         trackChangesEtag(state.cwd, d.xhr?.getResponseHeader?.('ETag'));
         syncGitStatusFromChangesDom(d.target);
+      } else if (
+        d?.target?.id === 'rs-inspector-panel-history' && !isStalePanelXhr('history', d.xhr)
+      ) {
+        const clearBtn = d.target.querySelector<HTMLElement>('[data-clear-history-path]');
+        const cpBtn = d.target.querySelector<HTMLElement>('[data-toggle-history-checkpoints]');
+        if (!clearBtn) state.historyPath = null;
+        if (cpBtn) {
+          state.historyIncludeCheckpoints = cpBtn.dataset.toggleHistoryCheckpoints === '0';
+        }
+        state.inspectorPanelSigs.history = panelSig('history');
       }
     });
     bindHostPanelEvents(body);
@@ -244,9 +259,10 @@ export function loadHtmxPanel(tab: InspectorTab | string, force = false): void {
   if (tab !== 'changes' && tab !== 'history') return;
   const cwdParam = encodeURIComponent(state.cwd);
   const pathQ = state.historyPath ? `&path=${encodeURIComponent(state.historyPath)}` : '';
+  const cpQ = state.historyIncludeCheckpoints ? '&include_checkpoints=1' : '';
   const url = tab === 'changes'
     ? `${getBasePrefix()}/partials/git-changes?cwd=${cwdParam}`
-    : `${getBasePrefix()}/partials/git-history?cwd=${cwdParam}${pathQ}`;
+    : `${getBasePrefix()}/partials/git-history?cwd=${cwdParam}${pathQ}${cpQ}`;
   panel.setAttribute('hx-sync', 'this:replace');
   if (tab === 'changes') cancelPendingChangesPoll();
   ps.dispatchPanelAction({ type: 'inspector_panel_bumped', tab });

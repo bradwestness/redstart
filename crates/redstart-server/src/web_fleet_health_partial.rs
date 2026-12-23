@@ -204,6 +204,42 @@ fn render_add_host_panel(
     }
 }
 
+fn format_gib(mb: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let gib = mb as f64 / 1024.0;
+    if gib < 10.0 && !mb.is_multiple_of(1024) {
+        format!("{gib:.1}")
+    } else {
+        format!("{gib:.0}")
+    }
+}
+
+fn render_fleet_metrics(h: &FleetHostHealth) -> Markup {
+    html! {
+        div class="rs-fleet-metrics rs-mono" {
+            @if let Some(cpu) = h.cpu_usage_pct {
+                span { "CPU " (format!("{cpu:.0}%")) }
+            }
+            @if let (Some(used), Some(total)) = (h.mem_used_mb, h.mem_total_mb) {
+                span { "RAM " (used / 1024) "/" (total / 1024) "G" }
+            }
+            @if let Some(gpu) = h.gpu.as_ref() {
+                @if let (Some(gu), Some(gt)) = (gpu.mem_used_mb, gpu.mem_total_mb) {
+                    @if gt > 0 {
+                        span title=(gpu.name) { "VRAM " (format_gib(gu)) "/" (format_gib(gt)) "G" }
+                    }
+                }
+            }
+            span { (h.active_turns) " turns" }
+            @if let Some(ms) = h.latency_ms {
+                @if !h.is_self {
+                    span { (ms) "ms" }
+                }
+            }
+        }
+    }
+}
+
 fn render_fleet_health_card(
     h: &FleetHostHealth,
     peer_meta: Option<&FleetPeerPublic>,
@@ -251,25 +287,7 @@ fn render_fleet_health_card(
                 (render_fleet_card_controls(h, peer_meta, is_mesh, add_peer_url, base_prefix))
             }
             @if h.online {
-                div class="rs-fleet-metrics rs-mono" {
-                    @if let Some(cpu) = h.cpu_usage_pct {
-                        span { "CPU " (format!("{cpu:.0}%")) }
-                    }
-                    @if let (Some(used), Some(total)) = (h.mem_used_mb, h.mem_total_mb) {
-                        span { "RAM " (used / 1024) "/" (total / 1024) "G" }
-                    }
-                    @if let Some(gpu) = h.gpu.as_ref() {
-                        @if let (Some(gu), Some(gt)) = (gpu.mem_used_mb, gpu.mem_total_mb) {
-                            span { "VRAM " (gu / 1024) "/" (gt / 1024) "G" }
-                        }
-                    }
-                    span { (h.active_turns) " turns" }
-                    @if let Some(ms) = h.latency_ms {
-                        @if !h.is_self {
-                            span { (ms) "ms" }
-                        }
-                    }
-                }
+                (render_fleet_metrics(h))
                 @if !h.installed_agents.is_empty() {
                     div class="rs-fleet-agents" {
                         @for a in &h.installed_agents {

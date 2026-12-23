@@ -454,7 +454,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun invokePanelAction(panelId: String, actionId: String, value: String? = null) = panelsCoordinator.invokeAction(panelId, actionId, value)
     fun dismissSessionPanel(panelId: String) = panelsCoordinator.dismissPanel(panelId)
     fun searchWorkspaceFiles(query: String) = workspaceInspector.searchWorkspaceFiles(query)
-    fun openGitHistory(path: String? = null) = workspaceInspector.openGitHistory(path)
+    fun openGitHistory(path: String? = null, includeCheckpoints: Boolean? = null) = workspaceInspector.openGitHistory(path, includeCheckpoints)
     suspend fun browseDirectories(path: String, hostId: String? = null): DirectoryListUi? = workspaceInspector.browseDirectories(path, hostId)
     fun openCommitDiff(hash: String) = workspaceInspector.openCommitDiff(hash)
     fun openAllChangesDiff(mode: String = "working", filterPaths: List<String>? = null) = workspaceInspector.openAllChangesDiff(mode, filterPaths)

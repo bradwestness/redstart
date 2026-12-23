@@ -274,8 +274,8 @@ fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
     let edit_json = serde_json::to_string(task).unwrap_or_default();
     let human_schedule = describe_cron_human(&task.cron_expr);
     let status_color = match task.last_status.as_deref() {
-        Some("ok") => "#5ec287",
-        Some("error") => "#e88c8c",
+        Some("ok") => "var(--rs-ok-text)",
+        Some("error") => "var(--rs-err-text)",
         Some("running") => "var(--rs-accent)",
         _ => "var(--rs-muted)",
     };
@@ -360,7 +360,7 @@ fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
                 span { (agent_label) " · " (task.cwd) }
             }
             @if let Some(err) = task.last_error.as_deref().filter(|s| !s.is_empty()) {
-                div style="color:#e88c8c;font-size:0.75rem;" { "Error: " (err) }
+                div style="color:var(--rs-err-text);font-size:0.75rem;" { "Error: " (err) }
             } @else if let Some(prev) = task.last_preview.as_deref().filter(|s| !s.is_empty()) {
                 div class="rs-muted" style="font-size:0.75rem;" {
                     "Last reply: " (truncate_chars(prev, 130))

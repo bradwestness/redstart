@@ -294,7 +294,7 @@ async fn workspace_file_diff_commit_and_history_emit_semantic_highlight_and_rail
             .any(|s| s[2] == token_kind::DIFF_ADD)
     );
 
-    let history = git_history_graph(&dir, None, Some(20)).await;
+    let history = git_history_graph(&dir, None, Some(20), false).await;
     assert!(history.is_repo);
     assert_eq!(history.rail_palette.len(), RAIL_PALETTE.len());
     assert!(history.commits.len() >= 4);

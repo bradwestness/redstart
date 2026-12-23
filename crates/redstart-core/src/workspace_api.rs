@@ -71,11 +71,15 @@ pub fn core_fetch_git_history(
     token: Option<String>,
     cwd: &str,
     path: Option<String>,
+    include_checkpoints: bool,
 ) -> Option<CoreGitHistory> {
     let mut qs = format!("cwd={}", percent_encode(cwd));
     if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         qs.push_str("&path=");
         qs.push_str(&percent_encode(p));
+    }
+    if include_checkpoints {
+        qs.push_str("&include_checkpoints=1");
     }
     let raw = core_http_get_json(
         ws_url,
@@ -111,6 +115,7 @@ pub fn core_fetch_git_history(
     Some(CoreGitHistory {
         is_repo: opt_bool(&obj, "is_repo", false),
         path: opt_non_blank(&obj, "path"),
+        include_checkpoints: opt_bool(&obj, "include_checkpoints", include_checkpoints),
         max_lanes: opt_i32(&obj, "max_lanes", 1),
         commits,
         rail_palette: parse_string_list(&obj, "rail_palette"),

@@ -319,9 +319,11 @@ fn push_unified(
     entries: Vec<HostAgentSessionEntry>,
 ) {
     for e in entries {
-        agent_map
-            .entry(e.agent_id.clone())
-            .or_insert_with(|| e.agent_label.clone());
+        if !e.agent_id.starts_with("remote_") {
+            agent_map
+                .entry(e.agent_id.clone())
+                .or_insert_with(|| e.agent_label.clone());
+        }
         out.push(UnifiedSessionItem {
             host_id: host_id.to_owned(),
             host_name: host_name.to_owned(),
@@ -406,6 +408,7 @@ pub(crate) async fn fleet_sessions_handler(
         .list_agents()
         .agents
         .into_iter()
+        .filter(|a| a.remote_host_id.is_none() && !a.id.starts_with("remote_"))
         .map(|a| (a.id, a.label))
         .collect();
     let mut errors: Vec<FleetHostError> = Vec::new();

@@ -434,7 +434,11 @@ export function restoreTimelineAnchor(
 export function renderGroupStatusIconHtml(status: ToolGroupStatus | string): string {
   if (status === 'active') return '<span class="rs-live-dot" aria-hidden="true"></span>';
   if (status === 'error') {
-    return `<span style="color:#f87171;display:inline-flex">${lucideSvg('alertCircle', 14)}</span>`;
+    return `<span style="color:var(--rs-err-text);display:inline-flex">${
+      lucideSvg('alertCircle', 14)
+    }</span>`;
   }
-  return `<span style="color:#4ade80;display:inline-flex">${lucideSvg('checkCircle', 14)}</span>`;
+  return `<span style="color:var(--rs-ok-text);display:inline-flex">${
+    lucideSvg('checkCircle', 14)
+  }</span>`;
 }

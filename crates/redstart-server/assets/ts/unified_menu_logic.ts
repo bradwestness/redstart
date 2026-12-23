@@ -63,13 +63,35 @@ export interface UnifiedMenuFilters {
   includeArchived: boolean;
 }
 
-export function countActiveAdvancedFilters(f: UnifiedMenuFilters): number {
-  let count = 0;
-  if (f.hostId) count += 1;
-  if (f.agentId) count += 1;
-  if (f.includeArchived) count += 1;
-  return count;
+const sanitizeAgentSlug = (raw: string): string =>
+  raw.toLowerCase().replace(/^[^a-z0-9]+/, '').replace(/[^a-z0-9]+/g, '-').slice(0, 20)
+    .replace(/-+$/, '') || 'agent';
+
+export function matchesAgentFilter(itemAgentId: string, filterAgentId: string): boolean {
+  if (itemAgentId === filterAgentId) return true;
+  const parts = itemAgentId.split('_');
+  return parts.length === 4 && parts[0] === 'remote' &&
+    parts[2] === sanitizeAgentSlug(filterAgentId);
 }
+
+function dedupeFilterAgents(
+  rawAgents: readonly FleetSessionAgentSummary[],
+): FleetSessionAgentSummary[] {
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
+  return rawAgents.filter((a) => {
+    const lbl = a.label.trim().toLowerCase();
+    if (!a.id || a.id.startsWith('remote_') || seenIds.has(a.id) || (lbl && seenLabels.has(lbl))) {
+      return false;
+    }
+    seenIds.add(a.id);
+    if (lbl) seenLabels.add(lbl);
+    return true;
+  });
+}
+
+export const countActiveAdvancedFilters = (f: UnifiedMenuFilters): number =>
+  Number(Boolean(f.hostId)) + Number(Boolean(f.agentId)) + Number(f.includeArchived);
 
 function parseSessionItem(raw: unknown): UnifiedSessionRecord | null {
   if (!isRecord(raw) || typeof raw.session_id !== 'string' || !raw.session_id.trim()) return null;
@@ -121,10 +143,12 @@ export function parseFleetSessionsPayload(raw: unknown): FleetSessionsPayload | 
     })).filter((h) => Boolean(h.host_id))
     : [];
   const agents: FleetSessionAgentSummary[] = Array.isArray(raw.agents)
-    ? raw.agents.filter(isRecord).map((a) => ({
-      id: typeof a.id === 'string' ? a.id : '',
-      label: typeof a.label === 'string' ? a.label : (typeof a.id === 'string' ? a.id : ''),
-    })).filter((a) => Boolean(a.id))
+    ? dedupeFilterAgents(
+      raw.agents.filter(isRecord).map((a) => ({
+        id: typeof a.id === 'string' ? a.id : '',
+        label: typeof a.label === 'string' ? a.label : (typeof a.id === 'string' ? a.id : ''),
+      })),
+    )
     : [];
   const sessions = raw.sessions.map(parseSessionItem).filter(
     (s): s is UnifiedSessionRecord => s !== null,
@@ -234,7 +258,7 @@ export function filterUnifiedSessions(
     if (!f.includeArchived && item.archived) return false;
     if (f.tab === 'pinned' && !item.pinned) return false;
     if (f.hostId && item.host_id !== f.hostId) return false;
-    if (f.agentId && item.agent_id !== f.agentId) return false;
+    if (f.agentId && !matchesAgentFilter(item.agent_id, f.agentId)) return false;
     if (q) {
       if (item.is_self && Boolean(searchSnippets?.[item.session_id])) return true;
       const hay = [

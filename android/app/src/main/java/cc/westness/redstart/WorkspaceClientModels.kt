@@ -147,6 +147,7 @@ data class GitGraphCommitUi(
 data class GitHistoryUi(
     val isRepo: Boolean,
     val path: String?,
+    val includeCheckpoints: Boolean = false,
     val maxLanes: Int,
     val commits: List<GitGraphCommitUi>,
     val railPalette: List<String> = emptyList(),

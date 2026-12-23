@@ -109,13 +109,22 @@ internal fun MutedPeerRow(peer: FleetPeerUi, onUnmute: () -> Unit) {
     }
 }
 
+private fun formatFleetGib(mb: Long): String {
+    val gib = mb.toDouble() / 1024.0
+    return if (gib < 10.0 && mb % 1024L != 0L) {
+        String.format(Locale.US, "%.1f", gib)
+    } else {
+        String.format(Locale.US, "%.0f", gib)
+    }
+}
+
 internal fun formatFleetHostMetricsLine(host: FleetHostHealthUi): String = buildList {
     host.cpuUsagePct?.let { add(String.format(Locale.US, "CPU %.0f%%", it)) }
     if (host.memUsedMb != null && host.memTotalMb != null) {
         add("RAM ${host.memUsedMb / 1024}/${host.memTotalMb / 1024}G")
     }
-    if (host.gpuMemUsedMb != null && host.gpuMemTotalMb != null) {
-        add("VRAM ${host.gpuMemUsedMb / 1024}/${host.gpuMemTotalMb / 1024}G")
+    if (host.gpuMemUsedMb != null && host.gpuMemTotalMb != null && host.gpuMemTotalMb > 0L) {
+        add("VRAM ${formatFleetGib(host.gpuMemUsedMb)}/${formatFleetGib(host.gpuMemTotalMb)}G")
     }
     add("${host.activeTurns} turns")
     if (!host.isSelf && host.latencyMs != null) add("${host.latencyMs}ms")
@@ -200,9 +209,10 @@ internal fun FleetHealthHostCard(
             }
             FleetHostTrailingAction(isSelf = host.isSelf, onMutePeer = onMutePeer, onDeletePeer = onDeletePeer)
         }
-        if (host.installedAgents.isNotEmpty()) {
+        val localAgents = host.installedAgents.filterNot { it.startsWith("remote_") }
+        if (localAgents.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                host.installedAgents.forEach { agent -> FleetHostBadge(agent) }
+                localAgents.forEach { agent -> FleetHostBadge(agent) }
             }
         }
         FleetHealthHostActions(host = host, waking = waking, updating = updating, onSwitch = onSwitch, onUpdate = onUpdate, onWake = onWake)

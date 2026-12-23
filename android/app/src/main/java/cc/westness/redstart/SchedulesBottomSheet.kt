@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -296,7 +297,7 @@ private fun ScheduleTaskListRow(
                     )
                     task.lastStatus?.let { st ->
                         val stColor = when (st) {
-                            "ok" -> Color(0xFF5EC287)
+                            "ok" -> LocalRedstartTokens.current.okText
                             "error" -> MaterialTheme.colorScheme.error
                             "running" -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant

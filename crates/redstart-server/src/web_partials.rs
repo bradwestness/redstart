@@ -37,10 +37,16 @@ fn format_local_date(unix_secs: i64) -> String {
 /// Renders the Git History inspector panel partial with server-rendered SVG lane rails.
 #[must_use]
 pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cwd: &str) -> Markup {
-    let clear_url = format!(
-        "{base_prefix}/partials/git-history?cwd={}",
-        encode_query_component(cwd)
-    );
+    let cwd_q = encode_query_component(cwd);
+    let cp_q = if hist.include_checkpoints {
+        "&include_checkpoints=1"
+    } else {
+        ""
+    };
+    let clear_url = format!("{base_prefix}/partials/git-history?cwd={cwd_q}{cp_q}");
+    let toggle_next = if hist.include_checkpoints { "0" } else { "1" };
+    let toggle_url =
+        format!("{base_prefix}/partials/git-history?cwd={cwd_q}&include_checkpoints={toggle_next}");
 
     html! {
         @if let Some(path_filter) = hist.path.as_deref().filter(|p| !p.is_empty()) {
@@ -58,6 +64,20 @@ pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cw
                     hx-target="#rs-inspector-panel-history"
                     hx-swap="innerHTML" {
                     "All repo"
+                }
+            }
+        } @else if hist.is_repo {
+            div style="display:flex;align-items:center;justify-content:flex-end;gap:0.35rem;margin-bottom:0.25rem;" {
+                button type="button"
+                    class=(if hist.include_checkpoints { "rs-chip active" } else { "rs-chip" })
+                    id="rs-toggle-hist-checkpoints"
+                    data-toggle-history-checkpoints=(toggle_next)
+                    aria-pressed=(if hist.include_checkpoints { "true" } else { "false" })
+                    title="Show hidden Redstart checkpoint commits (refs/redstart/*)"
+                    hx-get=(toggle_url)
+                    hx-target="#rs-inspector-panel-history"
+                    hx-swap="innerHTML" {
+                    "Checkpoints"
                 }
             }
         }

@@ -135,10 +135,12 @@ function renderFilterPopoverControls(): void {
   }
   const agentsWrap = $('rs-filter-agents-wrap');
   const agentChips = $('rs-filter-agent-chips');
-  const agents = payload?.agents.length ? payload.agents : state.agents.map((a) => ({
-    id: a.id,
-    label: a.label ?? a.name ?? a.id,
-  }));
+  const agents = payload?.agents.length
+    ? payload.agents
+    : state.agents.filter((a) => !a.remote_host_id && !a.id.startsWith('remote_')).map((a) => ({
+      id: a.id,
+      label: a.label ?? a.name ?? a.id,
+    }));
   if (agentsWrap && agentChips) {
     const showAgents = agents.length > 1;
     agentsWrap.hidden = !showAgents;

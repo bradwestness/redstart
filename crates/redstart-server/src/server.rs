@@ -799,7 +799,10 @@ async fn workspace_history_handler(
     let cwd = resolve_query_cwd(&query);
     let path_filter = query.get("path").map(String::as_str);
     let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
-    Json(git_history_graph(&cwd, path_filter, limit).await).into_response()
+    let include_checkpoints = query
+        .get("include_checkpoints")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"));
+    Json(git_history_graph(&cwd, path_filter, limit, include_checkpoints).await).into_response()
 }
 
 async fn workspace_commit_handler(

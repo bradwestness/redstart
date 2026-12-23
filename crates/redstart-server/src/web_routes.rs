@@ -280,7 +280,10 @@ async fn partial_git_history_handler(
     let cwd_str = cwd.to_string_lossy().into_owned();
     let path_filter = query.get("path").map(String::as_str);
     let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
-    let hist = git_history_graph(&cwd, path_filter, limit).await;
+    let include_checkpoints = query
+        .get("include_checkpoints")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes"));
+    let hist = git_history_graph(&cwd, path_filter, limit, include_checkpoints).await;
     render_git_history_panel(&hist, prefix_from_uri(&uri), &cwd_str).into_response()
 }
 

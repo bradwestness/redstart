@@ -191,22 +191,22 @@ dialog.rs-agent-hub-dialog > article.rs-agent-hub-card {
 
 .rs-hub-status.is-running {
   background: rgba(96, 165, 250, 0.16);
-  color: #60a5fa;
+  color: var(--rs-info-text);
 }
 
 .rs-hub-status.is-warn {
   background: rgba(245, 158, 11, 0.16);
-  color: #f59e0b;
+  color: var(--rs-warn-text);
 }
 
 .rs-hub-status.is-ok {
-  background: rgba(52, 211, 153, 0.14);
-  color: #34d399;
+  background: var(--rs-ok-bg);
+  color: var(--rs-ok-text);
 }
 
 .rs-hub-status.is-error {
   background: rgba(248, 113, 113, 0.16);
-  color: #f87171;
+  color: var(--rs-err-text);
 }
 
 .rs-hub-status.is-muted {
