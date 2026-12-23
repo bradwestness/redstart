@@ -61,6 +61,7 @@ fun WorkspaceInspectorBottomSheet(
     gitStatus: GitStatusUi?,
     gitHistory: GitHistoryUi?,
     gitHistoryPath: String?,
+    gitHistoryIncludeCheckpoints: Boolean = false,
     files: List<String>,
     fileQuery: String,
     hostStats: HostStatsUi?,
@@ -76,6 +77,7 @@ fun WorkspaceInspectorBottomSheet(
     onLoadDiffContext: DiffContextLoader? = null,
     onOpenFile: (String) -> Unit,
     onOpenHistory: (String?) -> Unit,
+    onToggleHistoryCheckpoints: (Boolean) -> Unit = {},
     onOpenCommit: (String) -> Unit,
     onClosePreview: () -> Unit,
     onAttachFile: (String) -> Unit,
@@ -262,7 +264,9 @@ fun WorkspaceInspectorBottomSheet(
                     2 -> GitHistoryTab(
                         history = gitHistory,
                         pathFilter = gitHistoryPath,
+                        includeCheckpoints = gitHistoryIncludeCheckpoints,
                         onClearPath = { onOpenHistory(null) },
+                        onToggleCheckpoints = onToggleHistoryCheckpoints,
                         onOpenCommit = onOpenCommit,
                     )
                     3 -> HostStatsTab(

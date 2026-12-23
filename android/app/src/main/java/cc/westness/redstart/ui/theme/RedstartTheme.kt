@@ -60,6 +60,13 @@ data class RedstartTokens(
     val tonalFill: Color,
     val hoverWash: Color,
     val hairlineColor: Color,
+    val okText: Color,
+    val warnText: Color,
+    val cautionText: Color,
+    val errText: Color,
+    val infoText: Color,
+    val purpleText: Color,
+    val folderIcon: Color,
     val hairlineWidth: Dp = 0.75.dp,
     val readingMaxWidth: Dp = 820.dp,
 )
@@ -70,6 +77,13 @@ private val RedstartDarkTokens = RedstartTokens(
     tonalFill = Slate800,
     hoverWash = Color(0x0FFFFFFF),
     hairlineColor = Color(0x11FFFFFF),
+    okText = Color(0xFF4ADE80),
+    warnText = Color(0xFFFBBF24),
+    cautionText = Color(0xFFFB923C),
+    errText = Color(0xFFF87171),
+    infoText = Color(0xFF38BDF8),
+    purpleText = Color(0xFFC084FC),
+    folderIcon = Color(0xFFE2A74E),
 )
 
 private val RedstartLightTokens = RedstartTokens(
@@ -78,6 +92,13 @@ private val RedstartLightTokens = RedstartTokens(
     tonalFill = Color(0xFFEBEEF3),
     hoverWash = Color(0x0B0F172A),
     hairlineColor = Color(0x130F172A),
+    okText = Color(0xFF166534),
+    warnText = Color(0xFF92400E),
+    cautionText = Color(0xFF9A3412),
+    errText = Color(0xFFB91C1C),
+    infoText = Color(0xFF0369A1),
+    purpleText = Color(0xFF7E22CE),
+    folderIcon = Color(0xFFB45309),
 )
 
 val LocalRedstartTokens = staticCompositionLocalOf { RedstartDarkTokens }

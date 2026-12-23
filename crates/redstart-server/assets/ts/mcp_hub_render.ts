@@ -138,10 +138,10 @@ export function filterMcpCatalog(
 }
 
 function statusMeta(status: string): [string, string] {
-  if (status === 'connected') return ['Connected', '#4ade80'];
-  if (status === 'ready') return ['Ready', '#4ade80'];
-  if (status === 'auth_expired') return ['Reconnect required', '#f87171'];
-  return ['Needs auth', '#fbbf24'];
+  if (status === 'connected') return ['Connected', 'var(--rs-ok-text)'];
+  if (status === 'ready') return ['Ready', 'var(--rs-ok-text)'];
+  if (status === 'auth_expired') return ['Reconnect required', 'var(--rs-err-text)'];
+  return ['Needs auth', 'var(--rs-warn-text)'];
 }
 
 export function renderLocalMcpCard(s: McpHubServerItem): string {
@@ -193,7 +193,7 @@ export function renderLocalMcpCard(s: McpHubServerItem): string {
     }" style="margin:0;padding:0.2rem 0.45rem;font-size:0.74rem;">Remove</button></div></div>` +
     `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.3rem;">${shareChip}${attachChip}${approvalChip}${overrideHint}</div>` +
     (s.last_error
-      ? `<div style="font-size:0.72rem;color:#f87171;">${escapeHtml(s.last_error)}</div>`
+      ? `<div style="font-size:0.72rem;color:var(--rs-err-text);">${escapeHtml(s.last_error)}</div>`
       : '') +
     `</div>`;
 }

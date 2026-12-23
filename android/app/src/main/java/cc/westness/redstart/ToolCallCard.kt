@@ -31,8 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-
-private val COMPLETED_GREEN = Color(0xFF4ADE80)
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 private data class ToolCardMeta(
     val detail: String?,
@@ -179,7 +178,7 @@ private fun ToolCallHeaderRow(
 ) {
     val isRunning = effectiveStatus == "in_progress" || effectiveStatus == "pending"
     val statusColor = when (effectiveStatus) {
-        "completed" -> COMPLETED_GREEN
+        "completed" -> LocalRedstartTokens.current.okText
         "failed", "error" -> MaterialTheme.colorScheme.error
         "cancelled", "canceled" -> MaterialTheme.colorScheme.onSurfaceVariant
         "waiting" -> MaterialTheme.colorScheme.primary
@@ -260,14 +259,14 @@ private fun ToolCallTrailingBadge(
         questionPrompt != null -> Text(
             text = if (questionAnswered) "Answered" else "Question",
             style = labelStyle,
-            color = if (questionAnswered) COMPLETED_GREEN else MaterialTheme.colorScheme.primary,
+            color = if (questionAnswered) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.primary,
         )
         wellKnown is WellKnownToolView.Checklist -> {
             val allDone = wellKnown.completedCount == wellKnown.steps.size
             Text(
                 text = "${wellKnown.completedCount}/${wellKnown.steps.size}",
                 style = labelStyle,
-                color = if (allDone) COMPLETED_GREEN else MaterialTheme.colorScheme.primary,
+                color = if (allDone) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.primary,
             )
         }
         wellKnown is WellKnownToolView.Subagent && !wellKnown.role.isNullOrBlank() && !expanded -> Text(
@@ -306,7 +305,7 @@ private fun WellKnownChecklistBody(checklist: WellKnownToolView.Checklist) {
     ToolWellKnownSurface {
         checklist.steps.forEach { step ->
             val (sIcon, sTint) = when (step.status) {
-                "done", "completed" -> Icons.Default.Check to COMPLETED_GREEN
+                "done", "completed" -> Icons.Default.Check to LocalRedstartTokens.current.okText
                 "in_progress" -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
                 "failed", "error" -> Icons.Default.Close to MaterialTheme.colorScheme.error
                 else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant

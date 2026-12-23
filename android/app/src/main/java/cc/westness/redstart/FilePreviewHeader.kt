@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import kotlinx.coroutines.delay
 
 @Composable
@@ -265,7 +266,7 @@ private fun CopyPathActionPill(copyablePath: String) {
         icon = if (copiedPath) Icons.Default.Check else Icons.Default.ContentCopy,
         label = if (copiedPath) "Copied" else "Copy path",
         contentDescription = "Copy file path",
-        tint = if (copiedPath) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+        tint = if (copiedPath) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.onSurfaceVariant,
         onClick = {
             clipboard.setText(AnnotatedString(copyablePath))
             copiedPath = true

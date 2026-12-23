@@ -38,6 +38,29 @@ fn opt_non_neg_u64(val: &Value, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
+fn parse_deduped_fleet_agents(obj: &Value) -> Vec<CoreFleetSessionAgent> {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_labels = std::collections::HashSet::new();
+    obj.get("agents")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    let id = opt_trimmed(a, "id")?;
+                    if id.starts_with("remote_") || !seen_ids.insert(id.clone()) {
+                        return None;
+                    }
+                    let label = opt_non_blank(a, "label").unwrap_or_else(|| id.clone());
+                    let norm_label = label.trim().to_lowercase();
+                    if !norm_label.is_empty() && !seen_labels.insert(norm_label) {
+                        return None;
+                    }
+                    Some(CoreFleetSessionAgent { id, label })
+                })
+                .collect()
+        })
+}
+
 /// Parses a `GET /api/fleet/sessions` JSON payload.
 #[uniffi::export]
 #[must_use]
@@ -62,18 +85,7 @@ pub fn core_parse_fleet_sessions(raw_json: &str) -> Option<CoreFleetSessionsSnap
                 })
                 .collect()
         });
-    let agents = obj
-        .get("agents")
-        .and_then(Value::as_array)
-        .map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|a| {
-                    let id = opt_trimmed(a, "id")?;
-                    let label = opt_non_blank(a, "label").unwrap_or_else(|| id.clone());
-                    Some(CoreFleetSessionAgent { id, label })
-                })
-                .collect()
-        });
+    let agents = parse_deduped_fleet_agents(&obj);
     let sessions = obj
         .get("sessions")
         .and_then(Value::as_array)

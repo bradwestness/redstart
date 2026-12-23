@@ -153,39 +153,39 @@ section.rs-vdisplay-pane.is-maximized .rs-vdisplay-resizer {
 }
 
 .rs-vdisplay-mode-pill[data-mode="human_control"] {
-  background: rgba(34, 197, 94, 0.16);
+  background: var(--rs-ok-bg);
   border-color: rgba(34, 197, 94, 0.45);
-  color: #4ade80;
+  color: var(--rs-ok-text);
 }
 
 .rs-vdisplay-mode-pill[data-mode="agent_autonomous"] {
   background: rgba(249, 115, 22, 0.16);
   border-color: rgba(249, 115, 22, 0.45);
-  color: #fb923c;
+  color: var(--rs-caution-text);
 }
 
 .rs-vdisplay-mode-pill[data-mode="paused"] {
   background: rgba(234, 179, 8, 0.16);
   border-color: rgba(234, 179, 8, 0.45);
-  color: #facc15;
+  color: var(--rs-warn-text);
 }
 
 [data-theme="light"] .rs-vdisplay-mode-pill[data-mode="human_control"] {
-  background: rgba(22, 163, 74, 0.12);
-  border-color: rgba(22, 163, 74, 0.4);
-  color: #15803d;
+  background: var(--rs-ok-bg);
+  border-color: rgba(22, 101, 52, 0.35);
+  color: var(--rs-ok-text);
 }
 
 [data-theme="light"] .rs-vdisplay-mode-pill[data-mode="agent_autonomous"] {
-  background: rgba(234, 88, 12, 0.12);
-  border-color: rgba(234, 88, 12, 0.4);
-  color: #c2410c;
+  background: rgba(234, 88, 12, 0.11);
+  border-color: rgba(154, 52, 18, 0.35);
+  color: var(--rs-caution-text);
 }
 
 [data-theme="light"] .rs-vdisplay-mode-pill[data-mode="paused"] {
-  background: rgba(202, 138, 4, 0.14);
-  border-color: rgba(202, 138, 4, 0.4);
-  color: #a16207;
+  background: rgba(202, 138, 4, 0.13);
+  border-color: rgba(146, 64, 14, 0.35);
+  color: var(--rs-warn-text);
 }
 
 .rs-vdisplay-select {

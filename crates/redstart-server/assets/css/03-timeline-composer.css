@@ -901,7 +901,7 @@ button.rs-icon-btn.rs-icon-btn-accent:hover {
 }
 .rs-attention-pop-title { display: flex; align-items: baseline; gap: 0.35rem; font-size: 0.9rem; }
 .rs-attention-feedback {
-  font-size: 0.76rem; color: #fbbf24; padding: 0.35rem 0.55rem; border-radius: 0.45rem;
+  font-size: 0.76rem; color: var(--rs-warn-text); padding: 0.35rem 0.55rem; border-radius: 0.45rem;
   background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35);
 }
 .rs-attention-empty {

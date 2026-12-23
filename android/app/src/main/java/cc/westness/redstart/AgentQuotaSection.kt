@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
@@ -234,7 +235,7 @@ internal fun AccountQuotaSection(
                 Text(
                     text = "Unable to load account quota from server.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFFB923C),
+                    color = LocalRedstartTokens.current.cautionText,
                 )
             }
             snapshot == null || snapshot.agents.isEmpty() -> {
@@ -361,7 +362,7 @@ private fun AgentQuotaEntryBody(entry: AgentQuotaEntryUi) {
             Text(
                 text = entry.error,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFFB923C),
+                color = LocalRedstartTokens.current.cautionText,
             )
         }
         !entry.description.isNullOrBlank() -> {
@@ -397,12 +398,13 @@ private fun AgentQuotaGroupBlock(
 private fun QuotaBucketRow(bucket: AgentQuotaBucketUi) {
     val leftPct = (bucket.remainingFraction ?: bucket.usedFraction?.let { 1.0 - it })
         ?.let { (it * 100.0).roundToInt().coerceIn(0, 100) }
+    val tokens = LocalRedstartTokens.current
     val tint = when {
         leftPct == null -> MaterialTheme.colorScheme.primary
-        leftPct <= 5 -> Color(0xFFF87171)
-        leftPct <= 15 -> Color(0xFFFB923C)
-        leftPct <= 30 -> Color(0xFFF59E0B)
-        else -> Color(0xFF4ADE80)
+        leftPct <= 5 -> tokens.errText
+        leftPct <= 15 -> tokens.cautionText
+        leftPct <= 30 -> tokens.warnText
+        else -> tokens.okText
     }
     val resetCountdown = bucket.resetTime?.let(::formatResetCountdown)
     val rightText = buildList {

@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
+import cc.westness.redstart.ui.theme.RedstartTokens
 import uniffi.redstart_core.RedstartEvent
 import java.text.NumberFormat
 import java.time.Instant
@@ -192,10 +194,11 @@ private fun ContextWindowMeterCard(usage: SessionUsageUi) {
     val max = usage.maxTokens?.takeIf { it > 0u }
     val numFmt = NumberFormat.getIntegerInstance(Locale.US)
     val pct = if (max != null) ((used.toDouble() / max.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 0
+    val tokens = LocalRedstartTokens.current
     val barTint = when {
-        pct >= 95 -> Color(0xFFF87171)
-        pct >= 90 -> Color(0xFFFB923C)
-        pct >= 75 -> Color(0xFFF59E0B)
+        pct >= 95 -> tokens.errText
+        pct >= 90 -> tokens.cautionText
+        pct >= 75 -> tokens.warnText
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -255,12 +258,13 @@ private fun SegmentedContextBar(
     val out = (usage.outputTokens ?: 0u).toDouble()
     val hasBreakdown = usage.inputTokens != null || usage.outputTokens != null || usage.thoughtTokens != null
 
+    val tokens = LocalRedstartTokens.current
     val segments = if (hasBreakdown) {
         listOf(
-            (cached / maxD).toFloat() to Color(0xFF38BDF8),
+            (cached / maxD).toFloat() to tokens.infoText,
             (uncached / maxD).toFloat() to primaryTint,
-            (thought / maxD).toFloat() to Color(0xFFC084FC),
-            (out / maxD).toFloat() to Color(0xFF4ADE80),
+            (thought / maxD).toFloat() to tokens.purpleText,
+            (out / maxD).toFloat() to tokens.okText,
         ).filter { it.first > 0.001f }
     } else {
         val ratio = ((usage.usedTokens ?: 0u).toDouble() / maxD).toFloat().coerceIn(0f, 1f)
@@ -297,17 +301,17 @@ private data class UsageTileData(
     val accent: Color? = null,
 )
 
-private fun buildUsageTiles(usage: SessionUsageUi): List<UsageTileData> {
+private fun buildUsageTiles(usage: SessionUsageUi, tokens: RedstartTokens): List<UsageTileData> {
     val numFmt = NumberFormat.getIntegerInstance(Locale.US)
     val tiles = mutableListOf<UsageTileData>()
     usage.inputTokens?.let { inp ->
         tiles += UsageTileData("Input", numFmt.format(inp.toLong()), formatCacheHitSubtitle(inp, usage.cachedReadTokens))
     }
     usage.outputTokens?.let { out ->
-        tiles += UsageTileData("Output", numFmt.format(out.toLong()), accent = Color(0xFF4ADE80))
+        tiles += UsageTileData("Output", numFmt.format(out.toLong()), accent = tokens.okText)
     }
     usage.thoughtTokens?.let { th ->
-        tiles += UsageTileData("Thinking", numFmt.format(th.toLong()), accent = Color(0xFFC084FC))
+        tiles += UsageTileData("Thinking", numFmt.format(th.toLong()), accent = tokens.purpleText)
     }
     buildCostOrRemainingTile(usage, numFmt)?.let { tiles += it }
     return tiles
@@ -335,7 +339,7 @@ private fun buildCostOrRemainingTile(usage: SessionUsageUi, numFmt: NumberFormat
 
 @Composable
 private fun UsageBreakdownGrid(usage: SessionUsageUi) {
-    val tiles = buildUsageTiles(usage)
+    val tiles = buildUsageTiles(usage, LocalRedstartTokens.current)
     if (tiles.isEmpty()) return
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -377,7 +381,7 @@ private fun UsageMetricTile(tile: UsageTileData, modifier: Modifier = Modifier) 
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF38BDF8),
+                    color = LocalRedstartTokens.current.infoText,
                 )
             }
         }
@@ -388,12 +392,13 @@ private fun UsageMetricTile(tile: UsageTileData, modifier: Modifier = Modifier) 
 private fun RateLimitWindowCard(usage: SessionUsageUi) {
     val label = formatRateLimitWindowLabel(usage.rateLimitLabel)
     val pct = usage.rateLimitUtilization?.let { (it * 100.0).toInt().coerceIn(0, 100) }
+    val tokens = LocalRedstartTokens.current
     val tint = when {
         pct == null -> MaterialTheme.colorScheme.primary
-        pct >= 95 -> Color(0xFFF87171)
-        pct >= 85 -> Color(0xFFFB923C)
-        pct >= 70 -> Color(0xFFF59E0B)
-        else -> Color(0xFF4ADE80)
+        pct >= 95 -> tokens.errText
+        pct >= 85 -> tokens.cautionText
+        pct >= 70 -> tokens.warnText
+        else -> tokens.okText
     }
     val resetCountdown = usage.rateLimitResetsAt?.let(::formatResetCountdown)
     val rightText = buildList {

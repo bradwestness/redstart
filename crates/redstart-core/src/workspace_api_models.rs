@@ -135,6 +135,7 @@ pub struct CoreGitGraphCommit {
 pub struct CoreGitHistory {
     pub is_repo: bool,
     pub path: Option<String>,
+    pub include_checkpoints: bool,
     pub max_lanes: i32,
     pub commits: Vec<CoreGitGraphCommit>,
     pub rail_palette: Vec<String>,

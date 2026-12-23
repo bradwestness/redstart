@@ -42,11 +42,11 @@ function renderPlanStepRow(step: PlanStep): string {
   const isCancelled = st === 'cancelled' || st === 'canceled';
   const isActive = isActivePlanStatus(st);
   const [icon, size, cls, color, mt]: [string, number, string, string, string] = isDone
-    ? ['check', 13, '', 'color:#4ade80;', '0.12rem']
+    ? ['check', 13, '', 'color:var(--rs-ok-text);', '0.12rem']
     : isActive
     ? ['chevronRight', 13, '', 'color:var(--rs-accent);', '0.12rem']
     : st === 'failed' || isCancelled
-    ? ['x', 13, '', 'color:#f87171;', '0.12rem']
+    ? ['x', 13, '', 'color:var(--rs-err-text);', '0.12rem']
     : isSkipped
     ? ['minus', 13, ' class="rs-muted"', '', '0.12rem']
     : ['circle', 11, ' class="rs-muted"', '', '0.18rem'];
@@ -201,7 +201,7 @@ export function renderPlanBar(): void {
   const { chev, count, summary, fill, stepsEl } = parts;
   const active = steps.find((s) => isActivePlanStatus(s.status)) ||
     steps.find((s) => !isTerminalPlanStatus(s.status));
-  const accent = allDone ? '#4ade80' : 'var(--rs-accent)';
+  const accent = allDone ? 'var(--rs-ok-text)' : 'var(--rs-accent)';
   const chevHtml = lucideSvg(state.planExpanded ? 'chevronDown' : 'chevronRight', 14);
   if (chev && chev.innerHTML !== chevHtml) chev.innerHTML = chevHtml;
   if (count) {
@@ -215,7 +215,7 @@ export function renderPlanBar(): void {
       : (allDone ? '· All steps complete' : '· Plan finished');
     if (summary.textContent !== summaryText) summary.textContent = summaryText;
     summary.className = active ? 'rs-plan-summary rs-muted' : 'rs-plan-summary';
-    summary.style.color = active ? '' : (allDone ? '#4ade80' : 'var(--rs-muted)');
+    summary.style.color = active ? '' : (allDone ? 'var(--rs-ok-text)' : 'var(--rs-muted)');
     summary.style.fontWeight = active ? '' : '500';
   }
   if (fill) {

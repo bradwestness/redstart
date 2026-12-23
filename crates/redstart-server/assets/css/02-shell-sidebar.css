@@ -229,8 +229,8 @@ html, body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
 .rs-session-live[hidden], .rs-session-submeta[hidden] { display: none !important; }
-.rs-session-live.is-live-ok { color: #22c55e; }
-.rs-live-dot.is-live-ok { background: #22c55e; animation: none; }
+.rs-session-live.is-live-ok { color: var(--rs-ok-text); }
+.rs-live-dot.is-live-ok { background: var(--rs-ok-text); animation: none; }
 .rs-session-group-hdr {
   font-size: 0.65rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--rs-muted); opacity: 0.72; padding: 0.45rem 0.5rem 0.2rem;

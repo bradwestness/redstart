@@ -204,7 +204,7 @@ export function buildSubagentCardNode(item: SubagentTimelineItem, idx = 0): HTML
   const st = String(item.status || 'running').toLowerCase();
   const isDone = st === 'completed' || st === 'done';
   const isErr = st === 'failed' || st === 'error' || st === 'cancelled' || st === 'canceled';
-  const color = isErr ? '#f87171' : (isDone ? '#4ade80' : 'var(--rs-accent)');
+  const color = isErr ? 'var(--rs-err-text)' : (isDone ? 'var(--rs-ok-text)' : 'var(--rs-accent)');
   const label = isErr
     ? (st.startsWith('cancel') ? 'Cancelled' : 'Failed')
     : (isDone ? 'Done' : 'Running…');
@@ -277,7 +277,7 @@ export function buildAuthRequiredCardNode(item: AuthRequiredTimelineItem): HTMLE
   }
   if (item.errorNote) {
     const errDiv = document.createElement('div');
-    errDiv.style.cssText = 'color:#f87171;font-size:0.8rem;';
+    errDiv.style.cssText = 'color:var(--rs-err-text);font-size:0.8rem;';
     errDiv.textContent = item.errorNote;
     div.appendChild(errDiv);
   }

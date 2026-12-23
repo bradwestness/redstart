@@ -331,7 +331,7 @@ function bindQuotaHostHtmxGuards(quotaEl: HTMLElement): void {
     if (ev && ev.type === 'htmx:sendAbort') return;
     quotaEl.dataset.loadedAgent = '';
     quotaEl.innerHTML =
-      '<div class="rs-muted" style="font-size:0.74rem;color:#fb923c;">Unable to load account quota.</div>';
+      '<div class="rs-muted" style="font-size:0.74rem;color:var(--rs-caution-text);">Unable to load account quota.</div>';
   };
   for (const evt of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout', 'htmx:sendAbort']) {
     quotaEl.addEventListener(evt, handleQuotaErr);

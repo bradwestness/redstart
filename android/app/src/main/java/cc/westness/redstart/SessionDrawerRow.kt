@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.SessionInfo
 
 /** ACP v2-aligned session topology and live ownership metadata returned by `GET /api/sessions`. */
@@ -37,8 +38,6 @@ data class SessionCatalogMetaUi(
     val messageCount: Long? = null,
     val revisionCount: Int? = null,
 )
-
-private val LiveIndicatorGreen = Color(0xFF22C55E)
 
 internal fun formatRelativeSessionAge(
     updatedAtSecs: Long,
@@ -197,6 +196,7 @@ private fun SessionDrawerLiveStatusRow(
 ) {
     val label: String
     val tint: Color
+    val okColor = LocalRedstartTokens.current.okText
     when {
         activeTurn != null -> {
             label = activeTurn.label.ifBlank { "Working…" }
@@ -204,11 +204,11 @@ private fun SessionDrawerLiveStatusRow(
         }
         liveState == "live_external" -> {
             label = "Live · CLI"
-            tint = LiveIndicatorGreen
+            tint = okColor
         }
         liveState == "live_local" -> {
             label = "Live"
-            tint = LiveIndicatorGreen
+            tint = okColor
         }
         else -> return
     }

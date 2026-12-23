@@ -75,11 +75,11 @@ const planReadyCard = (text: unknown): RenderedToolDetail =>
 
 function stepMarkHtml(st: string): string {
   const [attr, icon, sz]: [string, string, number] = st === 'done' || st === 'completed'
-    ? [`style="color:#4ade80;${MARK_BASE}margin-top:0.12rem;"`, 'check', 13]
+    ? [`style="color:var(--rs-ok-text);${MARK_BASE}margin-top:0.12rem;"`, 'check', 13]
     : st === 'in_progress'
     ? [`style="color:var(--rs-accent);${MARK_BASE}margin-top:0.12rem;"`, 'chevronRight', 13]
     : st === 'failed'
-    ? [`style="color:#f87171;${MARK_BASE}margin-top:0.12rem;"`, 'x', 13]
+    ? [`style="color:var(--rs-err-text);${MARK_BASE}margin-top:0.12rem;"`, 'x', 13]
     : [`class="rs-muted" style="${MARK_BASE}margin-top:0.18rem;"`, 'circle', 11];
   return `<span ${attr}>${lucideSvg(icon, sz)}</span>`;
 }
@@ -173,7 +173,7 @@ export function renderChecklistStepsHtml(steps: readonly ChecklistStepInput[]): 
       stepMarkHtml(st)
     }<span>${label}</span></div>`;
   }).join('');
-  const color = done === steps.length ? '#4ade80' : 'var(--rs-accent)';
+  const color = done === steps.length ? 'var(--rs-ok-text)' : 'var(--rs-accent)';
   return {
     badgeHtml: monoBadge(`${done}/${steps.length}`, color),
     bodyHtml: `<div style="${BOX_STYLE}">${rows}</div>`,
@@ -369,15 +369,17 @@ function toolStatusChrome(status: string | undefined, qAnswered: boolean): [stri
   const failed = norm === 'failed' || norm === 'error';
   const cancelled = norm === 'cancelled' || norm === 'canceled';
   const icon = done
-    ? `<span style="color:#4ade80">${lucideSvg('checkCircle', 14)}</span>`
+    ? `<span style="color:var(--rs-ok-text)">${lucideSvg('checkCircle', 14)}</span>`
     : failed
-    ? `<span style="color:#f87171">${lucideSvg('x', 14)}</span>`
+    ? `<span style="color:var(--rs-err-text)">${lucideSvg('x', 14)}</span>`
     : cancelled
     ? `<span class="rs-muted">${lucideSvg('x', 14)}</span>`
     : `<span style="color:var(--rs-accent)">${lucideSvg('chevronRight', 14)}</span>`;
   const pill = cancelled
     ? '<span class="rs-mono rs-muted" style="font-size:0.7rem;">Cancelled</span>'
-    : (failed ? '<span class="rs-mono" style="font-size:0.7rem;color:#f87171;">Failed</span>' : '');
+    : (failed
+      ? '<span class="rs-mono" style="font-size:0.7rem;color:var(--rs-err-text);">Failed</span>'
+      : '');
   return [icon, pill];
 }
 
@@ -445,7 +447,7 @@ export function patchToolDetailsNode(
   });
   if (qList) {
     const badge = qAnswered
-      ? monoBadge('Answered', '#4ade80')
+      ? monoBadge('Answered', 'var(--rs-ok-text)')
       : (qSuppressed ? monoBadge('Waiting') : '');
     const summaryTitle = qList[0]?.question || item.title;
     sum.title = summaryTitle || '';

@@ -152,13 +152,13 @@ pub(crate) fn format_reset_countdown_at(raw: &str, now_secs: i64) -> Option<Stri
 
 fn bucket_bar_color(remaining_pct: u32) -> &'static str {
     if remaining_pct <= 5 {
-        "#f87171"
+        "var(--rs-err-text)"
     } else if remaining_pct <= 15 {
-        "#fb923c"
+        "var(--rs-caution-text)"
     } else if remaining_pct <= 30 {
-        "#f59e0b"
+        "var(--rs-warn-text)"
     } else {
-        "#4ade80"
+        "var(--rs-ok-text)"
     }
 }
 
@@ -238,7 +238,7 @@ fn render_agent_quota_card(
                     }
                 }
             } @else if let Some(ref err) = entry.error {
-                div class="rs-muted" style="font-size:0.74rem;color:#fb923c;" { (err) }
+                div class="rs-muted" style="font-size:0.74rem;color:var(--rs-caution-text);" { (err) }
             } @else if let Some(ref desc) = entry.description {
                 div class="rs-muted" style="font-size:0.74rem;" { (desc) }
             }
@@ -385,7 +385,7 @@ mod tests {
         assert!(html.contains("Account Quota"));
         assert!(html.contains("Gemini Models"));
         assert!(html.contains("87% left"));
-        assert!(html.contains("width:87%;background:#4ade80;"));
+        assert!(html.contains("width:87%;background:var(--rs-ok-text);"));
         assert!(html.contains("All agents"));
         assert!(html.contains("hx-sync=\"#rs-usage-quota-host:replace\""));
         assert!(html.contains("/partials/agent-quota?agent=agy&amp;refresh=1&amp;active=agy"));

@@ -126,17 +126,59 @@ pub(crate) async fn collect_fleet_health(
     }
 }
 
+fn is_local_agent_id(id: &str) -> bool {
+    !id.starts_with("remote_")
+}
+
+/// Aggregates GPU telemetry across all GPUs on a host so multi-GPU workstations report
+/// combined VRAM (e.g. RTX 3090 24G + RTX 4060 Ti 16G -> 40G) instead of only GPU 0.
+pub(crate) fn aggregate_peer_gpus(
+    primary: Option<&PeerGpuSummary>,
+    all: &[PeerGpuSummary],
+) -> Option<PeerGpuSummary> {
+    if all.is_empty() {
+        return primary.cloned();
+    }
+    if all.len() == 1 {
+        return Some(all[0].clone());
+    }
+    let first = &all[0];
+    let name = format!("{} (+{})", first.name, all.len() - 1);
+    let temp_c = all.iter().filter_map(|g| g.temp_c).max();
+    let util_pct = all.iter().filter_map(|g| g.util_pct).max();
+    let mem_used_mb = all
+        .iter()
+        .filter_map(|g| g.mem_used_mb)
+        .reduce(u64::saturating_add);
+    let mem_total_mb = all
+        .iter()
+        .filter_map(|g| g.mem_total_mb.filter(|&m| m > 0))
+        .reduce(u64::saturating_add);
+    Some(PeerGpuSummary {
+        name,
+        temp_c,
+        util_pct,
+        mem_used_mb,
+        mem_total_mb,
+    })
+}
+
 async fn collect_self_health(
     state: &RouterState,
     identity: &HostIdentity,
     check_updates: bool,
 ) -> FleetHostHealth {
     let catalog = state.app.registry.list_agents();
-    let installed_agents: Vec<String> = catalog.agents.iter().map(|a| a.id.clone()).collect();
+    let installed_agents: Vec<String> = catalog
+        .agents
+        .iter()
+        .filter(|a| a.remote_host_id.is_none() && is_local_agent_id(&a.id))
+        .map(|a| a.id.clone())
+        .collect();
     let running_agents: Vec<String> = catalog
         .agents
         .iter()
-        .filter(|a| a.running)
+        .filter(|a| a.running && a.remote_host_id.is_none() && is_local_agent_id(&a.id))
         .map(|a| a.id.clone())
         .collect();
     let active_turns = state.app.registry.active_turns().len();
@@ -156,13 +198,25 @@ async fn collect_self_health(
         (None, false, true)
     };
 
-    let gpu = host_stats.gpu.map(|g| PeerGpuSummary {
+    let primary_gpu = host_stats.gpu.map(|g| PeerGpuSummary {
         name: g.name,
         temp_c: g.temp_c,
         util_pct: g.util_pct,
         mem_used_mb: g.mem_used_mb,
         mem_total_mb: g.mem_total_mb,
     });
+    let all_gpus: Vec<PeerGpuSummary> = host_stats
+        .gpus
+        .into_iter()
+        .map(|g| PeerGpuSummary {
+            name: g.name,
+            temp_c: g.temp_c,
+            util_pct: g.util_pct,
+            mem_used_mb: g.mem_used_mb,
+            mem_total_mb: g.mem_total_mb,
+        })
+        .collect();
+    let gpu = aggregate_peer_gpus(primary_gpu.as_ref(), &all_gpus);
 
     FleetHostHealth {
         peer_id: identity.host_id.clone(),
@@ -297,10 +351,21 @@ async fn collect_peer_health(
                 cpu_usage_pct: stats.as_ref().and_then(|s| s.cpu_usage_pct),
                 mem_used_mb: stats.as_ref().and_then(|s| s.mem_used_mb),
                 mem_total_mb: stats.as_ref().and_then(|s| s.mem_total_mb),
-                gpu: stats.as_ref().and_then(|s| s.gpu.clone()),
+                gpu: stats
+                    .as_ref()
+                    .and_then(|s| aggregate_peer_gpus(s.gpu.as_ref(), &s.gpus)),
                 active_turns,
-                installed_agents: health.agents,
-                running_agents: stats.map_or_default(|s| s.running_agents),
+                installed_agents: health
+                    .agents
+                    .into_iter()
+                    .filter(|a| is_local_agent_id(a))
+                    .collect(),
+                running_agents: stats.map_or_default(|s| {
+                    s.running_agents
+                        .into_iter()
+                        .filter(|a| is_local_agent_id(a))
+                        .collect()
+                }),
                 can_wake: peer.mac_address.is_some(),
                 mac_address: peer.mac_address,
                 error: None,
@@ -351,4 +416,66 @@ pub async fn trigger_peer_rolling_updates(
         }
     }
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_peer_gpus_sums_multi_gpu_vram_and_preserves_single() {
+        let gpu0 = PeerGpuSummary {
+            name: "NVIDIA GeForce RTX 3090".to_owned(),
+            temp_c: Some(31),
+            util_pct: Some(0),
+            mem_used_mb: Some(128),
+            mem_total_mb: Some(24_576),
+        };
+        let gpu1 = PeerGpuSummary {
+            name: "NVIDIA GeForce RTX 4060 Ti".to_owned(),
+            temp_c: Some(43),
+            util_pct: Some(20),
+            mem_used_mb: Some(7_168),
+            mem_total_mb: Some(16_384),
+        };
+        let agg = aggregate_peer_gpus(Some(&gpu0), &[gpu0.clone(), gpu1]).expect("agg");
+        assert_eq!(agg.name, "NVIDIA GeForce RTX 3090 (+1)");
+        assert_eq!(agg.mem_used_mb, Some(7_296));
+        assert_eq!(agg.mem_total_mb, Some(40_960));
+        assert_eq!(agg.temp_c, Some(43));
+        assert_eq!(agg.util_pct, Some(20));
+
+        let single = aggregate_peer_gpus(Some(&gpu0), std::slice::from_ref(&gpu0)).expect("single");
+        assert_eq!(single.name, "NVIDIA GeForce RTX 3090");
+        assert_eq!(single.mem_total_mb, Some(24_576));
+
+        let fallback = aggregate_peer_gpus(Some(&gpu0), &[]).expect("fallback");
+        assert_eq!(fallback.name, "NVIDIA GeForce RTX 3090");
+
+        // Windows multi-GPU reports mem_used_mb=None and mem_total_mb=Some(...) — never fabricate 0.
+        let intel_gpu = PeerGpuSummary {
+            name: "Intel UHD".to_owned(),
+            temp_c: None,
+            util_pct: None,
+            mem_used_mb: None,
+            mem_total_mb: Some(4_096),
+        };
+        let nvidia_gpu = PeerGpuSummary {
+            name: "RTX 4090".to_owned(),
+            temp_c: None,
+            util_pct: None,
+            mem_used_mb: None,
+            mem_total_mb: Some(u64::MAX),
+        };
+        let win_agg = aggregate_peer_gpus(None, &[intel_gpu, nvidia_gpu]).expect("win");
+        assert_eq!(win_agg.mem_used_mb, None);
+        assert_eq!(win_agg.mem_total_mb, Some(u64::MAX));
+    }
+
+    #[test]
+    fn local_agent_id_excludes_remote_tunnel_proxies() {
+        assert!(is_local_agent_id("agy"));
+        assert!(is_local_agent_id("qwen"));
+        assert!(!is_local_agent_id("remote_ml-j1qvpm2fw9_agy_98ce2596"));
+    }
 }

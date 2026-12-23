@@ -106,6 +106,7 @@ private fun CoreGitGraphCommit.toUi(): GitGraphCommitUi = GitGraphCommitUi(
 private fun CoreGitHistory.toUi(): GitHistoryUi = GitHistoryUi(
     isRepo = isRepo,
     path = path,
+    includeCheckpoints = includeCheckpoints,
     maxLanes = maxLanes,
     commits = commits.map(CoreGitGraphCommit::toUi),
     railPalette = railPalette,
@@ -195,8 +196,14 @@ object WorkspaceClient {
     fun fetchGitStatus(wsUrl: String, token: String?, cwd: String): GitStatusUi? =
         withCancellableCore { coreFetchGitStatus(wsUrl, token, cwd)?.toUi() }
 
-    fun fetchGitHistory(wsUrl: String, token: String?, cwd: String, path: String? = null): GitHistoryUi? =
-        withCancellableCore { coreFetchGitHistory(wsUrl, token, cwd, path)?.toUi() }
+    fun fetchGitHistory(
+        wsUrl: String,
+        token: String?,
+        cwd: String,
+        path: String? = null,
+        includeCheckpoints: Boolean = false,
+    ): GitHistoryUi? =
+        withCancellableCore { coreFetchGitHistory(wsUrl, token, cwd, path, includeCheckpoints)?.toUi() }
 
     fun fetchCommitDiff(wsUrl: String, token: String?, cwd: String, hash: String, path: String? = null): FilePreviewUi? =
         withCancellableCore { coreFetchCommitDiff(wsUrl, token, cwd, hash, path)?.toUi() }

@@ -77,6 +77,7 @@ pub struct GitCommitDetailResponse {
 pub struct GitHistoryResponse {
     pub is_repo: bool,
     pub path: Option<String>,
+    pub include_checkpoints: bool,
     pub max_lanes: usize,
     pub rail_palette: Vec<String>,
     pub commits: Vec<GitGraphCommit>,
@@ -94,10 +95,15 @@ pub(crate) struct RawCommit {
 
 /// Fetches git commit history in topological order (for the whole repo or a specific file)
 /// and computes multi-branch rail-line DAG coordinates suitable for SVG or Canvas rendering.
+///
+/// By default (`include_checkpoints = false`), hidden internal Redstart refs (`refs/redstart/*`)
+/// are excluded from repo-wide `--all` history so automated checkpoints do not drown out real
+/// branch commits.
 pub async fn git_history_graph(
     cwd: &Path,
     path_filter: Option<&str>,
     limit: Option<usize>,
+    include_checkpoints: bool,
 ) -> GitHistoryResponse {
     let capped_limit = limit
         .unwrap_or(DEFAULT_HISTORY_LIMIT)
@@ -113,6 +119,7 @@ pub async fn git_history_graph(
         return GitHistoryResponse {
             is_repo: false,
             path: clean_path,
+            include_checkpoints,
             max_lanes: 0,
             rail_palette: rail_palette_vec(),
             commits: Vec::new(),
@@ -124,8 +131,10 @@ pub async fn git_history_graph(
     if clean_path.is_some() {
         // Preserve merge topology for file-scoped history so parallel branches still render cleanly.
         cmd.args(["--topo-order", "--full-history", "--simplify-merges"]);
-    } else {
+    } else if include_checkpoints {
         cmd.args(["--topo-order", "--all"]);
+    } else {
+        cmd.args(["--topo-order", "--exclude=refs/redstart/*", "--all"]);
     }
     cmd.arg(format!("-n{capped_limit}"))
         .arg("--pretty=format:%H%x1f%P%x1f%an%x1f%at%x1f%s%x1f%D");
@@ -138,6 +147,7 @@ pub async fn git_history_graph(
         return GitHistoryResponse {
             is_repo: false,
             path: clean_path,
+            include_checkpoints,
             max_lanes: 0,
             rail_palette: rail_palette_vec(),
             commits: Vec::new(),
@@ -150,6 +160,7 @@ pub async fn git_history_graph(
     GitHistoryResponse {
         is_repo: true,
         path: clean_path,
+        include_checkpoints,
         max_lanes,
         rail_palette: rail_palette_vec(),
         commits,

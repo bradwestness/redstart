@@ -113,10 +113,11 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                     ),
                     color = MaterialTheme.colorScheme.primary,
                 )
+                val okColor = LocalRedstartTokens.current.okText
                 Text(
                     text = activeStep?.content ?: if (allDone) "All steps complete" else "Plan finished",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (activeStep == null && allDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (activeStep == null && allDone) okColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -130,7 +131,7 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)),
-                color = if (allDone) Color(0xFF4ADE80) else MaterialTheme.colorScheme.primary,
+                color = if (allDone) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
             )
             if (expanded) {
@@ -140,7 +141,7 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
                     val isInProgress = low == "in_progress" || low == "in-progress" || low == "active"
                     val isFailed = low == "failed" || low == "cancelled" || low == "canceled"
                     val (icon, tint) = when {
-                        isDone -> Icons.Default.Check to Color(0xFF4ADE80)
+                        isDone -> Icons.Default.Check to LocalRedstartTokens.current.okText
                         isInProgress -> Icons.AutoMirrored.Filled.KeyboardArrowRight to MaterialTheme.colorScheme.primary
                         isFailed -> Icons.Default.Close to MaterialTheme.colorScheme.error
                         else -> Icons.Default.RadioButtonUnchecked to MaterialTheme.colorScheme.onSurfaceVariant
@@ -436,7 +437,7 @@ private fun AgentTurnFooter(
             Icon(
                 imageVector = if (justCopied) Icons.Default.Check else Icons.Default.ContentCopy,
                 contentDescription = if (justCopied) "Copied" else "Copy reply",
-                tint = if (justCopied) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (justCopied) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(15.dp),
             )
         }

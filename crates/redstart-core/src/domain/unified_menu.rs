@@ -62,6 +62,69 @@ pub struct CoreAutoBaseRefUpdate {
     pub last_auto_base: String,
 }
 
+fn sanitize_agent_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(20));
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if out.len() >= 20 {
+            break;
+        }
+        let lc = ch.to_ascii_lowercase();
+        if lc.is_ascii_alphanumeric() {
+            out.push(lc);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "agent".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn matches_agent_filter(item_agent_id: &str, filter_agent_id: &str) -> bool {
+    if item_agent_id == filter_agent_id {
+        return true;
+    }
+    let mut parts = item_agent_id.split('_');
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some("remote"), Some(_host), Some(agent_part), Some(_hash), None) => {
+            agent_part == sanitize_agent_slug(filter_agent_id)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod remote_agent_filter_tests {
+    use super::matches_agent_filter;
+
+    #[test]
+    fn matches_only_remote_agent_segment_with_slug_normalization() {
+        assert!(matches_agent_filter("agy", "agy"));
+        assert!(matches_agent_filter("remote_peer1_agy_98ce2596", "agy"));
+        assert!(!matches_agent_filter(
+            "remote_claude_qwen_1234abcd",
+            "claude"
+        ));
+        assert!(matches_agent_filter("remote_claude_qwen_1234abcd", "qwen"));
+        assert!(matches_agent_filter(
+            "remote_mac_claude-code_deadbeef",
+            "claude_code"
+        ));
+    }
+}
+
 /// Filters and sorts unified session inputs using `redstart_protocol::unified_menu` rules,
 /// returning ordered 0-based indices into `sessions`.
 #[allow(clippy::needless_pass_by_value)]
@@ -97,7 +160,7 @@ pub fn core_filter_and_sort_unified_sessions(
                 return false;
             }
             if let Some(aid) = agent_filter
-                && item.agent_id != aid
+                && !matches_agent_filter(&item.agent_id, aid)
             {
                 return false;
             }

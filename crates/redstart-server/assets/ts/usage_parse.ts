@@ -179,8 +179,10 @@ export function buildUsageSessionBodyHtml(
   const pctLabel = hasMax ? `${Math.round(pct)}%` : '';
   const remaining = hasMax ? Math.max(0, maxTokens - usedTokens) : null;
   const barColor = pct >= 95
-    ? '#f87171'
-    : (pct >= 90 ? '#fb923c' : (pct >= 75 ? '#f59e0b' : 'var(--rs-accent)'));
+    ? 'var(--rs-err-text)'
+    : (pct >= 90
+      ? 'var(--rs-caution-text)'
+      : (pct >= 75 ? 'var(--rs-warn-text)' : 'var(--rs-accent)'));
 
   const inp = (u && u.inputTokens) || 0;
   const cached = (u && u.cachedReadTokens) || 0;
@@ -202,10 +204,10 @@ export function buildUsageSessionBodyHtml(
         }: ${val.toLocaleString()}"></div>`
         : '';
     };
-    barSegmentsHtml = seg(cached, '#38bdf8', 'Cached read') +
+    barSegmentsHtml = seg(cached, 'var(--rs-info-text)', 'Cached read') +
       seg(uncachedInp, barColor, 'Input') +
-      seg(thought, '#c084fc', 'Thinking') +
-      seg(out, '#4ade80', 'Output');
+      seg(thought, 'var(--rs-purple-text)', 'Thinking') +
+      seg(out, 'var(--rs-ok-text)', 'Output');
   }
   if (!barSegmentsHtml && hasMax) {
     barSegmentsHtml = `<div style="width:${
@@ -216,7 +218,7 @@ export function buildUsageSessionBodyHtml(
   const tiles: string[] = [];
   if (u && u.inputTokens != null) {
     const sub = cacheHitPct != null
-      ? `<span class="rs-usage-sub" style="color:#38bdf8;">${cacheHitPct}% cached (${
+      ? `<span class="rs-usage-sub" style="color:var(--rs-info-text);">${cacheHitPct}% cached (${
         formatShortTokens(cached)
       })</span>`
       : '';
@@ -226,12 +228,12 @@ export function buildUsageSessionBodyHtml(
   }
   if (u && u.outputTokens != null) {
     tiles.push(
-      `<div class="rs-usage-tile"><span class="rs-usage-k">Output</span><strong class="rs-mono" style="color:#4ade80;">${u.outputTokens.toLocaleString()}</strong></div>`,
+      `<div class="rs-usage-tile"><span class="rs-usage-k">Output</span><strong class="rs-mono" style="color:var(--rs-ok-text);">${u.outputTokens.toLocaleString()}</strong></div>`,
     );
   }
   if (u && u.thoughtTokens != null) {
     tiles.push(
-      `<div class="rs-usage-tile"><span class="rs-usage-k">Thinking</span><strong class="rs-mono" style="color:#c084fc;">${u.thoughtTokens.toLocaleString()}</strong></div>`,
+      `<div class="rs-usage-tile"><span class="rs-usage-k">Thinking</span><strong class="rs-mono" style="color:var(--rs-purple-text);">${u.thoughtTokens.toLocaleString()}</strong></div>`,
     );
   }
   if (u && u.costAmount != null) {
@@ -252,8 +254,10 @@ export function buildUsageSessionBodyHtml(
     const rlPct = rl.utilization != null ? Math.round(rl.utilization * 100) : null;
     const rlColor = rlPct != null
       ? (rlPct >= 95
-        ? '#f87171'
-        : (rlPct >= 85 ? '#fb923c' : (rlPct >= 70 ? '#f59e0b' : '#4ade80')))
+        ? 'var(--rs-err-text)'
+        : (rlPct >= 85
+          ? 'var(--rs-caution-text)'
+          : (rlPct >= 70 ? 'var(--rs-warn-text)' : 'var(--rs-ok-text)')))
       : 'var(--rs-accent)';
     const resetText = rl.resetsAt ? formatResetCountdown(rl.resetsAt) : '';
     rlHtml = `

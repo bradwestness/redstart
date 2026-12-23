@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -187,7 +188,7 @@ internal fun GitChangesTab(
     val delColor = gitChangeColor(GitChangeKind.DELETED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
     val modColor = gitChangeColor(GitChangeKind.MODIFIED, isDark, MaterialTheme.colorScheme.onSurfaceVariant)
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    val folderTint = Color(0xFFE2A74E)
+    val folderTint = LocalRedstartTokens.current.folderIcon
 
     Column(modifier = Modifier.fillMaxWidth()) {
         GitChangesBranchHeader(

@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 
 @Composable
 internal fun WorkspaceFilesTab(
@@ -95,7 +96,7 @@ internal fun WorkspaceFilesTab(
         }
 
         val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        val folderTint = Color(0xFFE2A74E)
+        val folderTint = LocalRedstartTokens.current.folderIcon
         LazyColumn(modifier = Modifier.fillMaxWidth()) {
             items(rows, key = { it.key }) { row ->
                 when (row) {
@@ -316,7 +317,9 @@ private fun WorkspaceTreeFileRow(
 internal fun GitHistoryTab(
     history: GitHistoryUi?,
     pathFilter: String?,
+    includeCheckpoints: Boolean = false,
     onClearPath: () -> Unit,
+    onToggleCheckpoints: (Boolean) -> Unit = {},
     onOpenCommit: (String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -348,6 +351,20 @@ internal fun GitHistoryTab(
                 )
             }
             HorizontalDivider()
+        } else if (history?.isRepo == true) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = includeCheckpoints,
+                    onClick = { onToggleCheckpoints(!includeCheckpoints) },
+                    label = { Text("Checkpoints") },
+                )
+            }
         }
 
         if (history == null) {
