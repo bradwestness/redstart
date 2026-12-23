@@ -4,6 +4,7 @@ import { renderPendingAttachments, restoreFailedComposerDraft } from '@rs/attach
 import { executeLocalSlashCommand, parseLocalSlashCommand } from '@rs/commands';
 import { handleComposerArrowKey, resetComposerHistoryNav } from '@rs/composer_wrap';
 import { $, getErrorMessage, isRecord } from '@rs/dom';
+import { syncExternalCliBanner } from '@rs/external_cli_banner';
 import { cancelPendingInteractiveForSession } from '@rs/interactive_state';
 import * as mentions from '@rs/mentions';
 import { trySubmitPendingElicitationFromComposer } from '@rs/phase3_composer';
@@ -190,6 +191,7 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
   plan.updateJumpLatestBtn();
   upsertLocalSession(sid, { cwd: promptCwd }, true);
   state.localPromptSessions.set(sid, token);
+  syncExternalCliBanner();
   markSessionActiveStart(sid);
   setActive('Thinking…');
   renderTimeline();

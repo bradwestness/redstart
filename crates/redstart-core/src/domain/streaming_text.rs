@@ -106,6 +106,36 @@ impl CoreStreamPacer {
         })
     }
 
+    /// Creates a new pacer seeded with `initial_displayed_u16` characters already visible so
+    /// switching into or scrolling back to an in-progress turn never re-streams already-seen text.
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new_seeded(
+        initial_target: String,
+        initial_displayed_u16: u32,
+        is_streaming: bool,
+        now_ms: u64,
+    ) -> Arc<Self> {
+        let total = utf16_len(&initial_target);
+        let initial_displayed = if is_streaming {
+            utf16_len(utf16_prefix(
+                &initial_target,
+                (initial_displayed_u16 as usize).min(total),
+            ))
+        } else {
+            total
+        };
+        let mut pacer = StreamPacerState::new(total, now_ms);
+        pacer.displayed_len = initial_displayed;
+        Arc::new(Self {
+            inner: Mutex::new(CoreStreamPacerInner {
+                target: initial_target,
+                target_u16_len: total,
+                pacer,
+            }),
+        })
+    }
+
     /// Synchronizes an updated target string from the host stream and returns the current
     /// UTF-16 revealed offset (snapping immediately on divergence, cold items, or post-turn syncs).
     #[must_use]

@@ -377,13 +377,10 @@ export function persistClientState(patch: Partial<SavedClientState>): void {
 
 export function scheduleRenderTimeline(): void {
   if (state.isReplaying || state.renderRaf !== null) return;
-  if (typeof requestAnimationFrame !== 'function') {
-    appHooks.renderTimeline();
-    return;
-  }
+  if (typeof requestAnimationFrame !== 'function') return appHooks.renderTimeline();
   state.renderRaf = requestAnimationFrame(() => {
     state.renderRaf = null;
-    appHooks.renderTimeline();
+    if (!state.isReplaying) appHooks.renderTimeline();
   });
 }
 

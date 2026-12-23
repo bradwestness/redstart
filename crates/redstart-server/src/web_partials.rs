@@ -5,7 +5,7 @@ use maud::{Markup, PreEscaped, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
 use crate::git_rail_layout::{RailNodeKind, rail_color_at, render_semantic_rail_svg_paths};
-use crate::web::{ICON_FOLDER, lucide};
+use crate::web::{ICON_FOLDER, ICON_REFRESH, ICON_X, lucide};
 pub use crate::web_git_changes::render_git_changes_panel;
 pub use crate::web_host_partial::render_host_panel;
 use crate::workspace::DirectoryListResponse;
@@ -253,6 +253,41 @@ pub fn render_dirs_error_partial(
     }
 }
 
+const ICON_COPY_SM: &str = r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#;
+
+/// Renders the inline warning banner shown when the active session is currently held open by an
+/// external CLI/TUI process (`live_external`), clarifying ACP divergence behavior and offering
+/// read-only refresh plus one-click copy of the native terminal resume command.
+#[must_use]
+pub(crate) fn render_external_cli_banner() -> Markup {
+    html! {
+        div class="rs-external-cli-banner" id="rs-external-cli-banner" role="status" hidden {
+            div class="rs-ext-cli-copy" {
+                span class="rs-ext-cli-icon" aria-hidden="true" {
+                    (lucide(crate::web_pty_dialog::ICON_TERMINAL, 15))
+                }
+                span class="rs-ext-cli-text" {
+                    strong { "Open in local terminal" }
+                    " — replying here creates a separate Redstart copy that your open terminal won’t see. Refresh to follow read-only, or resume in your terminal afterward."
+                }
+            }
+            div class="rs-ext-cli-actions" {
+                button type="button" class="rs-mini-btn" id="rs-ext-cli-refresh-btn" title="Refresh latest transcript without sending a prompt" {
+                    (lucide(ICON_REFRESH, 13))
+                    span { "Refresh" }
+                }
+                button type="button" class="rs-mini-btn" id="rs-ext-cli-copy-btn" title="Copy terminal resume command" hidden {
+                    (lucide(ICON_COPY_SM, 13))
+                    span { "Copy resume cmd" }
+                }
+                button type="button" class="rs-icon-btn" id="rs-ext-cli-dismiss-btn" title="Dismiss notice" aria-label="Dismiss external terminal notice" {
+                    (lucide(ICON_X, 14))
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +355,19 @@ mod tests {
         assert!(rendered.contains(r#"hx-swap-oob="outerHTML""#));
         assert!(rendered.contains(r#"hx-get="/acp/partials/dirs?"#));
         assert!(rendered.contains("rs-git-badge"));
+    }
+
+    #[test]
+    fn external_cli_banner_renders_actions_and_inspector_css_avoids_widow_stretch() {
+        let rendered = render_external_cli_banner().into_string();
+        assert!(rendered.contains(r#"id="rs-external-cli-banner""#));
+        assert!(rendered.contains("Open in local terminal"));
+        assert!(rendered.contains(r#"id="rs-ext-cli-refresh-btn""#));
+        assert!(rendered.contains(r#"id="rs-ext-cli-copy-btn""#));
+        assert!(rendered.contains(r#"id="rs-ext-cli-dismiss-btn""#));
+        let css = crate::web_assets::web_css_source();
+        assert!(css.contains(".rs-inspector-action-btn"));
+        assert!(css.contains("flex: 0 0 auto;"));
+        assert!(css.contains("grid-template-columns: repeat(3, minmax(0, 1fr));"));
     }
 }

@@ -174,38 +174,12 @@ fun PlanTrackerBanner(steps: List<PlanStep>) {
 fun ChatMessageCard(
     item: TimelineItem.Chat,
     isLive: Boolean = false,
+    snapInitial: Boolean = false,
     isSpeakingThis: Boolean = false,
     onToggleSpeak: (() -> Unit)? = null,
 ) {
     if (item.sender == "You") {
-        val tokens = LocalRedstartTokens.current
-        Surface(
-            color = tokens.tonalFill,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                val (displayText, resolvedAttachments) = remember(item.body, item.attachments, item.imageCount) {
-                    UserAttachments.resolveForDisplay(
-                        body = item.body,
-                        attachments = item.attachments,
-                        legacyImageCount = item.imageCount,
-                    )
-                }
-                if (displayText.isNotBlank()) {
-                    Text(
-                        text = displayText,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))
-            }
-        }
+        UserMessageBubble(item)
         return
     }
 
@@ -222,116 +196,156 @@ fun ChatMessageCard(
         }
     }
 
-    fun copyToClipboard(label: String, text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        justCopied = true
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-            if (item.sender != "Agent") {
+        if (item.sender != "Agent") {
+            Text(
+                text = item.sender,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (item.thought.isNotBlank()) {
+            AgentThoughtSection(
+                item = item,
+                isLive = isLive,
+                showThought = showThought,
+                onToggleThought = toggleThought,
+            )
+        }
+        if (item.body.isNotBlank()) {
+            MarkdownText(
+                markdown = item.body,
+                isStreaming = isLive && item.sender == "Agent",
+                snapInitial = snapInitial,
+            )
+        }
+        if (item.sender == "Agent" && item.body.isNotBlank()) {
+            val effectiveStats = item.stats ?: TurnStats(
+                thoughtTokens = if (item.thought.isNotBlank()) (item.thought.length / 4).coerceAtLeast(1) else 0,
+                outputTokens = (item.body.length / 4).coerceAtLeast(1),
+            )
+            AgentTurnFooter(
+                stats = effectiveStats,
+                justCopied = justCopied,
+                isSpeakingThis = isSpeakingThis,
+                onToggleSpeak = onToggleSpeak,
+                onCopy = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("reply", item.body))
+                    justCopied = true
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun UserMessageBubble(item: TimelineItem.Chat) {
+    val tokens = LocalRedstartTokens.current
+    Surface(
+        color = tokens.tonalFill,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            val (displayText, resolvedAttachments) = remember(item.body, item.attachments, item.imageCount) {
+                UserAttachments.resolveForDisplay(
+                    body = item.body,
+                    attachments = item.attachments,
+                    legacyImageCount = item.imageCount,
+                )
+            }
+            if (displayText.isNotBlank()) {
                 Text(
-                    text = item.sender,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.error,
+                    text = displayText,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            if (item.thought.isNotBlank()) {
-                val thoughtRail = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .drawBehind {
-                            drawLine(
-                                color = thoughtRail,
-                                start = Offset(0f, 3.dp.toPx()),
-                                end = Offset(0f, (size.height - 3.dp.toPx()).coerceAtLeast(3.dp.toPx())),
-                                strokeWidth = 2.dp.toPx(),
-                            )
-                        }
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(onClick = toggleThought)
-                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                ) {
-                    val isActivelyThinking = isLive &&
-                        item.thoughtDurationMs == null &&
-                        item.body.isBlank() &&
-                        item.stats == null
-                    val thoughtLabel = when {
-                        item.thoughtDurationMs != null -> "Thought for ${TurnTelemetryApi.formatDurationMs(item.thoughtDurationMs)}"
-                        !isActivelyThinking -> "Thought"
-                        else -> "Thinking…"
-                    }
-                    val liveTicker = if (isActivelyThinking && !showThought) {
-                        extractLiveThoughtTicker(item.thought)
-                    } else {
-                        null
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RotatingChevron(
-                            expanded = showThought,
-                            contentDescription = if (showThought) "Collapse thought" else "Expand thought",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            size = 16.dp,
-                        )
-                        Text(
-                            text = thoughtLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.secondary,
-                            maxLines = 1,
-                        )
-                        if (liveTicker != null) {
-                            Text(
-                                text = liveTicker,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .padding(start = 4.dp)
-                                    .weight(1f),
-                            )
-                        }
-                    }
-                    if (showThought) {
-                        Text(
-                            text = item.thought,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-            }
-            if (item.body.isNotBlank()) {
-                MarkdownText(
-                    markdown = item.body,
-                    isStreaming = isLive && item.sender == "Agent",
+            UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))
+        }
+    }
+}
+
+@Composable
+private fun AgentThoughtSection(
+    item: TimelineItem.Chat,
+    isLive: Boolean,
+    showThought: Boolean,
+    onToggleThought: () -> Unit,
+) {
+    val thoughtRail = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+    val isActivelyThinking = isLive &&
+        item.thoughtDurationMs == null &&
+        item.body.isBlank() &&
+        item.stats == null
+    val thoughtLabel = when {
+        item.thoughtDurationMs != null -> "Thought for ${TurnTelemetryApi.formatDurationMs(item.thoughtDurationMs)}"
+        !isActivelyThinking -> "Thought"
+        else -> "Thinking…"
+    }
+    val liveTicker = if (isActivelyThinking && !showThought) extractLiveThoughtTicker(item.thought) else null
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                drawLine(
+                    color = thoughtRail,
+                    start = Offset(0f, 3.dp.toPx()),
+                    end = Offset(0f, (size.height - 3.dp.toPx()).coerceAtLeast(3.dp.toPx())),
+                    strokeWidth = 2.dp.toPx(),
                 )
             }
-            if (item.sender == "Agent" && item.body.isNotBlank()) {
-                val effectiveStats = item.stats ?: TurnStats(
-                    thoughtTokens = if (item.thought.isNotBlank()) (item.thought.length / 4).coerceAtLeast(1) else 0,
-                    outputTokens = (item.body.length / 4).coerceAtLeast(1),
-                )
-                AgentTurnFooter(
-                    stats = effectiveStats,
-                    justCopied = justCopied,
-                    isSpeakingThis = isSpeakingThis,
-                    onToggleSpeak = onToggleSpeak,
-                    onCopy = { copyToClipboard("reply", item.body) },
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClick = onToggleThought)
+            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RotatingChevron(
+                expanded = showThought,
+                contentDescription = if (showThought) "Collapse thought" else "Expand thought",
+                tint = MaterialTheme.colorScheme.secondary,
+                size = 16.dp,
+            )
+            Text(
+                text = thoughtLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+            )
+            if (liveTicker != null) {
+                Text(
+                    text = liveTicker,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp).weight(1f),
                 )
             }
         }
+        if (showThought) {
+            Text(
+                text = item.thought,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable

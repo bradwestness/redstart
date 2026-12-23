@@ -423,6 +423,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
 
     // --- Sessions, Workspace & Attention ---
     fun syncActiveTurns(expectedEpoch: Long? = null) = sessionRefresher.syncActiveTurns(expectedEpoch)
+    fun refreshCurrentSession() { sessionRefresher.refreshCurrentSessionSnapshotSilently(); rt.refreshSessionsAndWorktrees(null) }
     fun refreshSessions(expectedEpoch: Long? = null) = rt.refreshSessionsAndWorktrees(expectedEpoch)
     fun refreshAvailableAgents(expectedEpoch: Long? = null) = sessionRefresher.refreshAvailableAgents(expectedEpoch)
     fun selectHostAndSession(hostId: String?, sessionId: String, prefillDraft: String? = null, agentId: String? = null, fallbackCwd: String? = null) =

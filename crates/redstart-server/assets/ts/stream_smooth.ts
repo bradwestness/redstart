@@ -334,11 +334,12 @@ export function resolveSmoothedAgentBody(
   body: string,
   isStreaming: boolean,
   onTick: () => void,
+  seedDisplayedLen?: number,
 ): { renderedBody: string | undefined; isRevealing: boolean } {
   if (!body || (!isStreaming && !hasActiveStreamRevealFor(key))) {
     return { renderedBody: undefined, isRevealing: isStreaming };
   }
-  const renderedBody = getSmoothedStreamBody(key, body, isStreaming, onTick);
+  const renderedBody = getSmoothedStreamBody(key, body, isStreaming, onTick, seedDisplayedLen);
   return {
     renderedBody,
     isRevealing: isStreaming || renderedBody.length < body.length,
@@ -350,11 +351,25 @@ export function resolveSmoothedAgentBody(
  * (or while gently draining the final backlog right after `isStreaming` becomes `false`),
  * or the complete `targetText` immediately for cold/completed turns or under reduced motion.
  */
+function clampSeedLen(targetText: string, seed: number): number {
+  if (!Number.isFinite(seed) || seed <= 0) return 0;
+  let pos = Math.min(targetText.length, Math.floor(seed));
+  if (pos > 0 && pos < targetText.length) {
+    const prev = targetText.charCodeAt(pos - 1);
+    const cur = targetText.charCodeAt(pos);
+    if (prev >= 0xd800 && prev <= 0xdbff && cur >= 0xdc00 && cur <= 0xdfff) {
+      pos -= 1;
+    }
+  }
+  return pos;
+}
+
 export function getSmoothedStreamBody(
   key: string,
   targetText: string,
   isStreaming: boolean,
   onTick: () => void,
+  seedDisplayedLen?: number,
 ): string {
   if (
     !targetText ||
@@ -396,8 +411,11 @@ export function getSmoothedStreamBody(
   if (!activeReveal || activeReveal.key !== key) {
     cancelActiveRaf();
     const pacer = createStreamPacerState(targetText.length, now);
-    // Reveal the first word boundary immediately so the first chunk never waits an extra frame.
-    pacer.displayedLen = advanceStreamRevealLength(0, targetText, 1 / 60);
+    // When mounting cached/snapshot or already-rendered text (seedDisplayedLen provided), preserve
+    // all already-seen characters instead of re-streaming from character 0.
+    pacer.displayedLen = seedDisplayedLen !== undefined
+      ? clampSeedLen(targetText, seedDisplayedLen)
+      : advanceStreamRevealLength(0, targetText, 1 / 60);
     activeReveal = {
       key,
       target: targetText,
@@ -419,6 +437,15 @@ export function getSmoothedStreamBody(
       activeReveal.pacer.displayedLen = targetText.length;
       activeReveal.pacer.carry = 0;
       activeReveal.pacer.lastTargetLen = targetText.length;
+    } else if (
+      seedDisplayedLen !== undefined && seedDisplayedLen > activeReveal.pacer.displayedLen
+    ) {
+      const clampedSeed = clampSeedLen(targetText, seedDisplayedLen);
+      if (clampedSeed > activeReveal.pacer.displayedLen) {
+        activeReveal.pacer.displayedLen = clampedSeed;
+        activeReveal.pacer.carry = 0;
+        activeReveal.pacer.lastTargetLen = targetText.length;
+      }
     } else {
       recordStreamArrival(activeReveal.pacer, targetText.length, now);
     }
@@ -430,6 +457,21 @@ export function getSmoothedStreamBody(
     return activeReveal.target.slice(0, activeReveal.pacer.displayedLen);
   }
   return activeReveal.target;
+}
+
+/** Computes the initial visible prefix length to avoid re-streaming already-seen text. */
+export function resolveStreamingSeedLen(
+  body: string,
+  suppressReveal: boolean,
+  isStreaming: boolean,
+  prevDisplayedBody: string | undefined,
+): number | undefined {
+  if (!body) return undefined;
+  if (suppressReveal) return body.length;
+  if (isStreaming && prevDisplayedBody && body.startsWith(prevDisplayedBody)) {
+    return prevDisplayedBody.length;
+  }
+  return undefined;
 }
 
 /** Cancels any pending rAF reveal frame and resets smoother state (call on session switch/reset). */

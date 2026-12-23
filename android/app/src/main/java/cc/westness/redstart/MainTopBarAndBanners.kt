@@ -281,6 +281,7 @@ internal fun RedstartStatusBanners(
     state: RedstartUiState,
     vm: RedstartViewModel,
     showTailscaleCard: Boolean,
+    unifiedSnapshot: FleetSessionsSnapshotUi? = null,
     onOpenAttention: () -> Unit,
     onOpenPrivateShellTab: (String?) -> Unit = {},
     onOpenVirtualBrowser: (String?) -> Unit = {},
@@ -362,6 +363,7 @@ internal fun RedstartStatusBanners(
         onOpenPrivateShellTab = onOpenPrivateShellTab,
     )
     VirtualDisplayTakeoverBannerHost(state = state, vm = vm, onOpenVirtualBrowser = onOpenVirtualBrowser)
+    ExternalCliOwnershipBannerHost(state = state, vm = vm, unifiedSnapshot = unifiedSnapshot)
     state.bannerMessage?.let { msg ->
         val targetSid = state.bannerSessionId?.takeIf {
             it.isNotBlank() && (

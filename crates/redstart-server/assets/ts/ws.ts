@@ -18,7 +18,13 @@ import {
 import { refreshSessions, renderSessions } from '@rs/sessions';
 import * as st from '@rs/state';
 import { clearLocalAgentTabStatus, getSessionDisplayTitle, syncTabStatus } from '@rs/tab_status';
-import { renderTimeline, renderTimelineLoadingShimmer, setLiveActivity } from '@rs/timeline';
+import {
+  renderTimeline,
+  renderTimelineLoadingShimmer,
+  resetTimelineScrollTracking,
+  setLiveActivity,
+} from '@rs/timeline';
+import { mountTimelineLoadingShimmer } from '@rs/timeline_scroll';
 import type { SessionRecord } from '@rs/types';
 import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
 import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';
@@ -194,10 +200,18 @@ export function connectAgent(
   const tlEl = $('rs-timeline');
   if (expectedCached && tlEl) {
     state.items = expectedCached.items.map((it) => ({ ...it }));
-    renderTimeline(true);
+    state.isPinnedToBottom = expectedCached.isPinnedToBottom;
+    expectedCached.expandedDetails?.forEach((k) => state.expandedDetails.add(k));
+    expectedCached.expandedTopLevelDetails?.forEach((k) => state.expandedTopLevelDetails.add(k));
+    resetTimelineScrollTracking(tlEl);
+    renderTimeline(true, {
+      suppressReveal: true,
+      restoreScroll: expectedCached.isPinnedToBottom
+        ? null
+        : { scrollTop: expectedCached.scrollTop, anchor: expectedCached.scrollAnchor ?? null },
+    });
   } else if (tlEl) {
-    tlEl.innerHTML = renderTimelineLoadingShimmer();
-    tlEl.scrollTop = tlEl.scrollHeight;
+    mountTimelineLoadingShimmer(tlEl, renderTimelineLoadingShimmer());
   }
   getShellEl()?.classList.remove('show-mobile-sidebar');
   setText(

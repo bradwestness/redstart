@@ -8,6 +8,7 @@ import { resetChangesPillForTest } from '@rs/changes_pill';
 import { resetComposerHistoryNav, resetComposerWrapMirrorForTest } from '@rs/composer_wrap';
 import { resetConfigPopoverForTest } from '@rs/config_popover';
 import { type EnvConfigOverride, setEnvConfigForTest } from '@rs/dom';
+import { resetExternalCliBannerForTest } from '@rs/external_cli_banner';
 import { resetFleetForTest } from '@rs/fleet';
 import { resetHighlightCachesForTest } from '@rs/highlight_cache';
 import { resetHostStatsForTest } from '@rs/host_stats';
@@ -73,6 +74,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   clearSmoothScrollFollow();
   clearTurnTelemetryCache();
   resetAgentQuotaState();
+  resetExternalCliBannerForTest();
 }
 
 export async function withBrowserEnv<T>(

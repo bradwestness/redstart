@@ -295,6 +295,7 @@ export interface SessionCacheEntry {
   configOptions: ConfigOption[];
   usage: SessionUsage | null;
   scrollTop: number;
+  scrollAnchor?: { key: string; groupKey: string | null; offset: number } | null;
   isPinnedToBottom: boolean;
   expandedDetails: string[];
   expandedTopLevelDetails: string[];

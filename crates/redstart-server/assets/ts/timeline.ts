@@ -1,12 +1,14 @@
 /** Keyed in-place timeline reconciler, item signature builder, and live activity indicator. */
 import { $, escapeHtml } from '@rs/dom';
 import { renderChangesPill } from '@rs/changes_pill';
+import { syncExternalCliBanner } from '@rs/external_cli_banner';
 import * as ps from '@rs/panel_store';
-import { getSessionStoreState } from '@rs/session_store';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import {
+  hasAnyActiveStreamReveal,
   resetStreamSmoother,
   resolveSmoothedAgentBody,
+  resolveStreamingSeedLen,
   tryFeedActiveStreamTarget,
 } from '@rs/stream_smooth';
 import {
@@ -16,11 +18,13 @@ import {
 } from '@rs/timeline_nodes';
 import {
   bindTimelineScrollTracking,
+  cancelPendingRenderTimeline,
   clearPendingScrollRaf,
   clearSmoothScrollFollow,
   followTimelinePinnedBottom,
   resetTimelineScrollTracking,
-  setPendingScrollRaf,
+  schedulePostLayoutScrollRestore,
+  type ScrollRestoreTarget,
   syncTimelinePinnedBottom,
 } from '@rs/timeline_scroll';
 import { closeTurnTelemetryPopover, mapTurnTelemetryToAssistantIndices } from '@rs/turn_telemetry';
@@ -133,6 +137,7 @@ function tryPatchActiveStreamingTailFastPath(): boolean {
     item.body,
     isStreaming,
     renderStreamSmoothTick,
+    resolveStreamingSeedLen(item.body, false, isStreaming, existing._rsBody),
   );
   // Let the full render pass handle final turn completion (telemetry pill, fade cleanup, nudges).
   if (!isRevealing) return false;
@@ -150,15 +155,20 @@ function tryPatchActiveStreamingTailFastPath(): boolean {
 }
 
 function renderStreamSmoothTick(): void {
-  if (state.renderRaf !== null && typeof globalThis.cancelAnimationFrame === 'function') {
-    globalThis.cancelAnimationFrame(state.renderRaf);
-    state.renderRaf = null;
-  }
+  if (state.isReplaying) return;
+  cancelPendingRenderTimeline();
   if (tryPatchActiveStreamingTailFastPath()) return;
   renderTimeline();
 }
 
-export function renderTimeline(forceReset = false): void {
+export interface RenderTimelineOptions {
+  suppressReveal?: boolean;
+  restoreScroll?: ScrollRestoreTarget | null;
+  pinPostLayout?: boolean;
+}
+
+export function renderTimeline(forceReset = false, opts?: RenderTimelineOptions): void {
+  cancelPendingRenderTimeline();
   const el = $('rs-timeline');
   if (!el) return;
   const prevScrollTop = el.scrollTop;
@@ -182,7 +192,8 @@ export function renderTimeline(forceReset = false): void {
     if (it.type === 'user') lastUserIdx = idx;
   });
 
-  const animateNew = !forceReset && !state.isReplaying;
+  const suppressReveal = Boolean(state.isReplaying || opts?.suppressReveal);
+  const animateNew = !forceReset && !suppressReveal;
 
   const commitNode = (
     container: Element,
@@ -230,13 +241,19 @@ export function renderTimeline(forceReset = false): void {
   ): void => {
     const isLastTopAgent = isTopLevel && item.type === 'agent' && idx === state.items.length - 1;
     const [key, rawSig] = timelineItemKeyAndSig(item, idx, lastUserIdx);
+    const existing = container.children[slotIdx] as HTMLElement | undefined;
     const isStreaming = Boolean(state.isGenerating && isLastTopAgent);
+    const prevBody = existing && existing.dataset.rsKey === key &&
+        existing.classList.contains('rs-agent-msg')
+      ? (existing as AgentMessageElement)._rsBody
+      : undefined;
     const { renderedBody, isRevealing } = isLastTopAgent
       ? resolveSmoothedAgentBody(
         `${state.sessionId || ''}:${key}`,
         item.body,
         isStreaming,
         renderStreamSmoothTick,
+        resolveStreamingSeedLen(item.body, suppressReveal, isStreaming, prevBody),
       )
       : { renderedBody: undefined, isRevealing: false };
     if (isRevealing) sawActiveStreaming = true;
@@ -254,7 +271,6 @@ export function renderTimeline(forceReset = false): void {
           : `gt${groupHasTools ? 1 : 0}`
       }`
       : rawSig;
-    const existing = container.children[slotIdx] as HTMLElement | undefined;
     if (existing && existing.dataset.rsKey === key) {
       if (existing.dataset.rsSig === sig) return;
       if (item.type === 'agent' && existing.classList.contains('rs-agent-msg')) {
@@ -382,43 +398,33 @@ export function renderTimeline(forceReset = false): void {
     last.remove();
   }
   if (state.isPinnedToBottom) {
-    followTimelinePinnedBottom(el, forceReset, sawActiveStreaming);
+    followTimelinePinnedBottom(el, forceReset, sawActiveStreaming && !suppressReveal);
     if (
-      forceReset &&
-      !state.isGenerating &&
-      state.items.length > 0 &&
-      typeof globalThis.requestAnimationFrame === 'function'
+      (forceReset || opts?.pinPostLayout) && !hasAnyActiveStreamReveal() && state.items.length > 0
     ) {
-      clearPendingScrollRaf();
-      const snapSid = state.sessionId;
-      const snapLoadGen = getSessionStoreState().loadGen;
-      setPendingScrollRaf(
-        globalThis.requestAnimationFrame(() => {
-          setPendingScrollRaf(null);
-          if (
-            !state.isPinnedToBottom ||
-            state.isGenerating ||
-            ps.getPanelStoreState().timelineScroll.userUp ||
-            state.sessionId !== snapSid ||
-            getSessionStoreState().loadGen !== snapLoadGen
-          ) {
-            return;
-          }
-          syncTimelinePinnedBottom(true);
-        }),
-      );
+      schedulePostLayoutScrollRestore(el, null);
     }
   } else {
     clearSmoothScrollFollow();
-    restoreTimelineAnchor(el, anchor, prevScrollTop);
+    const explicitRestore = opts?.restoreScroll ?? null;
+    if (explicitRestore) {
+      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
+      restoreTimelineAnchor(el, explicitRestore.anchor, explicitRestore.scrollTop);
+    } else {
+      restoreTimelineAnchor(el, anchor, prevScrollTop);
+    }
     ps.dispatchPanelAction({
       type: 'timeline_scroll_synced',
       trackTop: el.scrollTop,
       trackHeight: el.scrollHeight,
     });
+    if (explicitRestore && state.items.length > 0) {
+      schedulePostLayoutScrollRestore(el, explicitRestore);
+    }
   }
   appHooks.updateJumpLatestBtn();
   renderChangesPill();
+  syncExternalCliBanner();
   appHooks.syncActiveNudge();
   if (forceReset && !state.isReplaying && !state.isGenerating) {
     appHooks.evaluateNudgesSoon(800);

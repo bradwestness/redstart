@@ -14,10 +14,10 @@ import * as snap from '@rs/snapshot_merge';
 import * as st from '@rs/state';
 import * as tabStatus from '@rs/tab_status';
 import * as tlView from '@rs/timeline';
+import { mountTimelineLoadingShimmer } from '@rs/timeline_scroll';
 import * as telemetry from '@rs/turn_telemetry';
 import type { ConfigOption, PlanStep, SessionRecord, TimelineItem } from '@rs/types';
 import { applyUsageUpdate, renderUsagePill } from '@rs/usage';
-import { teardownMediaElements } from '@rs/workspace_media';
 
 const { appHooks, state } = st;
 
@@ -203,23 +203,16 @@ export async function selectSession(
     }
     renderUsagePill();
     plan.renderPlanBar();
-    tlView.renderTimeline(true);
-    if (tl) {
-      if (!cached.isPinnedToBottom) {
-        state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
-        tl.scrollTop = cached.scrollTop;
-      }
-      tlView.resetTimelineScrollTracking(tl);
-    }
+    if (tl) tlView.resetTimelineScrollTracking(tl);
+    tlView.renderTimeline(true, {
+      suppressReveal: true,
+      restoreScroll: cached.isPinnedToBottom
+        ? null
+        : { scrollTop: cached.scrollTop, anchor: cached.scrollAnchor ?? null },
+    });
   } else {
     resetSessionView(true);
-    if (tl) {
-      teardownMediaElements(tl);
-      tl.innerHTML = tlView.renderTimelineLoadingShimmer();
-      state.autoScrollingUntil = Math.max(state.autoScrollingUntil, Date.now() + 300);
-      tl.scrollTop = tl.scrollHeight;
-      tlView.resetTimelineScrollTracking(tl);
-    }
+    mountTimelineLoadingShimmer(tl, tlView.renderTimelineLoadingShimmer());
     const bar = $('rs-live-progress');
     if (bar) bar.hidden = false;
   }
@@ -330,7 +323,10 @@ export async function selectSession(
         telemetry.countCompletedAssistantTurns(state.items, state.isGenerating),
       )
     ) void telemetry.fetchSessionTelemetry(sid);
-    tlView.renderTimeline(!cached);
+    tlView.renderTimeline(!cached, {
+      suppressReveal: true,
+      pinPostLayout: Boolean(cached && state.items.length > cachedItems.length),
+    });
     if (state.isPinnedToBottom) tlView.syncTimelinePinnedBottom();
     appHooks.syncComposerActionButton();
     plan.saveSessionCache();
@@ -486,7 +482,7 @@ export function refreshCurrentSessionSnapshotSilently(): Promise<void> {
         )
       ) void telemetry.fetchSessionTelemetry(sid);
       if (changed) {
-        st.scheduleRenderTimeline();
+        tlView.renderTimeline(false, { suppressReveal: true });
         plan.saveSessionCache();
       }
       appHooks.syncComposerActionButton();

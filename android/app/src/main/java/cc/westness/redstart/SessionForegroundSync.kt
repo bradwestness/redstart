@@ -202,6 +202,7 @@ object SessionForegroundSync {
             isGenerating = activity.isGenerating,
             activityLabel = activity.activityLabel,
             sessionRenderRevision = current.sessionRenderRevision + if (bumpRev) 1 else 0,
+            snapshotSeedRevision = current.snapshotSeedRevision + if (nextItems != current.items) 1 else 0,
         )
     }
 
