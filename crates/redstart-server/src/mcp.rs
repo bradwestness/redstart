@@ -90,12 +90,21 @@ pub async fn handle_mcp_request(payload: &Value, ctx: &McpContext<'_>) -> Option
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(name, &args, ctx).await {
-                Ok(text) => json!({
+            let outcome = if let Some(res) =
+                crate::mcp_vdisplay::try_call_vdisplay_tool(name, &args, ctx).await
+            {
+                res
+            } else {
+                call_tool(name, &args, ctx)
+                    .await
+                    .map(|text| vec![json!({ "type": "text", "text": text })])
+            };
+            match outcome {
+                Ok(content) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
-                        "content": [{ "type": "text", "text": text }],
+                        "content": content,
                         "isError": false
                     }
                 }),
@@ -685,9 +694,6 @@ async fn dispatch_extension_tool(
         return res;
     }
     if let Some(res) = crate::mcp_lsp::try_call_lsp_tool(name, args, cwd, ctx).await {
-        return res;
-    }
-    if let Some(res) = crate::mcp_vdisplay::try_call_vdisplay_tool(name, args, ctx).await {
         return res;
     }
     Err(format!("unknown tool `{name}`"))

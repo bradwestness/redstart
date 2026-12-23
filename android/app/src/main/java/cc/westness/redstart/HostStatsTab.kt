@@ -244,10 +244,14 @@ private fun HostSummaryCard(hostStats: HostStatsUi, isDark: Boolean) {
                 }
             }
             hostStats.uptimeSecs?.let { secs ->
-                val hours = secs / 3600
-                val mins = (secs % 3600) / 60
+                val totalHours = secs / 3600
+                val uptimeText = if (totalHours >= 48) {
+                    "${totalHours / 24}d ${totalHours % 24}h"
+                } else {
+                    "${totalHours}h ${(secs % 3600) / 60}m"
+                }
                 Text(
-                    text = "Uptime: ${hours}h ${mins}m · ${hostStats.cpuCores} cores",
+                    text = "Uptime: $uptimeText · ${hostStats.cpuCores} cores",
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

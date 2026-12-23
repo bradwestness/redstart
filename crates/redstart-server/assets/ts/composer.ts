@@ -198,10 +198,6 @@ export async function dispatchPrompt(opts: DispatchPromptOptions): Promise<void>
   let transientBusy = false;
   const isLatest = (): boolean => state.localPromptSessions.get(sid) === token;
   try {
-    if (
-      prefs.browserNotifications && 'Notification' in globalThis &&
-      globalThis.Notification.permission === 'default'
-    ) globalThis.Notification.requestPermission().then(() => applyPrefsUI()).catch(() => {});
     const meta = useSteerExt ? { _meta: { redstart: { queueMode: 'steer', cwd: promptCwd } } } : {};
     const promptRes = await rpcCall<unknown>('session/prompt', {
       sessionId: sid,

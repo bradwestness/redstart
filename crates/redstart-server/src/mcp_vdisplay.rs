@@ -48,11 +48,12 @@ pub fn vdisplay_tool_definitions(computer_use_enabled: bool) -> Vec<Value> {
         }),
         json!({
             "name": "desktop_screenshot",
-            "description": "Captures a fresh JPEG screenshot of the sandboxed virtual browser along with its current URL, title, dimensions, and control mode.",
+            "description": "Captures a fresh JPEG screenshot of the sandboxed virtual browser, returning both compact JSON metadata (display URL, title, dimensions, control mode) and a native MCP image content block.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "display_id": { "type": "string", "description": "Target virtual display ID." }
+                    "display_id": { "type": "string", "description": "Target virtual display ID." },
+                    "include_base64_in_text": { "type": "boolean", "description": "Legacy fallback: also include image_base64 inside the JSON text block (default false)." }
                 },
                 "required": ["display_id"]
             }
@@ -143,22 +144,28 @@ pub fn vdisplay_tool_definitions(computer_use_enabled: bool) -> Vec<Value> {
     ]
 }
 
-/// Dispatches `desktop_*` MCP tools if `name` matches.
+fn text_block(res: Result<String, String>) -> Result<Vec<Value>, String> {
+    res.map(|text| vec![json!({ "type": "text", "text": text })])
+}
+
+/// Dispatches `desktop_*` MCP tools if `name` matches, returning MCP content blocks.
 pub async fn try_call_vdisplay_tool(
     name: &str,
     args: &Value,
     ctx: &McpContext<'_>,
-) -> Option<Result<String, String>> {
+) -> Option<Result<Vec<Value>, String>> {
     match name {
-        "desktop_list" => Some(handle_desktop_list(ctx)),
-        "desktop_open_url" => Some(handle_desktop_open_url(args, ctx).await),
+        "desktop_list" => Some(text_block(handle_desktop_list(ctx))),
+        "desktop_open_url" => Some(text_block(handle_desktop_open_url(args, ctx).await)),
         "desktop_screenshot" => Some(handle_desktop_screenshot(args, ctx).await),
-        "desktop_click" => Some(handle_desktop_click(args, ctx).await),
-        "desktop_type" => Some(handle_desktop_type(args, ctx).await),
-        "desktop_scroll" => Some(handle_desktop_scroll(args, ctx).await),
-        "desktop_key" => Some(handle_desktop_key(args, ctx).await),
-        "desktop_request_human_takeover" => Some(handle_desktop_takeover(args, ctx).await),
-        "desktop_close" => Some(handle_desktop_close(args, ctx).await),
+        "desktop_click" => Some(text_block(handle_desktop_click(args, ctx).await)),
+        "desktop_type" => Some(text_block(handle_desktop_type(args, ctx).await)),
+        "desktop_scroll" => Some(text_block(handle_desktop_scroll(args, ctx).await)),
+        "desktop_key" => Some(text_block(handle_desktop_key(args, ctx).await)),
+        "desktop_request_human_takeover" => {
+            Some(text_block(handle_desktop_takeover(args, ctx).await))
+        }
+        "desktop_close" => Some(text_block(handle_desktop_close(args, ctx).await)),
         _ => None,
     }
 }
@@ -218,18 +225,41 @@ async fn handle_desktop_open_url(args: &Value, ctx: &McpContext<'_>) -> Result<S
     serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())
 }
 
-async fn handle_desktop_screenshot(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {
+async fn handle_desktop_screenshot(
+    args: &Value,
+    ctx: &McpContext<'_>,
+) -> Result<Vec<Value>, String> {
     let mgr = require_vdisplay(ctx)?;
     let id = require_display_id(args)?;
+    let include_base64_in_text = args
+        .get("include_base64_in_text")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (frame, summary) = mgr.agent_screenshot(id).await?;
-    serde_json::to_string_pretty(&json!({
-        "display": summary,
-        "mime_type": frame.format.mime_type(),
-        "width": frame.width,
-        "height": frame.height,
-        "image_base64": BASE64.encode(&frame.payload),
-    }))
-    .map_err(|e| e.to_string())
+    let encoded = BASE64.encode(&frame.payload);
+    let mime = frame.format.mime_type();
+    let meta = if include_base64_in_text {
+        json!({
+            "display": summary,
+            "mime_type": mime,
+            "width": frame.width,
+            "height": frame.height,
+            "image_base64": encoded,
+        })
+    } else {
+        json!({
+            "display": summary,
+            "mime_type": mime,
+            "width": frame.width,
+            "height": frame.height,
+            "bytes": frame.payload.len(),
+        })
+    };
+    let meta_text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
+    Ok(vec![
+        json!({ "type": "text", "text": meta_text }),
+        json!({ "type": "image", "data": encoded, "mimeType": mime }),
+    ])
 }
 
 async fn handle_desktop_click(args: &Value, ctx: &McpContext<'_>) -> Result<String, String> {

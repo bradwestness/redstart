@@ -64,9 +64,15 @@ pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
         .sample_interval_secs
         .unwrap_or_else(|| active_window.poll_interval_secs());
     let uptime_label = h.uptime_secs.map(|secs| {
-        let hours = secs / 3600;
-        let mins = (secs % 3600) / 60;
-        format!("{hours}h {mins}m")
+        let total_hours = secs / 3600;
+        if total_hours >= 48 {
+            let days = total_hours / 24;
+            let rem_hours = total_hours % 24;
+            format!("{days}d {rem_hours}h")
+        } else {
+            let mins = (secs % 3600) / 60;
+            format!("{total_hours}h {mins}m")
+        }
     });
 
     html! {

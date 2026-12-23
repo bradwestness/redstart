@@ -99,9 +99,7 @@ pub fn render_panels_deck(session_id: &str, panels: &[SessionPanelRecord], dark:
                     div class="rs-panels-empty-icon" { (lucide(ICON_LAYOUT_GRID, 24)) }
                     strong { "No dynamic panels yet" }
                     p class="rs-muted" {
-                        "Agents can pin live dashboards, checklists, tables, Mermaid diagrams, and interactive controls here via "
-                        code { "upsert_panel" }
-                        "."
+                        "Agents can pin live dashboards, checklists, tables, Mermaid diagrams, and interactive controls here."
                     }
                 }
             } @else {

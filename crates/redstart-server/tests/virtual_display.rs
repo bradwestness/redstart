@@ -328,6 +328,72 @@ async fn e2ee_stream_human_takeover_blocks_agent_mutations_and_rejects_file_urls
         "mock backend must have recorded human click"
     );
 
+    // 8. desktop_screenshot returns native MCP multimodal [text metadata, image] content blocks.
+    let shot: Value = client
+        .post(format!("http://{addr}/mcp"))
+        .header("Authorization", "Bearer test-secret-token")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_screenshot",
+                "arguments": { "display_id": display_id }
+            }
+        }))
+        .send()
+        .await
+        .expect("screenshot")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(shot.pointer("/result/isError"), Some(&json!(false)));
+    let content = shot
+        .pointer("/result/content")
+        .and_then(Value::as_array)
+        .expect("content array");
+    assert_eq!(content.len(), 2, "expected [text, image] content blocks");
+    assert_eq!(content[0]["type"], "text");
+    let meta_text = content[0]["text"].as_str().expect("meta json");
+    let meta_json: Value = serde_json::from_str(meta_text).expect("valid meta json");
+    assert!(
+        meta_json.get("image_base64").is_none(),
+        "default text metadata must stay compact without inline image_base64"
+    );
+    assert!(meta_json["bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], meta_json["mime_type"]);
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_ne!(content[1]["data"].as_str().unwrap_or(""), "");
+
+    // Legacy fallback: include_base64_in_text=true still includes image_base64 in text block.
+    let legacy_shot: Value = client
+        .post(format!("http://{addr}/mcp"))
+        .header("Authorization", "Bearer test-secret-token")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_screenshot",
+                "arguments": { "display_id": display_id, "include_base64_in_text": true }
+            }
+        }))
+        .send()
+        .await
+        .expect("legacy screenshot")
+        .json()
+        .await
+        .expect("json");
+    let legacy_meta: Value = serde_json::from_str(
+        legacy_shot
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .expect("legacy meta"),
+    )
+    .expect("legacy json");
+    assert_eq!(legacy_meta["image_base64"], content[1]["data"]);
+
     mgr.shutdown_all().await;
 }
 

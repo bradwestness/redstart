@@ -18,8 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -78,29 +78,6 @@ internal fun SmartLaunchSection(
             }
         }
 
-        if (agents.size > 1) {
-            Text(
-                text = "Agent",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                agents.forEach { agent ->
-                    FilterChip(
-                        selected = selectedAgentId == agent.id,
-                        enabled = enabled,
-                        onClick = { onSelectAgent(agent.id) },
-                        label = { Text(formatAgentChipLabel(agent.name, agent.remoteHostName)) },
-                    )
-                }
-            }
-        }
-
         if (hosts.size > 1) {
             Text(
                 text = "Host",
@@ -126,12 +103,35 @@ internal fun SmartLaunchSection(
                         leadingIcon = {
                             Surface(
                                 shape = CircleShape,
-                                color = if (host.online) Color(0xFF22C55E) else MaterialTheme.colorScheme.outline,
+                                color = if (host.online) LocalRedstartTokens.current.okText else MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(7.dp),
                             ) {}
                         },
 
                         label = { Text("${host.hostName}$suffix") },
+                    )
+                }
+            }
+        }
+
+        if (agents.size > 1) {
+            Text(
+                text = "Agent",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                agents.forEach { agent ->
+                    FilterChip(
+                        selected = selectedAgentId == agent.id,
+                        enabled = enabled,
+                        onClick = { onSelectAgent(agent.id) },
+                        label = { Text(formatAgentChipLabel(agent.name, agent.remoteHostName)) },
                     )
                 }
             }

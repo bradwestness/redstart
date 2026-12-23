@@ -67,7 +67,7 @@ internal fun collectRecentDirectoriesForHost(
             .filter { it.hostId == selectedHost.hostId && it.path.isNotBlank() }
             .map { it.path }
             .forEach(::add)
-    }.distinct()
+    }.distinctBy(HostProfileStore::canonicalCwdKey)
 }
 
 internal fun resolveLaunchAgentsForHost(

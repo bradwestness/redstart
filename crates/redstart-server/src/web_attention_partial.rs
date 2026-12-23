@@ -144,14 +144,11 @@ fn render_popover_body(
 ) -> Markup {
     let mark_all_url = format!("{base_prefix}/partials/attention/mark-all-read");
     html! {
-        div class="rs-attention-pop-header" {
-            div class="rs-attention-pop-title" {
-                strong { "Needs Attention" }
-                @if inbox.counts.total > 0 {
-                    span class="rs-muted rs-mono" { "· " (inbox.counts.total) }
+        @if inbox.counts.unread_turns > 0 {
+            div class="rs-attention-pop-header" {
+                span class="rs-muted rs-mono" style="font-size:0.74rem;" {
+                    (inbox.counts.total) " pending"
                 }
-            }
-            @if inbox.counts.unread_turns > 0 {
                 form hx-post=(mark_all_url) hx-target="#rs-attention-host" hx-swap="innerHTML" hx-sync="#rs-attention-host:queue all" data-attention-form="1" style="margin:0;" {
                     input type="hidden" name="active_session" value=(active_session);
                     button type="submit" class="rs-sm-btn rs-attention-ghost-btn" hx-disabled-elt="this" {

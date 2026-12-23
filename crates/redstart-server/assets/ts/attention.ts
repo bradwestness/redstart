@@ -367,6 +367,10 @@ export function bindAttentionEvents(): void {
       setAttentionPopoverOpen(!att().popoverOpen);
     });
   }
+  $('rs-attention-close-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setAttentionPopoverOpen(false);
+  });
 
   document.addEventListener('click', (ev) => {
     const target = ev.target as HTMLElement | null;

@@ -4,7 +4,9 @@ use crate::db::ScheduledTask;
 use crate::web::{ICON_X, lucide};
 use crate::web_partials::encode_query_component;
 pub use crate::web_schedules_cron::describe_cron_human;
-use crate::web_schedules_cron::{DAY_SHORT, format_local_short_datetime, truncate_chars};
+use crate::web_schedules_cron::{
+    DAY_SHORT, format_local_short_datetime, strip_markdown_preview, truncate_chars,
+};
 
 const ICON_PLUS: &str = r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#;
 const ICON_ARROW_LEFT: &str = r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#;
@@ -266,12 +268,55 @@ pub fn render_schedule_error(error_msg: Option<&str>) -> Markup {
     }
 }
 
+fn render_schedule_actions(task: &ScheduledTask, run_url: &str, del_url: &str) -> Markup {
+    let edit_json = serde_json::to_string(task).unwrap_or_default();
+    html! {
+        div class="rs-sched-row-actions" {
+            button type="button"
+                class="rs-sm-btn rs-sched-run"
+                title="Run now"
+                hx-post=(run_url)
+                hx-target="#rs-schedules-list"
+                hx-swap="innerHTML" {
+                (lucide(ICON_PLAY, 12))
+                span { "Run" }
+            }
+            @if let Some(sid) = task.last_session_id.as_deref() {
+                button type="button"
+                    class="rs-sm-btn rs-sched-open"
+                    title="Open last run"
+                    data-open-session=(sid)
+                    data-open-cwd=(task.cwd)
+                    data-open-title=(task.name) {
+                    (lucide(ICON_EXT, 12))
+                    span { "Open" }
+                }
+            }
+            button type="button"
+                class="rs-icon-btn rs-sched-edit"
+                title="Edit task"
+                aria-label="Edit task"
+                data-edit-schedule=(edit_json) {
+                (lucide(ICON_EDIT, 14))
+            }
+            button type="button"
+                class="rs-icon-btn rs-btn-danger rs-sched-del"
+                title="Delete task"
+                aria-label="Delete task"
+                hx-delete=(del_url)
+                hx-target="#rs-schedules-list"
+                hx-swap="innerHTML" {
+                (lucide(ICON_TRASH, 14))
+            }
+        }
+    }
+}
+
 fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
     let id_q = encode_query_component(&task.id);
     let toggle_url = format!("{base_prefix}/partials/schedules/{id_q}/toggle");
     let run_url = format!("{base_prefix}/partials/schedules/{id_q}/run");
     let del_url = format!("{base_prefix}/partials/schedules/{id_q}");
-    let edit_json = serde_json::to_string(task).unwrap_or_default();
     let human_schedule = describe_cron_human(&task.cron_expr);
     let status_color = match task.last_status.as_deref() {
         Some("ok") => "var(--rs-ok-text)",
@@ -303,56 +348,20 @@ fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
                         (task.name)
                     }
                     @if let Some(human) = human_schedule.as_deref() {
-                        span class="rs-sched-when" { (human) }
+                        span class="rs-sched-when" title=(format!("Cron: {}", task.cron_expr)) { (human) }
+                    } @else {
+                        span class="rs-mono rs-muted" style="font-size:0.72rem;" { (task.cron_expr) }
                     }
-                    span class="rs-mono rs-muted" style="font-size:0.72rem;" { (task.cron_expr) }
                     @if let Some(status) = task.last_status.as_deref() {
                         span class="rs-mono" style=(format!("font-size:0.72rem;color:{status_color};")) {
                             (status)
                         }
                     }
                 }
-                div class="rs-sched-row-actions" {
-                    button type="button"
-                        class="rs-sm-btn rs-sched-run"
-                        title="Run now"
-                        hx-post=(run_url)
-                        hx-target="#rs-schedules-list"
-                        hx-swap="innerHTML" {
-                        (lucide(ICON_PLAY, 12))
-                        span { "Run" }
-                    }
-                    @if let Some(sid) = task.last_session_id.as_deref() {
-                        button type="button"
-                            class="rs-sm-btn rs-sched-open"
-                            title="Open last run"
-                            data-open-session=(sid)
-                            data-open-cwd=(task.cwd)
-                            data-open-title=(task.name) {
-                            (lucide(ICON_EXT, 12))
-                            span { "Open" }
-                        }
-                    }
-                    button type="button"
-                        class="rs-icon-btn rs-sched-edit"
-                        title="Edit task"
-                        aria-label="Edit task"
-                        data-edit-schedule=(edit_json) {
-                        (lucide(ICON_EDIT, 14))
-                    }
-                    button type="button"
-                        class="rs-icon-btn rs-btn-danger rs-sched-del"
-                        title="Delete task"
-                        aria-label="Delete task"
-                        hx-delete=(del_url)
-                        hx-target="#rs-schedules-list"
-                        hx-swap="innerHTML" {
-                        (lucide(ICON_TRASH, 14))
-                    }
-                }
+                (render_schedule_actions(task, &run_url, &del_url))
             }
-            div class="rs-muted" style="font-size:0.79rem;white-space:pre-wrap;" {
-                (truncate_chars(&task.prompt, 180))
+            div class="rs-muted" style="font-size:0.79rem;" {
+                (truncate_chars(&strip_markdown_preview(&task.prompt), 180))
             }
             div class="rs-muted rs-mono" style="font-size:0.72rem;display:flex;gap:0.75rem;flex-wrap:wrap;" {
                 span { "Next: " (next_label) }
@@ -363,7 +372,7 @@ fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
                 div style="color:var(--rs-err-text);font-size:0.75rem;" { "Error: " (err) }
             } @else if let Some(prev) = task.last_preview.as_deref().filter(|s| !s.is_empty()) {
                 div class="rs-muted" style="font-size:0.75rem;" {
-                    "Last reply: " (truncate_chars(prev, 130))
+                    "Last reply: " (truncate_chars(&strip_markdown_preview(prev), 130))
                 }
             }
         }
@@ -424,5 +433,15 @@ mod tests {
         assert!(rendered.contains(r#"hx-post="/partials/schedules/sched-1/run""#));
         assert!(rendered.contains(r#"hx-delete="/partials/schedules/sched-1""#));
         assert!(rendered.contains(r#"data-open-session="sess-1""#));
+        assert!(rendered.contains(r#"title="Cron: 0 8 * * 1-5""#));
+    }
+
+    #[test]
+    fn strip_markdown_preview_cleans_headings_bold_code_and_tables() {
+        let raw = "# Weekly Digest\n\n| Repo | Status |\n|---|---|\n| **redstart** | `ok` |\n";
+        assert_eq!(
+            strip_markdown_preview(raw),
+            "Weekly Digest · Repo Status · redstart ok"
+        );
     }
 }

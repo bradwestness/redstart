@@ -46,6 +46,27 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val SCHEDULE_MD_PUNCT = Regex("[`*|]+")
+private val SCHEDULE_MULTI_WS = Regex("\\s+")
+
+internal fun stripScheduleMarkdownPreview(raw: String): String =
+    raw.lineSequence()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotEmpty() &&
+                !(line.contains('|') && line.all { c -> c == '|' || c == '-' || c == ':' || c == ' ' || c == '\t' })
+        }
+        .map { line ->
+            line.trimStart('#').trimStart().trimStart('>').trimStart()
+                .replace("**", "")
+                .replace("__", "")
+                .replace(SCHEDULE_MD_PUNCT, " ")
+                .replace(SCHEDULE_MULTI_WS, " ")
+                .trim()
+        }
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+
 private fun formatScheduleEpoch(epochSecs: Long?): String {
     if (epochSecs == null || epochSecs <= 0L) return "—"
     return runCatching {
@@ -325,7 +346,7 @@ private fun ScheduleTaskListRow(
             Switch(checked = task.enabled, onCheckedChange = onToggleEnabled)
         }
         Text(
-            text = task.prompt,
+            text = stripScheduleMarkdownPreview(task.prompt),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
@@ -346,7 +367,7 @@ private fun ScheduleTaskListRow(
             )
         } else if (!task.lastPreview.isNullOrBlank()) {
             Text(
-                text = "Last reply: ${task.lastPreview}",
+                text = "Last reply: ${stripScheduleMarkdownPreview(task.lastPreview)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

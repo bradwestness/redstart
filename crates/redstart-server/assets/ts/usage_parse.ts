@@ -242,10 +242,6 @@ export function buildUsageSessionBodyHtml(
         escapeHtml(formatSessionCost(u.costAmount, u.costCurrency))
       }</strong></div>`,
     );
-  } else if (remaining != null) {
-    tiles.push(
-      `<div class="rs-usage-tile"><span class="rs-usage-k">Remaining</span><strong class="rs-mono">${remaining.toLocaleString()}</strong><span class="rs-usage-sub">tokens left</span></div>`,
-    );
   }
 
   let rlHtml = '';

@@ -200,6 +200,12 @@ internal object HostProfileStore {
         return HostRegistryState(activeHostId = nextActive, hosts = remaining)
     }
 
+    internal fun canonicalCwdKey(path: String): String =
+        path.trim()
+            .replace(Regex("^/private(?=/(?:tmp|var|etc)(?:/|$))"), "")
+            .replace(Regex("^/var/home(?=/|$)"), "/home")
+            .trimEnd('/', '\\')
+
     fun mergeRecentCwds(cwd: String, existing: List<String>): List<String> {
         val trimmed = cwd.trim()
         val combined = if (trimmed.isNotEmpty() && trimmed != ".") {
@@ -207,7 +213,7 @@ internal object HostProfileStore {
         } else {
             existing.ifEmpty { listOfNotNull(trimmed.takeIf { it.isNotEmpty() }) }
         }
-        return combined.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_RECENT_CWDS)
+        return combined.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy(::canonicalCwdKey).take(MAX_RECENT_CWDS)
     }
 
     private fun loadV2Locked(prefs: SharedPreferences): HostRegistryState {

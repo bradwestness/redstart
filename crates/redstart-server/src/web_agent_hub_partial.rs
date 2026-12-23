@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use maud::{Markup, PreEscaped, html};
 use redstart_protocol::agent_hub::{
     AgentHubFilter, AgentHubNode, AgentHubNodeKind, AgentHubNodeStatus, AgentHubRailNodeKind,
-    AgentHubRailRow, AgentHubRailTrackKind, AgentHubSnapshot, format_telemetry_compact,
+    AgentHubRailRow, AgentHubRailTrackKind, AgentHubSnapshot, agent_display_label,
+    format_telemetry_compact,
 };
 
 use crate::git_rail_layout::rail_color_at;
@@ -194,7 +195,7 @@ fn render_node_row(
                 }
                 div class="rs-hub-meta rs-muted" {
                     @if let Some(ref agent) = node.agent_id {
-                        span class="rs-mono" { (agent) }
+                        span title=(agent) { (agent_display_label(agent)) }
                     }
                     @if let Some(ref role) = node.role {
                         span class="rs-hub-role-pill" { (role) }

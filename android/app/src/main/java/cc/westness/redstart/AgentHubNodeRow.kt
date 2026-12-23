@@ -42,6 +42,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.redstart_core.CoreAgentHubNode
 
+internal fun formatAgentHubDisplayName(agentId: String): String {
+    val parts = agentId.split('_')
+    val canonical = if (parts.size == 4 && parts[0] == "remote") parts[2] else agentId
+    return when (canonical) {
+        "agy", "antigravity" -> "Antigravity"
+        "qwen", "qwen-code" -> "Qwen Code"
+        "claude", "claude-code" -> "Claude Code"
+        "codex" -> "Codex"
+        "gemini" -> "Gemini"
+        "opencode" -> "OpenCode"
+        "goose" -> "Goose"
+        "omp", "oh-my-pi" -> "Oh My Pi"
+        else -> agentId
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentHubNodeRow(
@@ -86,7 +102,7 @@ internal fun AgentHubNodeRow(
                 AgentHubNodeTitleRow(node = node)
                 val metaParts = listOfNotNull(
                     agentHubKindLabel(node.kind),
-                    node.agentId,
+                    node.agentId?.let(::formatAgentHubDisplayName),
                     node.role,
                     node.hostId?.let { "@$it" },
                     node.subtitle,

@@ -391,7 +391,66 @@ pub fn sanitize_hub_text(raw: &str, max_chars: usize) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Formats a compact human-readable telemetry badge (e.g. `"claude-sonnet · 1.2k out · 48 tok/s · 3.4s"`).
+/// Maps canonical ACP agent IDs (and `remote_<host>_<agent>_<hash>` tunnel IDs) to
+/// human-readable display names, falling back to the raw ID when unknown.
+#[must_use]
+pub fn agent_display_label(agent_id: &str) -> &str {
+    let canonical = {
+        let mut parts = agent_id.split('_');
+        match (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            (Some("remote"), Some(_), Some(agent_part), Some(_), None) => agent_part,
+            _ => agent_id,
+        }
+    };
+    match canonical {
+        "agy" | "antigravity" => "Antigravity",
+        "qwen" | "qwen-code" => "Qwen Code",
+        "claude" | "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "opencode" => "OpenCode",
+        "goose" => "Goose",
+        "omp" | "oh-my-pi" => "Oh My Pi",
+        _ => agent_id,
+    }
+}
+
+/// Formats a millisecond duration compactly (`3.2s`, `45s`, `12m 31s`, `50h 10m`).
+#[must_use]
+pub fn format_duration_compact(duration_ms: u64) -> String {
+    if duration_ms < 10_000 {
+        let tenths = (duration_ms + 50) / 100;
+        return format!("{}.{}s", tenths / 10, tenths % 10);
+    }
+    let whole_secs = (duration_ms / 1000) + u64::from(duration_ms % 1000 >= 500);
+    if whole_secs < 60 {
+        format!("{whole_secs}s")
+    } else if whole_secs < 3600 {
+        let mins = whole_secs / 60;
+        let secs = whole_secs % 60;
+        if secs == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {secs}s")
+        }
+    } else {
+        let hours = whole_secs / 3600;
+        let mins = (whole_secs % 3600) / 60;
+        if mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {mins}m")
+        }
+    }
+}
+
+/// Formats a compact human-readable telemetry badge (e.g. `"claude-sonnet · 1.2k out · 48 tok/s · 2m 15s"`).
 #[must_use]
 pub fn format_telemetry_compact(t: &AgentHubTelemetrySummary) -> String {
     let mut parts = Vec::new();
@@ -417,13 +476,7 @@ pub fn format_telemetry_compact(t: &AgentHubTelemetrySummary) -> String {
         parts.push(format!("{tps:.0} t/s"));
     }
     if t.duration_ms > 0 {
-        if t.duration_ms >= 10_000 {
-            let whole_secs = (t.duration_ms + 500) / 1000;
-            parts.push(format!("{whole_secs}s"));
-        } else {
-            let tenths = (t.duration_ms + 50) / 100;
-            parts.push(format!("{}.{}s", tenths / 10, tenths % 10));
-        }
+        parts.push(format_duration_compact(t.duration_ms));
     }
     if t.tool_calls > 0 {
         parts.push(format!("{} tools", t.tool_calls));

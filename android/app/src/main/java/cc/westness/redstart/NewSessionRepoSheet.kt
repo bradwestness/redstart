@@ -430,8 +430,10 @@ internal fun RecentDirectoriesSection(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
     )
+    val selectedKey = HostProfileStore.canonicalCwdKey(selectedCwd)
     knownCwds.forEach { path ->
         val shortLabel = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+        val isSelected = selectedKey.isNotEmpty() && HostProfileStore.canonicalCwdKey(path) == selectedKey
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -443,7 +445,7 @@ internal fun RecentDirectoriesSection(
             Icon(
                 imageVector = Icons.Default.Folder,
                 contentDescription = null,
-                tint = if (path == selectedCwd) {
+                tint = if (isSelected) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant

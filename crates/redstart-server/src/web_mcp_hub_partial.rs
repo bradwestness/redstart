@@ -15,7 +15,7 @@ pub(crate) fn render_mcp_hub_dialog() -> Markup {
                     div class="rs-viewer-title-wrap" {
                         strong style="display:inline-flex;align-items:center;gap:0.45rem;" {
                             (lucide(ICON_PLUG, 16))
-                            "MCP OAuth Hub"
+                            "MCP Hub"
                         }
                         div id="rs-mcp-hub-subtitle" class="rs-muted" style="font-size:0.74rem;" {
                             "Token-blind OAuth 2.1 proxy & well-known MCP catalog"
