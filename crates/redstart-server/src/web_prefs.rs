@@ -51,8 +51,8 @@ pub fn render_prefs_dialog() -> Markup {
                                 span class="rs-muted" { "Reading typeface for chat history on this browser (Inter, Literata, or Monaspace Neon)." }
                             }
                             div class="rs-pref-seg" id="rs-pref-chat-font" role="radiogroup" aria-label="Chat font" {
-                                button type="button" class="rs-pref-seg-btn active" data-chat-font="sans" aria-pressed="true" { "Sans" }
-                                button type="button" class="rs-pref-seg-btn" data-chat-font="serif" aria-pressed="false" { "Serif" }
+                                button type="button" class="rs-pref-seg-btn" data-chat-font="sans" aria-pressed="false" { "Sans" }
+                                button type="button" class="rs-pref-seg-btn active" data-chat-font="serif" aria-pressed="true" { "Serif" }
                                 button type="button" class="rs-pref-seg-btn" data-chat-font="mono" aria-pressed="false" { "Mono" }
                             }
                         }

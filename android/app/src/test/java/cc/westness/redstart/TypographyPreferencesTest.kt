@@ -35,9 +35,9 @@ class TypographyPreferencesTest {
 
     @Test
     fun storedPreferenceParsingDefaultsCleanly() {
-        assertEquals(ChatFontPreference.SANS, ChatFontPreference.fromStored(null))
-        assertEquals(ChatFontPreference.SANS, ChatFontPreference.fromStored("unknown"))
-        assertEquals(ChatFontPreference.SERIF, ChatFontPreference.fromStored("serif"))
+        assertEquals(ChatFontPreference.SERIF, ChatFontPreference.fromStored(null))
+        assertEquals(ChatFontPreference.SERIF, ChatFontPreference.fromStored("unknown"))
+        assertEquals(ChatFontPreference.SANS, ChatFontPreference.fromStored("sans"))
         assertEquals(ChatFontPreference.MONO, ChatFontPreference.fromStored(" MONO "))
 
         assertEquals(ChatTextSizePreference.MEDIUM, ChatTextSizePreference.fromStored(null))
@@ -83,7 +83,7 @@ class TypographyPreferencesTest {
 
     @Test
     fun appearanceSectionSwitchesChatFontAndTextSizeLive() {
-        var font by mutableStateOf(ChatFontPreference.SANS)
+        var font by mutableStateOf(ChatFontPreference.SERIF)
         var size by mutableStateOf(ChatTextSizePreference.MEDIUM)
         var observedFont: ChatFontPreference? = null
         var observedSize: ChatTextSizePreference? = null
@@ -113,11 +113,11 @@ class TypographyPreferencesTest {
 
         composeRule.onNodeWithText("Chat Font").assertIsDisplayed()
         composeRule.onNodeWithText("Chat Text Size").assertIsDisplayed()
-        composeRule.onNodeWithText("Serif").performClick()
+        composeRule.onNodeWithText("Sans").performClick()
         composeRule.onNodeWithText("Large").performClick()
         composeRule.waitForIdle()
 
-        assertEquals(ChatFontPreference.SERIF, observedFont)
+        assertEquals(ChatFontPreference.SANS, observedFont)
         assertEquals(ChatTextSizePreference.LARGE, observedSize)
     }
 }

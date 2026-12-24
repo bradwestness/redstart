@@ -62,8 +62,8 @@ Deno.test('normalizeChatFontPref and normalizeChatSizePref default cleanly', () 
   assertStrictEqual(normalizeChatFontPref('serif'), 'serif');
   assertStrictEqual(normalizeChatFontPref(' MONO '), 'mono');
   assertStrictEqual(normalizeChatFontPref('sans'), 'sans');
-  assertStrictEqual(normalizeChatFontPref('comic-sans'), 'sans');
-  assertStrictEqual(normalizeChatFontPref(null), 'sans');
+  assertStrictEqual(normalizeChatFontPref('comic-sans'), 'serif');
+  assertStrictEqual(normalizeChatFontPref(null), 'serif');
 
   assertStrictEqual(normalizeChatSizePref('small'), 'small');
   assertStrictEqual(normalizeChatSizePref(' LARGE '), 'large');
@@ -111,30 +111,30 @@ Deno.test('initTypographyPrefs binds segmented controls, persists to localStorag
     },
     () => {
       initTypographyPrefs();
-      assertStrictEqual(rootAttrs.get('data-chat-font'), 'sans');
+      assertStrictEqual(rootAttrs.get('data-chat-font'), 'serif');
       assertStrictEqual(rootAttrs.get('data-chat-size'), 'medium');
-      assertStrictEqual(fontBtns[0]?.classes.has('active'), true);
-      assertStrictEqual(fontBtns[1]?.getAttribute('aria-pressed'), 'false');
+      assertStrictEqual(fontBtns[1]?.classes.has('active'), true);
+      assertStrictEqual(fontBtns[0]?.getAttribute('aria-pressed'), 'false');
       assertStrictEqual(sizeBtns[1]?.classes.has('active'), true);
 
-      // Click Serif and Large
-      fontBtns[1]?.onclick?.();
+      // Click Sans and Large
+      fontBtns[0]?.onclick?.();
       sizeBtns[2]?.onclick?.();
-      assertStrictEqual(store.get(CHAT_FONT_STORAGE_KEY), 'serif');
+      assertStrictEqual(store.get(CHAT_FONT_STORAGE_KEY), 'sans');
       assertStrictEqual(store.get(CHAT_SIZE_STORAGE_KEY), 'large');
-      assertStrictEqual(rootAttrs.get('data-chat-font'), 'serif');
+      assertStrictEqual(rootAttrs.get('data-chat-font'), 'sans');
       assertStrictEqual(rootAttrs.get('data-chat-size'), 'large');
-      assertStrictEqual(fontBtns[1]?.classes.has('active'), true);
-      assertStrictEqual(fontBtns[1]?.getAttribute('aria-pressed'), 'true');
-      assertStrictEqual(fontBtns[0]?.classes.has('active'), false);
+      assertStrictEqual(fontBtns[0]?.classes.has('active'), true);
+      assertStrictEqual(fontBtns[0]?.getAttribute('aria-pressed'), 'true');
+      assertStrictEqual(fontBtns[1]?.classes.has('active'), false);
       assertStrictEqual(sizeBtns[2]?.classes.has('active'), true);
-      assertStrictEqual(getStoredChatFontPref(), 'serif');
+      assertStrictEqual(getStoredChatFontPref(), 'sans');
       assertStrictEqual(getStoredChatSizePref(), 'large');
 
       // Direct setters & invalid values normalize cleanly
       assertStrictEqual(setChatFontPref('mono'), 'mono');
       assertStrictEqual(setChatSizePref('small'), 'small');
-      assertStrictEqual(applyChatFontPref('unknown'), 'sans');
+      assertStrictEqual(applyChatFontPref('unknown'), 'serif');
       assertStrictEqual(applyChatSizePref('unknown'), 'medium');
     },
   );

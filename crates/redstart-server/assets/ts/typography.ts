@@ -25,7 +25,7 @@ function writeStorage(key: string, value: string): void {
 
 export function normalizeChatFontPref(raw: unknown): ChatFontPref {
   const s = String(raw ?? '').trim().toLowerCase();
-  return s === 'serif' || s === 'mono' ? s : 'sans';
+  return s === 'sans' || s === 'mono' ? s : 'serif';
 }
 
 export function normalizeChatSizePref(raw: unknown): ChatSizePref {

@@ -341,7 +341,7 @@ internal fun redstartColorScheme(
 fun RedstartTheme(
     preference: ThemePreference = ThemePreference.SYSTEM,
     agentId: String? = null,
-    chatFontPreference: ChatFontPreference = ChatFontPreference.SANS,
+    chatFontPreference: ChatFontPreference = ChatFontPreference.SERIF,
     chatTextSizePreference: ChatTextSizePreference = ChatTextSizePreference.MEDIUM,
     content: @Composable () -> Unit,
 ) {
