@@ -242,7 +242,8 @@ export function mountXtermInstance(
   const term = new win.Terminal({
     cursorBlink: true,
     convertEol: false,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontFamily:
+      '"Redstart Monaspace Neon", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     fontSize: 13.5,
     lineHeight: 1.25,
     scrollback: 2000,

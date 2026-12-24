@@ -308,6 +308,7 @@ pub mod web_fleet_health_partial;
 pub mod web_fleet_health_routes;
 pub mod web_fleet_partial;
 pub mod web_fleet_routes;
+pub mod web_fonts;
 pub mod web_git_changes;
 pub mod web_host_partial;
 pub mod web_hosts_partial;

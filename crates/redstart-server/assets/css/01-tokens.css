@@ -14,9 +14,18 @@
 }
 
 :root {
-  /* Typography */
-  --rs-font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
-  --rs-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+  /* Typography (vendored SIL OFL 1.1: Inter, Literata, Monaspace Neon) */
+  --rs-font-sans: "Redstart Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --rs-font-serif: "Redstart Literata", "Iowan Old Style", Georgia, serif;
+  --rs-font-mono: "Redstart Monaspace Neon", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Chat reading typography (user-configurable via Preferences) */
+  --rs-chat-font-family: var(--rs-font-sans);
+  --rs-chat-font-size: 0.95rem;
+  --rs-chat-line-height: 1.58;
+  --rs-chat-letter-spacing: -0.005em;
+  --rs-chat-code-size: 0.82rem;
+  --rs-chat-font-features: normal;
 
   /* Brand & Accent */
   --rs-accent: #dd633a;
@@ -82,11 +91,42 @@
   --rs-dur-panel: 220ms;
 
   /* Pico CSS Token Normalization (dark baseline) */
+  --pico-font-family-sans-serif: var(--rs-font-sans);
+  --pico-font-family-monospace: var(--rs-font-mono);
   --pico-font-size: 14px;
   --pico-line-height: 1.5;
   --pico-border-radius: var(--rs-radius-sm);
   --pico-switch-background-color: rgba(148, 163, 184, 0.28);
   --pico-switch-thumb-box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* Chat Font Family & Reading Size Modifiers */
+:root[data-chat-font="serif"] {
+  --rs-chat-font-family: var(--rs-font-serif);
+  --rs-chat-line-height: 1.66;
+  --rs-chat-letter-spacing: 0em;
+}
+:root[data-chat-font="mono"] {
+  --rs-chat-font-family: var(--rs-font-mono);
+  --rs-chat-line-height: 1.56;
+  --rs-chat-letter-spacing: 0em;
+  --rs-chat-font-features: "calt" 1;
+}
+:root[data-chat-size="small"] {
+  --rs-chat-font-size: 0.86rem;
+  --rs-chat-code-size: 0.77rem;
+}
+:root[data-chat-size="large"] {
+  --rs-chat-font-size: 1.08rem;
+  --rs-chat-code-size: 0.90rem;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--rs-font-mono);
+  font-feature-settings: "calt" 1, "liga" 1;
 }
 
 /* Apply Pico -> Redstart token bindings across root, dark, and light so Pico's [data-theme] blocks never bleed */

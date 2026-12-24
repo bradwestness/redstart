@@ -1,6 +1,8 @@
 package cc.westness.redstart
 
 import android.content.SharedPreferences
+import cc.westness.redstart.ui.theme.ChatFontPreference
+import cc.westness.redstart.ui.theme.ChatTextSizePreference
 import cc.westness.redstart.ui.theme.ThemePreference
 import uniffi.redstart_core.McpServerConfig
 
@@ -19,6 +21,8 @@ internal object RedstartPrefsStore {
         val active = registry.activeHost
 
         val savedTheme = ThemePreference.fromStored(prefs.getString("theme_preference", null))
+        val savedChatFont = ChatFontPreference.fromStored(prefs.getString("chat_font_preference", null))
+        val savedChatTextSize = ChatTextSizePreference.fromStored(prefs.getString("chat_text_size_preference", null))
         val savedVoiceReplies = prefs.getBoolean("voice_replies_enabled", false)
         val savedConciseMode = prefs.getBoolean("concise_mode_enabled", false)
         val savedHandsFree = prefs.getBoolean("hands_free_loop", false)
@@ -55,6 +59,8 @@ internal object RedstartPrefsStore {
             pinnedSessionIds = active?.pinnedSessionIds.orEmpty(),
             archivedSessionIds = active?.archivedSessionIds.orEmpty(),
             themePreference = savedTheme,
+            chatFontPreference = savedChatFont,
+            chatTextSizePreference = savedChatTextSize,
             voiceRepliesEnabled = savedVoiceReplies,
             conciseModeEnabled = savedConciseMode,
             handsFreeEnabled = savedHandsFree,

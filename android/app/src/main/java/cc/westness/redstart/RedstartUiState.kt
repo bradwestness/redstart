@@ -1,5 +1,7 @@
 package cc.westness.redstart
 
+import cc.westness.redstart.ui.theme.ChatFontPreference
+import cc.westness.redstart.ui.theme.ChatTextSizePreference
 import cc.westness.redstart.ui.theme.ThemePreference
 import uniffi.redstart_core.AgentCapabilitiesInfo
 import uniffi.redstart_core.AuthMethodInfo
@@ -103,6 +105,8 @@ data class RedstartUiState(
     val bannerHostId: String? = null,
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val chatFontPreference: ChatFontPreference = ChatFontPreference.SANS,
+    val chatTextSizePreference: ChatTextSizePreference = ChatTextSizePreference.MEDIUM,
     val voiceRepliesEnabled: Boolean = false,
     val conciseModeEnabled: Boolean = false,
     val handsFreeEnabled: Boolean = false,

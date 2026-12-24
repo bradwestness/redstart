@@ -68,7 +68,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by vm.state.collectAsState()
-            RedstartTheme(preference = state.themePreference, agentId = state.activeAgentId) {
+            RedstartTheme(
+                state.themePreference, state.activeAgentId, state.chatFontPreference, state.chatTextSizePreference,
+            ) {
                 RedstartApp(vm = vm, onScanQr = ::launchQrScanner)
             }
         }

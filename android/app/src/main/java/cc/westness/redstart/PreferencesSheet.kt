@@ -43,7 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import cc.westness.redstart.ui.theme.ThemePreference
+import cc.westness.redstart.ui.theme.AppearancePreferencesUi
 
 data class PushHostContext(
     val hostId: String,
@@ -72,7 +72,7 @@ fun SessionAudioBottomSheet(
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
     autoArchiveDays: Int = 0,
-    themePreference: ThemePreference,
+    appearance: AppearancePreferencesUi,
     agentSupportsAudio: Boolean,
     authSupportsLogout: Boolean,
     authMethodsCount: Int,
@@ -87,7 +87,6 @@ fun SessionAudioBottomSheet(
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
     onAutoArchiveDaysChange: (Int) -> Unit = {},
-    onThemePreferenceChange: (ThemePreference) -> Unit,
     onOpenAbout: () -> Unit,
     onOpenAuth: () -> Unit,
     onStopSpeaking: () -> Unit,
@@ -150,13 +149,12 @@ fun SessionAudioBottomSheet(
                         enterToSendEnabled = enterToSendEnabled,
                         busySendMode = busySendMode,
                         autoArchiveDays = autoArchiveDays,
-                        themePreference = themePreference,
+                        appearance = appearance,
                         featureTipsEnabled = featureTipsEnabled,
                         pushHost = pushHost,
                         onEnterToSendChange = onEnterToSendChange,
                         onBusySendModeChange = onBusySendModeChange,
                         onAutoArchiveDaysChange = onAutoArchiveDaysChange,
-                        onThemePreferenceChange = onThemePreferenceChange,
                         onFeatureTipsEnabledChange = onFeatureTipsEnabledChange,
                         onResetFeatureTips = onResetFeatureTips,
                         onOpenPushNotifications = { showPushSheet = true },
@@ -221,13 +219,12 @@ private fun PreferencesGeneralTab(
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
     autoArchiveDays: Int,
-    themePreference: ThemePreference,
+    appearance: AppearancePreferencesUi,
     featureTipsEnabled: Boolean,
     pushHost: PushHostContext?,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
     onAutoArchiveDaysChange: (Int) -> Unit,
-    onThemePreferenceChange: (ThemePreference) -> Unit,
     onFeatureTipsEnabledChange: (Boolean) -> Unit,
     onResetFeatureTips: () -> Unit,
     onOpenPushNotifications: () -> Unit,
@@ -235,8 +232,7 @@ private fun PreferencesGeneralTab(
 ) {
     val context = LocalContext.current
     AppearanceAndAboutSection(
-        themePreference = themePreference,
-        onThemePreferenceChange = onThemePreferenceChange,
+        appearance = appearance,
         onOpenAbout = onOpenAbout,
     )
     HorizontalDivider()

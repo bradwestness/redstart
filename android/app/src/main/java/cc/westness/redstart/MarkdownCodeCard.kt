@@ -36,11 +36,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import cc.westness.redstart.ui.theme.LocalChatTypography
+import cc.westness.redstart.ui.theme.RedstartMonoFontFamily
 import kotlinx.coroutines.delay
 
 internal data class CodeCardColors(
@@ -242,7 +242,7 @@ private fun CodeBlockHeaderRow(
             Text(
                 text = headerLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = RedstartMonoFontFamily,
                     fontWeight = FontWeight.SemiBold,
                 ),
                 color = colors.mutedColor,
@@ -250,18 +250,18 @@ private fun CodeBlockHeaderRow(
             if (diffStats != null && (diffStats.added > 0 || diffStats.removed > 0)) {
                 Text(
                     text = "+${diffStats.added}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = RedstartMonoFontFamily),
                     color = colors.addedFg,
                 )
                 Text(
                     text = "-${diffStats.removed}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = RedstartMonoFontFamily),
                     color = colors.removedFg,
                 )
             } else if (lineCount > 1) {
                 Text(
                     text = "$lineCount lines",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = RedstartMonoFontFamily),
                     color = colors.subtleColor,
                 )
             }
@@ -349,13 +349,11 @@ private fun CodeBlockDiffBody(
             val (bg, annotatedLine) = remember(line, role, lineSpans, lineIntraline, isDark) {
                 buildHighlightedDiffLine(line, role, lineSpans, isDark, colors, lineIntraline)
             }
+            val codeStyle = LocalChatTypography.current.codeStyle
             Text(
                 text = annotatedLine,
                 softWrap = false,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 18.sp,
-                ),
+                style = codeStyle,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(bg)
@@ -365,7 +363,7 @@ private fun CodeBlockDiffBody(
         if (!showAllDiffLines && lines.size > 250) {
             Text(
                 text = "Show remaining ${lines.size - 250} lines…",
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = RedstartMonoFontFamily),
                 color = colors.hunkFg,
                 modifier = Modifier
                     .clickable { showAllDiffLines = true }
@@ -398,10 +396,7 @@ private fun CodeBlockPlainBody(
     Text(
         text = highlighted,
         softWrap = softWrap,
-        style = MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
-            lineHeight = 18.sp,
-        ),
+        style = LocalChatTypography.current.codeStyle,
         modifier = textModifier,
     )
 }

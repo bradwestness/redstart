@@ -13,7 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 
 private const val MAX_INLINE_DEPTH = 8
 
@@ -22,6 +22,7 @@ private data class InlineFormatContext(
     val primaryColor: Color,
     val onOpenUrl: ((String) -> Unit)?,
     val onWorkspaceFile: ((String) -> Unit)?,
+    val codeFontFamily: FontFamily = FontFamily.Monospace,
     val depth: Int = 0,
     val inLink: Boolean = false,
 )
@@ -119,9 +120,10 @@ private fun AnnotatedString.Builder.tryAppendDelimitedSpan(
 private fun AnnotatedString.Builder.appendInlineCodeRun(inner: String, ctx: InlineFormatContext) {
     val autoUrl = if (ctx.inLink) null else safeAutoLinkHttpUrl(inner)
     val baseStyle = SpanStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = ctx.codeFontFamily,
+        fontFeatureSettings = "calt, liga",
         background = ctx.codeBg,
-        fontSize = 13.5.sp,
+        fontSize = 0.86.em,
     )
     if (autoUrl != null) {
         val linkStyle = TextLinkStyles(
@@ -324,10 +326,11 @@ internal fun AnnotatedString.Builder.appendFormattedRuns(
     primaryColor: Color,
     onOpenUrl: ((String) -> Unit)? = null,
     onWorkspaceFile: ((String) -> Unit)? = null,
+    codeFontFamily: FontFamily = FontFamily.Monospace,
 ) {
     appendFormattedRunsInternal(
         line,
-        InlineFormatContext(codeBg, primaryColor, onOpenUrl, onWorkspaceFile),
+        InlineFormatContext(codeBg, primaryColor, onOpenUrl, onWorkspaceFile, codeFontFamily),
     )
 }
 
@@ -340,6 +343,7 @@ internal fun renderInlineMarkdown(
     primaryColor: Color,
     onWorkspaceFile: ((String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
+    codeFontFamily: FontFamily = FontFamily.Monospace,
 ): AnnotatedString = buildAnnotatedString {
     val lines = text.lines()
     lines.forEachIndexed { lineIdx, rawLine ->
@@ -351,27 +355,27 @@ internal fun renderInlineMarkdown(
             val level = headingMatch.groupValues[1].length
             val content = headingMatch.groupValues[2]
             val size = when (level) {
-                1 -> 20.sp
-                2 -> 18.sp
-                3 -> 16.sp
-                4 -> 15.sp
-                else -> 14.sp
+                1 -> 1.30.em
+                2 -> 1.18.em
+                3 -> 1.07.em
+                4 -> 1.00.em
+                else -> 0.94.em
             }
             withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = size)) {
-                appendFormattedRuns(content, codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+                appendFormattedRuns(content, codeBg, primaryColor, onOpenUrl, onWorkspaceFile, codeFontFamily)
             }
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ")) {
             val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
             append("$prefixSpaces• ")
-            appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+            appendFormattedRuns(trimmed.drop(2), codeBg, primaryColor, onOpenUrl, onWorkspaceFile, codeFontFamily)
         } else if (orderedMatch != null) {
             val prefixSpaces = " ".repeat((indent / 2).coerceAtMost(4) * 2)
             withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
                 append("$prefixSpaces${orderedMatch.groupValues[1]}. ")
             }
-            appendFormattedRuns(orderedMatch.groupValues[2], codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+            appendFormattedRuns(orderedMatch.groupValues[2], codeBg, primaryColor, onOpenUrl, onWorkspaceFile, codeFontFamily)
         } else {
-            appendFormattedRuns(rawLine, codeBg, primaryColor, onOpenUrl, onWorkspaceFile)
+            appendFormattedRuns(rawLine, codeBg, primaryColor, onOpenUrl, onWorkspaceFile, codeFontFamily)
         }
 
         if (lineIdx < lines.lastIndex) append('\n')

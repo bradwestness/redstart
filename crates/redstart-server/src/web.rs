@@ -89,6 +89,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 link rel="apple-touch-icon" href=(apple_icon_href);
                 link rel="manifest" href=(manifest_href);
                 link rel="stylesheet" href=(assets.pico_css);
+                link rel="stylesheet" href=(assets.fonts_css);
                 link rel="stylesheet" href=(assets.web_css);
                 script type="importmap" { (PreEscaped(&assets.import_map_json)) }
                 script src=(assets.htmx_js) {}

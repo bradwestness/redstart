@@ -1774,3 +1774,57 @@ fn rendered_web_ui_emits_worktree_teleport_and_matrix_dialogs_and_triggers() {
         assert!(!asset.body.is_empty(), "{name} should be non-empty");
     }
 }
+
+#[test]
+fn maud_web_ui_embeds_vendored_fonts_and_typography_preferences() {
+    let html = render_web_ui("workstation", "/repo", "/acp").into_string();
+    let doc = Html::parse_document(&html);
+
+    let stylesheet_hrefs: Vec<&str> = doc
+        .select(&sel(r#"head link[rel="stylesheet"]"#))
+        .filter_map(|el| el.value().attr("href"))
+        .collect();
+    let fonts_href = stylesheet_hrefs
+        .iter()
+        .copied()
+        .find(|href| {
+            href.starts_with("/acp/assets/fonts.")
+                && std::path::Path::new(href)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+        })
+        .expect("fingerprinted vendored fonts.css stylesheet link");
+    let fonts_name = fonts_href
+        .strip_prefix("/acp/assets/")
+        .expect("fonts asset name");
+    let fonts_asset = web_assets::lookup(fonts_name).expect("fonts.css resolves");
+    assert!(fonts_asset.immutable);
+    let fonts_css = std::str::from_utf8(fonts_asset.body).expect("fonts.css utf8");
+    assert!(fonts_css.contains("Redstart Inter"));
+    assert!(fonts_css.contains("Redstart Literata"));
+    assert!(fonts_css.contains("Redstart Monaspace Neon"));
+
+    let import_map = doc
+        .select(&sel(r#"script[type="importmap"]"#))
+        .next()
+        .expect("importmap")
+        .text()
+        .collect::<String>();
+    assert!(import_map.contains("\"@rs/typography\""));
+
+    let font_opts: Vec<&str> = doc
+        .select(&sel(
+            "#rs-prefs-panel-general #rs-pref-chat-font button[data-chat-font]",
+        ))
+        .filter_map(|el| el.value().attr("data-chat-font"))
+        .collect();
+    assert_eq!(font_opts, vec!["sans", "serif", "mono"]);
+
+    let size_opts: Vec<&str> = doc
+        .select(&sel(
+            "#rs-prefs-panel-general #rs-pref-chat-size button[data-chat-size]",
+        ))
+        .filter_map(|el| el.value().attr("data-chat-size"))
+        .collect();
+    assert_eq!(size_opts, vec!["small", "medium", "large"]);
+}

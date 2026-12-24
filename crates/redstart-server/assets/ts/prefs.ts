@@ -33,6 +33,7 @@ import {
   updateTtsSpeakingUi,
   writePref,
 } from '@rs/tts';
+import { initTypographyPrefs, syncTypographyPrefsUI } from '@rs/typography';
 import { currentPttHint, pttState, setPttVisual, startPtt, stopPtt } from '@rs/voice';
 
 const getPromptInput = (): HTMLTextAreaElement | null => $<HTMLTextAreaElement>('rs-prompt-input');
@@ -172,6 +173,7 @@ export function applyPrefsUI(): void {
   };
   syncSeg('rs-pref-busy-mode', 'busy-mode', prefs.busySendMode);
   syncSeg('rs-pref-auto-archive', 'auto-archive', prefs.autoArchiveDays);
+  syncTypographyPrefsUI();
   syncNotificationPrefsUI();
   syncTipsPrefControl();
   setChecked('rs-pref-enter-send', prefs.enterToSend);
@@ -403,6 +405,7 @@ export function bindPrefsEvents(): void {
   $('rs-pref-auto-archive')?.querySelectorAll<HTMLElement>('[data-auto-archive]').forEach((btn) => {
     btn.onclick = () => setAutoArchiveDays(btn.dataset.autoArchive);
   });
+  initTypographyPrefs();
   const setNotifEnabled = async (enabled: boolean, alwaysRequest: boolean) => {
     prefs.browserNotifications = enabled;
     writePref('rs_pref_browser_notifications', enabled ? '1' : '0');

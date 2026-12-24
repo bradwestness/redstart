@@ -45,6 +45,28 @@ pub fn render_prefs_dialog() -> Markup {
                                 button type="button" class="rs-pref-seg-btn" data-theme-pref="dark" { "Dark" }
                             }
                         }
+                        div class="rs-pref-row rs-pref-row-stack" {
+                            div class="rs-pref-copy" {
+                                strong { "Chat Font" }
+                                span class="rs-muted" { "Reading typeface for chat history on this browser (Inter, Literata, or Monaspace Neon)." }
+                            }
+                            div class="rs-pref-seg" id="rs-pref-chat-font" role="radiogroup" aria-label="Chat font" {
+                                button type="button" class="rs-pref-seg-btn active" data-chat-font="sans" aria-pressed="true" { "Sans" }
+                                button type="button" class="rs-pref-seg-btn" data-chat-font="serif" aria-pressed="false" { "Serif" }
+                                button type="button" class="rs-pref-seg-btn" data-chat-font="mono" aria-pressed="false" { "Mono" }
+                            }
+                        }
+                        div class="rs-pref-row rs-pref-row-stack" {
+                            div class="rs-pref-copy" {
+                                strong { "Chat Text Size" }
+                                span class="rs-muted" { "Reading scale for chat messages on this browser." }
+                            }
+                            div class="rs-pref-seg" id="rs-pref-chat-size" role="radiogroup" aria-label="Chat text size" {
+                                button type="button" class="rs-pref-seg-btn" data-chat-size="small" aria-pressed="false" { "Small" }
+                                button type="button" class="rs-pref-seg-btn active" data-chat-size="medium" aria-pressed="true" { "Medium" }
+                                button type="button" class="rs-pref-seg-btn" data-chat-size="large" aria-pressed="false" { "Large" }
+                            }
+                        }
                         div class="rs-pref-row rs-pref-row-stack" title="Synced across Web and Android via redstart-server" {
                             div class="rs-pref-copy" {
                                 strong { "Sending While Busy" }
