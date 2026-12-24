@@ -34,6 +34,25 @@
     }
   }
 
+  const themedImgs = Array.from(document.querySelectorAll("img[data-src-dark][data-src-light]"));
+  let activeLightboxSourceImg = null;
+  const lb = document.getElementById("lightbox");
+  const lbImg = document.getElementById("lightbox-img");
+
+  function syncThemeImages() {
+    const isLight = getEffectiveTheme() === "light";
+    themedImgs.forEach((img) => {
+      const nextSrc = isLight ? img.dataset.srcLight : img.dataset.srcDark;
+      if (nextSrc && img.getAttribute("src") !== nextSrc) img.setAttribute("src", nextSrc);
+    });
+    if (activeLightboxSourceImg && lb && lb.open && lbImg) {
+      const nextLb = isLight
+        ? activeLightboxSourceImg.dataset.srcLight
+        : activeLightboxSourceImg.dataset.srcDark;
+      if (nextLb) lbImg.src = nextLb;
+    }
+  }
+
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
       const target = getEffectiveTheme() === "dark" ? "light" : "dark";
@@ -44,6 +63,7 @@
         root.setAttribute("data-theme", target);
         saveTheme(target);
       }
+      syncThemeImages();
     });
   }
 
@@ -54,8 +74,10 @@
         root.removeAttribute("data-theme");
         saveTheme(null);
       }
+      syncThemeImages();
     });
   }
+  syncThemeImages();
 
   /* ------------------------------------------------------------------
      2. Install tabs & copy button
@@ -328,12 +350,11 @@
     updateMetaUi(index, index);
   }
 
-  const lb = document.getElementById("lightbox");
-  const lbImg = document.getElementById("lightbox-img");
   const lbClose = document.getElementById("lightbox-close");
 
   function openLightbox(img) {
     if (!lb || !lbImg || !img) return;
+    activeLightboxSourceImg = img;
     lbImg.src = img.src;
     lbImg.alt = img.alt || "";
     lb.showModal();

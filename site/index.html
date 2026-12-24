@@ -222,11 +222,11 @@
             <div class="field-eyebrow">01 / Field View</div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
-              Full parity across the dark &amp; light Web PWA, Android phones, and tablets—from multi-host chat and Git graphs to the bottom-docked E2EE Private Shell and Hands-Free OLED voice mode.
+              Full parity across the Web PWA, Android phones, and tablets—from multi-host chat, E2EE Private Shell, Sandboxed Virtual Browser, and Dynamic Agent Panels to Git graphs and Hands-Free OLED voice mode. Toggle the site theme to preview both dark and light modes.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
-            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 10</span>
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 11</span>
             <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
             <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
@@ -235,14 +235,15 @@
         <div class="showcase-tabs" role="tablist" aria-label="Screenshot slides">
           <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-slide="0">Web · Workspace</button>
           <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Private Shell</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Web · Light</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Hands-Free</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Menu</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Android · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Tablet · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">Tablet · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Virtual Browser</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Web · Dynamic Panels</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Web · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Hands-Free</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Android · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="10">Tablet · Git Graph</button>
         </div>
 
         <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
@@ -252,7 +253,7 @@
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
                        data-desc="Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify."
-                       aria-label="1 of 10: Web UI Workspace">
+                       aria-label="1 of 11: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -262,6 +263,8 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-workspace.png"
+                       data-src-dark="assets/screenshots/web-workspace.png"
+                       data-src-light="assets/screenshots/web-workspace-light.png"
                        alt="Redstart Web UI showing the 3-pane workspace with unified multi-host sidebar, floating composer dock, Mermaid diagram, turn telemetry, and Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify" />
                 </figure>
               </article>
@@ -270,7 +273,7 @@
                        data-index="1"
                        data-title="Web UI · Private Shell (E2EE, Agent-Blind PTY)"
                        data-desc="Resizable bottom-docked terminal with ephemeral P-256 ECDH + AES-256-GCM encryption, zero shell history, one-way MCP command suggestions (never auto-run), 1-click Full Screen for real TUI apps, and active-process close guard."
-                       aria-label="2 of 10: Web UI Private Shell">
+                       aria-label="2 of 11: Web UI Private Shell">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -280,15 +283,57 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-private-shell.png"
+                       data-src-dark="assets/screenshots/web-private-shell.png"
+                       data-src-light="assets/screenshots/web-private-shell-light.png"
                        alt="Redstart Web UI with bottom-docked Private Shell showing E2EE session fingerprint badge, HISTFILE=/dev/null, amber Suggested command review bar for gh auth login, and live Git changes above" />
                 </figure>
               </article>
 
               <article class="carousel-slide"
                        data-index="2"
+                       data-title="Web UI · Sandboxed Virtual Browser (E2EE)"
+                       data-desc="Isolated headless Chromium viewport streamed over ephemeral P-256 ECDH + AES-256-GCM encryption with live Take Control, Pause, and Hand Back controls—never touching your physical display or personal browser profile."
+                       aria-label="3 of 11: Web UI Sandboxed Virtual Browser">
+                <figure class="browser-frame">
+                  <div class="browser-chrome" aria-hidden="true">
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
+                  </div>
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/web-virtual-browser.png"
+                       data-src-dark="assets/screenshots/web-virtual-browser.png"
+                       data-src-light="assets/screenshots/web-virtual-browser-light.png"
+                       alt="Redstart Web UI with bottom-docked Sandboxed Virtual Browser showing E2EE session fingerprint badge, You are in control pill, Pause and Hand Back controls, and a live local web app preview inside the isolated browser" />
+                </figure>
+              </article>
+
+              <article class="carousel-slide"
+                       data-index="3"
+                       data-title="Web UI · Dynamic Agent Panels"
+                       data-desc="Agent-authored declarative panels pinned via upsert_panel—live KPI sparklines, coverage meters, interactive checklists, and suggested-command buttons synced in real time across Web and Android with zero raw HTML injection."
+                       aria-label="4 of 11: Web UI Dynamic Agent Panels">
+                <figure class="browser-frame">
+                  <div class="browser-chrome" aria-hidden="true">
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
+                  </div>
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/web-panels.png"
+                       data-src-dark="assets/screenshots/web-panels.png"
+                       data-src-light="assets/screenshots/web-panels-light.png"
+                       alt="Redstart Web UI showing the Dynamic Panels workspace deck with KPI metric sparklines, line coverage progress bar, interactive action buttons, and a live-synced PR Readiness Checklist" />
+                </figure>
+              </article>
+
+              <article class="carousel-slide"
+                       data-index="4"
                        data-title="Web UI · SVG Git Commit Graph"
-                       data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker."
-                       aria-label="3 of 10: Web UI Git Commit Graph">
+                       data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker, adapting automatically to dark and light themes."
+                       aria-label="5 of 11: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -298,37 +343,23 @@
                   </div>
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/web-git-history.png"
+                       data-src-dark="assets/screenshots/web-git-history.png"
+                       data-src-light="assets/screenshots/web-git-history-light.png"
                        alt="Redstart Web UI showing the multi-branch SVG Git commit rail graph and completed plan tracker" />
                 </figure>
               </article>
 
               <article class="carousel-slide"
-                       data-index="3"
-                       data-title="Web UI · Light Theme"
-                       data-desc="Automatic System, Light, and Dark palettes across desktop and mobile browsers."
-                       aria-label="4 of 10: Web UI Light Theme">
-                <figure class="browser-frame">
-                  <div class="browser-chrome" aria-hidden="true">
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
-                  </div>
-                  <img class="showcase-img zoomable"
-                       src="assets/screenshots/web-light.png"
-                       alt="Redstart Web UI in crisp light theme with syntax highlighting and Git commit graph" />
-                </figure>
-              </article>
-
-              <article class="carousel-slide"
-                       data-index="4"
+                       data-index="5"
                        data-title="Android · Mobile TUI &amp; Push-to-Talk"
                        data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
-                       aria-label="5 of 10: Android Chat and Push-to-Talk">
+                       aria-label="6 of 11: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-chat.png"
+                         data-src-dark="assets/screenshots/android-chat.png"
+                         data-src-light="assets/screenshots/android-chat-light.png"
                          alt="Redstart Android chat view showing syntax-highlighted Rust code, grouped tool runs, plan and model chips, and flame Push-to-Talk button" />
                   </div>
                   <div class="spotlight-copy">
@@ -347,10 +378,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="5"
+                       data-index="6"
                        data-title="Android · Hands-Free Mode"
                        data-desc="Stillness-first OLED voice cockpit with Bluetooth media auto-pause/resume, echo-cancelled barge-in, subtle earcons, and spoken permissions."
-                       aria-label="6 of 10: Android Hands-Free Mode">
+                       aria-label="7 of 11: Android Hands-Free Mode">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -373,14 +404,16 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="6"
+                       data-index="7"
                        data-title="Android · Unified Multi-Host Menu"
                        data-desc="All-hosts recents across your tailnet, smart + New launcher, Live &amp; Pinned filters, full-text SQLite FTS5 search, and a Hosts / MCP / Tasks / Prefs dock."
-                       aria-label="7 of 10: Android Unified Multi-Host Menu">
+                       aria-label="8 of 11: Android Unified Multi-Host Menu">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-drawer.png"
+                         data-src-dark="assets/screenshots/android-drawer.png"
+                         data-src-light="assets/screenshots/android-drawer-light.png"
                          alt="Redstart Android unified primary menu with smart New launcher, full-text search, All/Live/Pinned/Filter chips, recents across hosts, and Hosts/MCP/Tasks/Prefs dock" />
                   </div>
                   <div class="spotlight-copy">
@@ -399,14 +432,16 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="7"
+                       data-index="8"
                        data-title="Android · Workspace Inspector &amp; Git Graph"
                        data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
-                       aria-label="8 of 10: Android Workspace and Git Graph">
+                       aria-label="9 of 11: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/android-history.png"
+                         data-src-dark="assets/screenshots/android-history.png"
+                         data-src-light="assets/screenshots/android-history-light.png"
                          alt="Redstart Android Workspace bottom sheet showing native multi-branch Git commit rail graph" />
                   </div>
                   <div class="spotlight-copy">
@@ -425,25 +460,29 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="8"
+                       data-index="9"
                        data-title="Android Tablet · Widescreen Chat &amp; Diagrams"
                        data-desc="Full-width landscape Jetpack Compose layout with horizontal Mermaid flowcharts, inline LaTeX math callouts, and an expanded status strip."
-                       aria-label="9 of 10: Android Tablet Chat and Mermaid Diagrams">
+                       aria-label="10 of 11: Android Tablet Chat and Mermaid Diagrams">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-chat.png"
+                       data-src-dark="assets/screenshots/android-tablet-chat.png"
+                       data-src-light="assets/screenshots/android-tablet-chat-light.png"
                        alt="Redstart Android tablet landscape chat view showing a horizontal Mermaid flowchart, Tip callout with inline math, plan and usage chips, and Push-to-Talk button" />
                 </figure>
               </article>
 
               <article class="carousel-slide"
-                       data-index="9"
+                       data-index="10"
                        data-title="Android Tablet · Workspace &amp; Git Graph"
                        data-desc="Centered Material 3 workspace sheet on 10-inch tablets with multi-branch Git commit rails, file diffs, and host stats."
-                       aria-label="10 of 10: Android Tablet Workspace and Git Graph">
+                       aria-label="11 of 11: Android Tablet Workspace and Git Graph">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-history.png"
+                       data-src-dark="assets/screenshots/android-tablet-history.png"
+                       data-src-light="assets/screenshots/android-tablet-history-light.png"
                        alt="Redstart Android tablet landscape view showing the centered Workspace Git commit rail graph sheet" />
                 </figure>
               </article>
@@ -463,12 +502,13 @@
               <span class="coverflow-tick" data-slide="7"></span>
               <span class="coverflow-tick" data-slide="8"></span>
               <span class="coverflow-tick" data-slide="9"></span>
+              <span class="coverflow-tick" data-slide="10"></span>
             </div>
             <input id="coverflow-scrubber"
                    class="coverflow-scrubber"
                    type="range"
                    min="0"
-                   max="9"
+                   max="10"
                    step="0.01"
                    value="0"
                    aria-label="Scrub through Redstart screenshots" />
@@ -626,6 +666,8 @@
                 </div>
                 <img class="showcase-img zoomable"
                      src="assets/screenshots/web-private-shell.png"
+                     data-src-dark="assets/screenshots/web-private-shell.png"
+                     data-src-light="assets/screenshots/web-private-shell-light.png"
                      alt="Redstart bottom-docked Private Shell showing E2EE badge, HISTFILE=/dev/null, and amber Suggested command review bar for gh auth login" />
               </div>
               <figcaption>Bottom-docked E2EE pane &middot; Zero shell history &amp; one-way Suggested Command review</figcaption>
@@ -757,6 +799,8 @@
               <div class="setup-mini-phone">
                 <img class="zoomable"
                      src="assets/screenshots/android-chat.png"
+                     data-src-dark="assets/screenshots/android-chat.png"
+                     data-src-light="assets/screenshots/android-chat-light.png"
                      alt="Redstart Android app live and connected to a workstation agent immediately after scanning the QR code" />
               </div>
               <div class="setup-paired-pill">
