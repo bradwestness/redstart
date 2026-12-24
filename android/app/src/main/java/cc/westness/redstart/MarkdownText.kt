@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalChatTypography
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -188,6 +189,7 @@ private fun MarkdownBlockItem(
                     }
                 }
             }
+            val chatTypography = LocalChatTypography.current
             val baseAnnotated = rememberStreamingInlineMarkdown(
                 text = block.text,
                 isStreaming = caretAlpha > 0f,
@@ -195,6 +197,7 @@ private fun MarkdownBlockItem(
                 primaryColor = primaryColor,
                 workspaceFileHandler = workspaceFileHandler,
                 onOpenUrl = openUrl,
+                codeFontFamily = chatTypography.codeFontFamily,
             )
             val fadedAnnotated = rememberStreamingTextFade(
                 annotated = baseAnnotated,
@@ -208,7 +211,7 @@ private fun MarkdownBlockItem(
             }
             Text(
                 text = displayText,
-                style = MaterialTheme.typography.bodyMedium,
+                style = chatTypography.bodyStyle,
             )
         }
         is MdBlock.CodeBlock -> {
@@ -384,8 +387,15 @@ private fun MarkdownBlockquoteCard(
     caretAlpha: Float = 0f,
 ) {
     val workspaceFileHandler = LocalWorkspaceFileHandler.current
-    val baseAnnotated = remember(text, codeBg, primaryColor, workspaceFileHandler) {
-        renderInlineMarkdown(text, codeBg, primaryColor, onWorkspaceFile = workspaceFileHandler)
+    val chatTypography = LocalChatTypography.current
+    val baseAnnotated = remember(text, codeBg, primaryColor, workspaceFileHandler, chatTypography.codeFontFamily) {
+        renderInlineMarkdown(
+            text = text,
+            codeBg = codeBg,
+            primaryColor = primaryColor,
+            onWorkspaceFile = workspaceFileHandler,
+            codeFontFamily = chatTypography.codeFontFamily,
+        )
     }
     val fadedAnnotated = rememberStreamingTextFade(
         annotated = baseAnnotated,
@@ -412,7 +422,7 @@ private fun MarkdownBlockquoteCard(
         )
         Text(
             text = annotated,
-            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+            style = chatTypography.bodyStyle.copy(fontStyle = FontStyle.Italic),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )

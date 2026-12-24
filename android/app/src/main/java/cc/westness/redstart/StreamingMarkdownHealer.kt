@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import uniffi.redstart_core.healStreamingMarkdown as coreHealStreamingMarkdown
 import uniffi.redstart_core.splitFrozenMarkdownPrefix as coreSplitFrozenMarkdownPrefix
 import uniffi.redstart_core.splitFrozenStructuredPrefix as coreSplitFrozenStructuredPrefix
@@ -57,48 +58,53 @@ internal fun rememberStreamingInlineMarkdown(
     primaryColor: Color,
     workspaceFileHandler: ((String) -> Unit)?,
     onOpenUrl: (String) -> Unit,
+    codeFontFamily: FontFamily = FontFamily.Monospace,
 ): AnnotatedString {
     if (!isStreaming) {
-        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl, codeFontFamily) {
             renderInlineMarkdown(
                 text = text,
                 codeBg = codeBg,
                 primaryColor = primaryColor,
                 onWorkspaceFile = workspaceFileHandler,
                 onOpenUrl = onOpenUrl,
+                codeFontFamily = codeFontFamily,
             )
         }
     }
     val lastNewline = text.lastIndexOf('\n')
     if (lastNewline < 0) {
-        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+        return remember(text, codeBg, primaryColor, workspaceFileHandler, onOpenUrl, codeFontFamily) {
             renderInlineMarkdown(
                 text = text,
                 codeBg = codeBg,
                 primaryColor = primaryColor,
                 onWorkspaceFile = workspaceFileHandler,
                 onOpenUrl = onOpenUrl,
+                codeFontFamily = codeFontFamily,
             )
         }
     }
     val stablePrefix = text.substring(0, lastNewline)
     val activeLine = text.substring(lastNewline + 1)
-    val stableAnnotated = remember(stablePrefix, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+    val stableAnnotated = remember(stablePrefix, codeBg, primaryColor, workspaceFileHandler, onOpenUrl, codeFontFamily) {
         renderInlineMarkdown(
             text = stablePrefix,
             codeBg = codeBg,
             primaryColor = primaryColor,
             onWorkspaceFile = workspaceFileHandler,
             onOpenUrl = onOpenUrl,
+            codeFontFamily = codeFontFamily,
         )
     }
-    val activeAnnotated = remember(activeLine, codeBg, primaryColor, workspaceFileHandler, onOpenUrl) {
+    val activeAnnotated = remember(activeLine, codeBg, primaryColor, workspaceFileHandler, onOpenUrl, codeFontFamily) {
         renderInlineMarkdown(
             text = activeLine,
             codeBg = codeBg,
             primaryColor = primaryColor,
             onWorkspaceFile = workspaceFileHandler,
             onOpenUrl = onOpenUrl,
+            codeFontFamily = codeFontFamily,
         )
     }
     return remember(stableAnnotated, activeAnnotated) {

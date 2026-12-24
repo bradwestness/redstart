@@ -127,6 +127,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "tts",
     "turn_telemetry",
     "turn_telemetry_popover",
+    "typography",
     "unified_menu",
     "unified_menu_dom",
     "unified_menu_logic",
@@ -152,14 +153,14 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "ws_messages",
 ];
 
-const MIME_CSS: &str = "text/css; charset=utf-8";
+pub(crate) const MIME_CSS: &str = "text/css; charset=utf-8";
 const MIME_JS: &str = "application/javascript; charset=utf-8";
 
 /// Resolved static asset ready to stream with HTTP caching headers.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedAsset {
     pub content_type: &'static str,
-    pub body: &'static str,
+    pub body: &'static [u8],
     pub immutable: bool,
 }
 
@@ -167,6 +168,7 @@ pub struct ResolvedAsset {
 #[derive(Debug, Clone)]
 pub struct AssetUrls {
     pub pico_css: String,
+    pub fonts_css: String,
     pub web_css: String,
     pub htmx_js: String,
     pub xterm_css: String,
@@ -182,6 +184,7 @@ pub struct AssetUrls {
 
 struct AssetManifest {
     pico_css_name: String,
+    fonts_css_name: String,
     web_css_name: String,
     htmx_js_name: String,
     xterm_css_name: String,
@@ -234,15 +237,20 @@ const fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn fingerprinted_name(stem: &str, ext: &str, body: &str) -> String {
-    let digest = fnv1a64(body.as_bytes()) & 0x0000_ffff_ffff_ffff;
+pub(crate) fn fingerprinted_bytes(stem: &str, ext: &str, bytes: &[u8]) -> String {
+    let digest = fnv1a64(bytes) & 0x0000_ffff_ffff_ffff;
     format!("{stem}.{digest:012x}.{ext}")
+}
+
+fn fingerprinted_name(stem: &str, ext: &str, body: &str) -> String {
+    fingerprinted_bytes(stem, ext, body.as_bytes())
 }
 
 static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
     let mut by_name = HashMap::new();
 
     let pico_css_name = fingerprinted_name("pico", "css", PICO_CSS);
+    let fonts_css_name = crate::web_fonts::register_assets(&mut by_name);
     let web_css_name = fingerprinted_name("web", "css", WEB_CSS);
     let htmx_js_name = fingerprinted_name("htmx", "js", HTMX_JS);
     let xterm_css_name = fingerprinted_name("xterm", "css", XTERM_CSS);
@@ -253,7 +261,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         pico_css_name.clone(),
         ResolvedAsset {
             content_type: MIME_CSS,
-            body: PICO_CSS,
+            body: PICO_CSS.as_bytes(),
             immutable: true,
         },
     );
@@ -261,7 +269,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         web_css_name.clone(),
         ResolvedAsset {
             content_type: MIME_CSS,
-            body: WEB_CSS,
+            body: WEB_CSS.as_bytes(),
             immutable: true,
         },
     );
@@ -269,7 +277,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         htmx_js_name.clone(),
         ResolvedAsset {
             content_type: MIME_JS,
-            body: HTMX_JS,
+            body: HTMX_JS.as_bytes(),
             immutable: true,
         },
     );
@@ -277,7 +285,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         xterm_css_name.clone(),
         ResolvedAsset {
             content_type: MIME_CSS,
-            body: XTERM_CSS,
+            body: XTERM_CSS.as_bytes(),
             immutable: true,
         },
     );
@@ -285,7 +293,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         xterm_js_name.clone(),
         ResolvedAsset {
             content_type: MIME_JS,
-            body: XTERM_JS,
+            body: XTERM_JS.as_bytes(),
             immutable: true,
         },
     );
@@ -293,7 +301,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         xterm_fit_js_name.clone(),
         ResolvedAsset {
             content_type: MIME_JS,
-            body: XTERM_FIT_JS,
+            body: XTERM_FIT_JS.as_bytes(),
             immutable: true,
         },
     );
@@ -303,7 +311,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         "pico.min.css".to_owned(),
         ResolvedAsset {
             content_type: MIME_CSS,
-            body: PICO_CSS,
+            body: PICO_CSS.as_bytes(),
             immutable: false,
         },
     );
@@ -311,7 +319,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         "htmx.min.js".to_owned(),
         ResolvedAsset {
             content_type: MIME_JS,
-            body: HTMX_JS,
+            body: HTMX_JS.as_bytes(),
             immutable: false,
         },
     );
@@ -324,7 +332,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
             name.clone(),
             ResolvedAsset {
                 content_type: MIME_JS,
-                body,
+                body: body.as_bytes(),
                 immutable: true,
             },
         );
@@ -336,6 +344,7 @@ static MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
 
     AssetManifest {
         pico_css_name,
+        fonts_css_name,
         web_css_name,
         htmx_js_name,
         xterm_css_name,
@@ -354,6 +363,7 @@ pub fn urls(base_prefix: &str) -> AssetUrls {
     let import_map_json = build_import_map_json(base_prefix, &m.ts_module_entries);
     AssetUrls {
         pico_css: format!("{base_prefix}/assets/{}", m.pico_css_name),
+        fonts_css: format!("{base_prefix}/assets/{}", m.fonts_css_name),
         web_css: format!("{base_prefix}/assets/{}", m.web_css_name),
         htmx_js: format!("{base_prefix}/assets/{}", m.htmx_js_name),
         xterm_css: format!("{base_prefix}/assets/{}", m.xterm_css_name),
@@ -385,6 +395,7 @@ mod tests {
         assert_ne!(asset_urls.entry_module_js, "");
         assert_ne!(asset_urls.ts_module_scripts, Vec::<String>::new());
         for url in std::iter::once(&asset_urls.pico_css)
+            .chain(std::iter::once(&asset_urls.fonts_css))
             .chain(std::iter::once(&asset_urls.web_css))
             .chain(std::iter::once(&asset_urls.htmx_js))
             .chain(std::iter::once(&asset_urls.entry_module_js))

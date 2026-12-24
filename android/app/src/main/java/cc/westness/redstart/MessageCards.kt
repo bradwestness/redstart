@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import cc.westness.redstart.ui.theme.LocalChatTypography
 import cc.westness.redstart.ui.theme.LocalRedstartTokens
 import uniffi.redstart_core.PlanStep
 import uniffi.redstart_core.coreExtractLiveThoughtTicker
@@ -268,7 +269,7 @@ private fun UserMessageBubble(item: TimelineItem.Chat) {
             if (displayText.isNotBlank()) {
                 Text(
                     text = displayText,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = LocalChatTypography.current.bodyStyle,
                 )
             }
             UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))

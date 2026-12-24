@@ -1,6 +1,8 @@
 package cc.westness.redstart
 
 import android.net.Uri
+import cc.westness.redstart.ui.theme.ChatFontPreference
+import cc.westness.redstart.ui.theme.ChatTextSizePreference
 import cc.westness.redstart.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +119,16 @@ internal class SettingsAndTriggerCoordinator(
         rt.prefs.edit().putString("theme_preference", preference.name).apply()
         rt.state.update { it.copy(themePreference = preference) }
         FleetMergeHelpers.pushSyncedPrefAsync(rt.scope, rt.state, "theme", preference.name.lowercase())
+    }
+
+    fun setChatFontPreference(preference: ChatFontPreference) {
+        rt.prefs.edit().putString("chat_font_preference", preference.name).apply()
+        rt.state.update { it.copy(chatFontPreference = preference) }
+    }
+
+    fun setChatTextSizePreference(preference: ChatTextSizePreference) {
+        rt.prefs.edit().putString("chat_text_size_preference", preference.name).apply()
+        rt.state.update { it.copy(chatTextSizePreference = preference) }
     }
 
     fun attachImageUri(uri: Uri, deleteCaptureAfterEncode: Boolean = false) {

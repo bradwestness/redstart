@@ -256,8 +256,8 @@ async fn session_handoff_handler(
         source_sid,
     )
     .await;
-    let seeded = if req.auto_send {
-        start_handoff_seed(
+    let seeded = req.auto_send
+        && start_handoff_seed(
             &target_handle,
             prepared,
             &seed_prompt,
@@ -265,10 +265,7 @@ async fn session_handoff_handler(
             &new_session_id,
             target_agent_id,
         )
-        .await
-    } else {
-        false
-    };
+        .await;
     (
         StatusCode::OK,
         Json(SessionHandoffResponse {

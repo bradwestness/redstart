@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cc.westness.redstart.ui.theme.ChatFontPreference
+import cc.westness.redstart.ui.theme.ChatTextSizePreference
 import cc.westness.redstart.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -300,6 +302,8 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun setAutoArchiveDays(days: Int) = settingsAndTriggers.setAutoArchiveDays(days)
     fun setUnifiedMenuTab(tab: UnifiedFilterTab) = settingsAndTriggers.setUnifiedMenuTab(tab)
     fun setThemePreference(preference: ThemePreference) = settingsAndTriggers.setThemePreference(preference)
+    fun setChatFontPreference(preference: ChatFontPreference) = settingsAndTriggers.setChatFontPreference(preference)
+    fun setChatTextSizePreference(preference: ChatTextSizePreference) = settingsAndTriggers.setChatTextSizePreference(preference)
     fun toggleSpeakTurn(itemId: String, body: String) = voiceCoordinator.toggleSpeakTurn(itemId, body)
     fun stopSpeaking() = voiceCoordinator.stopSpeaking()
     fun startPushToTalk(draftPrefix: String = "", allowRawAudio: Boolean = true, continuousUntilStopped: Boolean = true, onSent: () -> Unit = {}) =

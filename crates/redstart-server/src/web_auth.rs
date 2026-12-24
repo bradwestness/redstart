@@ -60,6 +60,7 @@ pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str
                 link rel="apple-touch-icon" href=(apple_icon_href);
                 link rel="manifest" href=(manifest_href);
                 link rel="stylesheet" href=(assets.pico_css);
+                link rel="stylesheet" href=(assets.fonts_css);
                 link rel="stylesheet" href=(assets.web_css);
             }
             body style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.25rem;background:var(--rs-bg);" {

@@ -26,7 +26,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -34,6 +33,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.westness.redstart.ui.theme.RedstartMonoFontFamily
 import uniffi.redstart_core.PtyColor
 import uniffi.redstart_core.PtyRow
 import uniffi.redstart_core.PtyScreenSnapshot
@@ -114,7 +114,7 @@ internal fun PrivateShellGrid(
         measurer.measure(
             text = "M",
             style = TextStyle(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = RedstartMonoFontFamily,
                 fontSize = fontSizeSp.sp,
                 lineHeight = lineHeightSp.sp,
             ),
@@ -182,7 +182,7 @@ internal fun PrivateShellGrid(
                 )
                 Text(
                     text = annotated,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = RedstartMonoFontFamily,
                     fontSize = fontSizeSp.sp,
                     lineHeight = lineHeightSp.sp,
                     softWrap = false,

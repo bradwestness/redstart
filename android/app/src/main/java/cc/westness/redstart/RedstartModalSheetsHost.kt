@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
+import cc.westness.redstart.ui.theme.AppearancePreferencesUi
 import kotlinx.coroutines.launch
 
 @Composable
@@ -294,7 +295,10 @@ private fun PreferencesAndAuxSheetsHost(
             enterToSendEnabled = state.enterToSendEnabled,
             busySendMode = state.busySendMode,
             autoArchiveDays = state.autoArchiveDays,
-            themePreference = state.themePreference,
+            appearance = AppearancePreferencesUi(
+                state.themePreference, state.chatFontPreference, state.chatTextSizePreference,
+                vm::setThemePreference, vm::setChatFontPreference, vm::setChatTextSizePreference,
+            ),
             agentSupportsAudio = state.agentCapabilities?.audioPrompt == true,
             authSupportsLogout = state.authSupportsLogout,
             authMethodsCount = state.authMethods.size,
@@ -312,7 +316,6 @@ private fun PreferencesAndAuxSheetsHost(
                 vm.setAutoArchiveDays(days)
                 modals.unifiedRefreshTick += 1
             },
-            onThemePreferenceChange = vm::setThemePreference,
             onOpenAbout = { modals.showAboutSheet = true },
             onOpenAuth = { modals.showAuthSheet = true },
             onStopSpeaking = vm::stopSpeaking,

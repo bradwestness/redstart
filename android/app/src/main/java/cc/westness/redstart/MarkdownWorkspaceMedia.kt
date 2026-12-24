@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import cc.westness.redstart.ui.theme.LocalChatTypography
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -316,6 +317,7 @@ internal fun MarkdownTaskItemContent(
     workspaceFileHandler: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val chatTypography = LocalChatTypography.current
     val textColor = if (item.checked) {
         MaterialTheme.colorScheme.onSurfaceVariant
     } else {
@@ -323,20 +325,24 @@ internal fun MarkdownTaskItemContent(
     }
     val segments = remember(item.text) { splitLineWithInlineImages(item.text) { MdBlock.TextBlock(it) } }
     if (segments == null) {
-        val annotated = remember(item.text, item.checked, codeBg, primaryColor, workspaceFileHandler) {
+        val annotated = remember(item.text, item.checked, codeBg, primaryColor, workspaceFileHandler, chatTypography.codeFontFamily) {
             buildAnnotatedString {
                 if (item.checked) {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        appendFormattedRuns(item.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                        appendFormattedRuns(
+                            item.text, codeBg, primaryColor, openUrl, workspaceFileHandler, chatTypography.codeFontFamily,
+                        )
                     }
                 } else {
-                    appendFormattedRuns(item.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                    appendFormattedRuns(
+                        item.text, codeBg, primaryColor, openUrl, workspaceFileHandler, chatTypography.codeFontFamily,
+                    )
                 }
             }
         }
         Text(
             text = annotated,
-            style = MaterialTheme.typography.bodyMedium,
+            style = chatTypography.bodyStyle,
             color = textColor,
             modifier = modifier,
         )
@@ -350,20 +356,24 @@ internal fun MarkdownTaskItemContent(
             when (seg) {
                 is MdBlock.ImageBlock -> MarkdownImageCard(alt = seg.alt, url = seg.url)
                 is MdBlock.TextBlock -> {
-                    val annotated = remember(seg.text, item.checked, codeBg, primaryColor, workspaceFileHandler) {
+                    val annotated = remember(seg.text, item.checked, codeBg, primaryColor, workspaceFileHandler, chatTypography.codeFontFamily) {
                         buildAnnotatedString {
                             if (item.checked) {
                                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                                    appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                                    appendFormattedRuns(
+                                        seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler, chatTypography.codeFontFamily,
+                                    )
                                 }
                             } else {
-                                appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                                appendFormattedRuns(
+                                    seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler, chatTypography.codeFontFamily,
+                                )
                             }
                         }
                     }
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = chatTypography.bodyStyle,
                         color = textColor,
                     )
                 }

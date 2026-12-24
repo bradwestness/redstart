@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import cc.westness.redstart.ui.theme.LocalChatTypography
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -116,7 +117,7 @@ internal fun MarkdownTableCard(
             }
         }
     }
-    val cellStyle = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+    val cellStyle = LocalChatTypography.current.tableCellStyle
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -188,17 +189,18 @@ private fun MarkdownTableCellContent(
     openUrl: (String) -> Unit,
     workspaceFileHandler: ((String) -> Unit)?,
 ) {
+    val codeFontFamily = LocalChatTypography.current.codeFontFamily
     val segments = remember(cell) { splitLineWithInlineImages(cell) { MdBlock.TextBlock(it) } }
     val vPad = if (isHeader) HEADER_V_PAD else CELL_V_PAD
     if (segments == null) {
-        val formatted = remember(cell, isHeader, codeBg, primaryColor, workspaceFileHandler) {
+        val formatted = remember(cell, isHeader, codeBg, primaryColor, workspaceFileHandler, codeFontFamily) {
             buildAnnotatedString {
                 if (isHeader) {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                        appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler, codeFontFamily)
                     }
                 } else {
-                    appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                    appendFormattedRuns(cell, codeBg, primaryColor, openUrl, workspaceFileHandler, codeFontFamily)
                 }
             }
         }
@@ -230,14 +232,14 @@ private fun MarkdownTableCellContent(
             when (seg) {
                 is MdBlock.ImageBlock -> MarkdownImageCard(alt = seg.alt, url = seg.url)
                 is MdBlock.TextBlock -> {
-                    val formatted = remember(seg.text, isHeader, codeBg, primaryColor, workspaceFileHandler) {
+                    val formatted = remember(seg.text, isHeader, codeBg, primaryColor, workspaceFileHandler, codeFontFamily) {
                         buildAnnotatedString {
                             if (isHeader) {
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                    appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                                    appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler, codeFontFamily)
                                 }
                             } else {
-                                appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler)
+                                appendFormattedRuns(seg.text, codeBg, primaryColor, openUrl, workspaceFileHandler, codeFontFamily)
                             }
                         }
                     }

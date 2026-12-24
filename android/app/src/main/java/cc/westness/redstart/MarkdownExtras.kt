@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.westness.redstart.ui.theme.LocalChatTypography
 
 private data class CalloutStyle(
     val label: String,
@@ -124,17 +125,19 @@ internal fun MarkdownCalloutCard(
                 color = style.accent,
             )
         }
+        val chatTypography = LocalChatTypography.current
         segments.forEachIndexed { idx, seg ->
             when (seg) {
                 is MdBlock.ImageBlock -> MarkdownImageCard(alt = seg.alt, url = seg.url)
                 is MdBlock.TextBlock -> {
-                    val annotated = remember(seg.text, codeBg, primaryColor, workspaceFileHandler, openUrl) {
+                    val annotated = remember(seg.text, codeBg, primaryColor, workspaceFileHandler, openUrl, chatTypography.codeFontFamily) {
                         renderInlineMarkdown(
                             text = seg.text,
                             codeBg = codeBg,
                             primaryColor = primaryColor,
                             onWorkspaceFile = workspaceFileHandler,
                             onOpenUrl = openUrl,
+                            codeFontFamily = chatTypography.codeFontFamily,
                         )
                     }
                     val displayText = if (caretAlpha > 0f && idx == lastTextIdx) {
@@ -144,7 +147,7 @@ internal fun MarkdownCalloutCard(
                     }
                     Text(
                         text = displayText,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = chatTypography.bodyStyle,
                     )
                 }
                 else -> Unit

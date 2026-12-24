@@ -249,11 +249,7 @@ pub fn render_terminal_qr(data: &str) -> Result<String> {
     while y < total {
         for x in 0..total {
             let top = is_dark(x, y);
-            let bottom = if y + 1 < total {
-                is_dark(x, y + 1)
-            } else {
-                false
-            };
+            let bottom = y + 1 < total && is_dark(x, y + 1);
             // Standard inverted-polarity rendering for dark terminal backgrounds:
             // light modules become filled bright blocks so phones scan dark-on-light cleanly.
             let ch = match (top, bottom) {

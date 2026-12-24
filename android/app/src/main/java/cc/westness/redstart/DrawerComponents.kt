@@ -1,5 +1,8 @@
 package cc.westness.redstart
 
+import cc.westness.redstart.ui.theme.AppearancePreferencesUi
+import cc.westness.redstart.ui.theme.ChatFontPreference
+import cc.westness.redstart.ui.theme.ChatTextSizePreference
 import cc.westness.redstart.ui.theme.ThemePreference
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -26,6 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -160,19 +165,27 @@ internal fun SessionCwdBadgeRow(
 }
 
 @Composable
-internal fun AppearanceAndAboutSection(
-    themePreference: ThemePreference,
-    onThemePreferenceChange: (ThemePreference) -> Unit,
-    onOpenAbout: () -> Unit,
+private fun <T> SegmentedPreferenceGroup(
+    label: String,
+    subtitle: String? = null,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
 ) {
-    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Appearance", style = MaterialTheme.typography.bodyLarge)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -183,11 +196,11 @@ internal fun AppearanceAndAboutSection(
                 modifier = Modifier.padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ThemePreference.entries.forEach { pref ->
-                    val selected = themePreference == pref
+                options.forEach { (value, text) ->
+                    val isSelected = selected == value
                     Surface(
                         shape = RoundedCornerShape(7.dp),
-                        color = if (selected) {
+                        color = if (isSelected) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.surface.copy(alpha = 0f)
@@ -195,13 +208,14 @@ internal fun AppearanceAndAboutSection(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
-                            .clickable { onThemePreferenceChange(pref) },
+                            .semantics { this.selected = isSelected }
+                            .clickable { onSelect(value) },
                     ) {
                         Text(
-                            text = pref.name.lowercase().replaceFirstChar { it.uppercase() },
+                            text = text,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (selected) {
+                            color = if (isSelected) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -216,6 +230,36 @@ internal fun AppearanceAndAboutSection(
             }
         }
     }
+}
+
+@Composable
+internal fun AppearanceAndAboutSection(
+    appearance: AppearancePreferencesUi,
+    onOpenAbout: () -> Unit,
+) {
+    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+    SegmentedPreferenceGroup(
+        label = "Appearance",
+        options = ThemePreference.entries.map { pref ->
+            pref to pref.name.lowercase().replaceFirstChar { it.uppercase() }
+        },
+        selected = appearance.theme,
+        onSelect = appearance.onThemeChange,
+    )
+    SegmentedPreferenceGroup(
+        label = "Chat Font",
+        subtitle = "Inter (Sans), Literata (Serif), or Monaspace Neon (Mono)",
+        options = ChatFontPreference.entries.map { it to it.displayLabel },
+        selected = appearance.chatFont,
+        onSelect = appearance.onChatFontChange,
+    )
+    SegmentedPreferenceGroup(
+        label = "Chat Text Size",
+        subtitle = "Reading scale for chat messages on this device",
+        options = ChatTextSizePreference.entries.map { it to it.displayLabel },
+        selected = appearance.chatTextSize,
+        onSelect = appearance.onChatTextSizeChange,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()

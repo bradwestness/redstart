@@ -158,35 +158,57 @@ private val RedstartShapes = Shapes(
     extraLarge = RoundedCornerShape(18.dp),
 )
 
-private val RedstartTypography = Typography(
-    titleMedium = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 17.sp,
-        lineHeight = 22.sp,
-        letterSpacing = (-0.1).sp,
-    ),
-    bodyMedium = TextStyle(
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-    ),
-    bodySmall = TextStyle(
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-    ),
-    labelMedium = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp,
-    ),
-    labelSmall = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-    ),
-)
+private val RedstartTypography = Typography().let { base ->
+    base.copy(
+        displayLarge = base.displayLarge.copy(fontFamily = RedstartSansFontFamily),
+        displayMedium = base.displayMedium.copy(fontFamily = RedstartSansFontFamily),
+        displaySmall = base.displaySmall.copy(fontFamily = RedstartSansFontFamily),
+        headlineLarge = base.headlineLarge.copy(fontFamily = RedstartSansFontFamily),
+        headlineMedium = base.headlineMedium.copy(fontFamily = RedstartSansFontFamily),
+        headlineSmall = base.headlineSmall.copy(fontFamily = RedstartSansFontFamily),
+        titleLarge = base.titleLarge.copy(fontFamily = RedstartSansFontFamily),
+        titleMedium = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
+            letterSpacing = (-0.1).sp,
+        ),
+        titleSmall = base.titleSmall.copy(fontFamily = RedstartSansFontFamily),
+        bodyLarge = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+        ),
+        bodySmall = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        ),
+        labelLarge = base.labelLarge.copy(fontFamily = RedstartSansFontFamily),
+        labelMedium = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            letterSpacing = 0.2.sp,
+        ),
+        labelSmall = TextStyle(
+            fontFamily = RedstartSansFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+        ),
+    )
+}
 
 data class AgentBrandColors(
     val primary: Color,
@@ -319,6 +341,8 @@ internal fun redstartColorScheme(
 fun RedstartTheme(
     preference: ThemePreference = ThemePreference.SYSTEM,
     agentId: String? = null,
+    chatFontPreference: ChatFontPreference = ChatFontPreference.SANS,
+    chatTextSizePreference: ChatTextSizePreference = ChatTextSizePreference.MEDIUM,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (preference) {
@@ -337,7 +361,11 @@ fun RedstartTheme(
     }
 
     val tokens = if (darkTheme) RedstartDarkTokens else RedstartLightTokens
-    CompositionLocalProvider(LocalRedstartTokens provides tokens) {
+    val chatTypography = chatTypographyFor(chatFontPreference, chatTextSizePreference)
+    CompositionLocalProvider(
+        LocalRedstartTokens provides tokens,
+        LocalChatTypography provides chatTypography,
+    ) {
         MaterialTheme(
             colorScheme = redstartColorScheme(darkTheme = darkTheme, agentId = agentId),
             shapes = RedstartShapes,
