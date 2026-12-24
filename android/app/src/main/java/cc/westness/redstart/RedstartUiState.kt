@@ -105,7 +105,7 @@ data class RedstartUiState(
     val bannerHostId: String? = null,
     val errorDialogMessage: String? = null,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
-    val chatFontPreference: ChatFontPreference = ChatFontPreference.SANS,
+    val chatFontPreference: ChatFontPreference = ChatFontPreference.SERIF,
     val chatTextSizePreference: ChatTextSizePreference = ChatTextSizePreference.MEDIUM,
     val voiceRepliesEnabled: Boolean = false,
     val conciseModeEnabled: Boolean = false,

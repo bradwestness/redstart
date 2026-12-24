@@ -19,7 +19,7 @@ enum class ChatFontPreference(val displayLabel: String) {
 
     companion object {
         fun fromStored(value: String?): ChatFontPreference =
-            entries.firstOrNull { it.name.equals(value?.trim(), ignoreCase = true) } ?: SANS
+            entries.firstOrNull { it.name.equals(value?.trim(), ignoreCase = true) } ?: SERIF
     }
 }
 
@@ -90,7 +90,7 @@ data class ChatTypographyTokens(
 @Immutable
 data class AppearancePreferencesUi(
     val theme: ThemePreference = ThemePreference.SYSTEM,
-    val chatFont: ChatFontPreference = ChatFontPreference.SANS,
+    val chatFont: ChatFontPreference = ChatFontPreference.SERIF,
     val chatTextSize: ChatTextSizePreference = ChatTextSizePreference.MEDIUM,
     val onThemeChange: (ThemePreference) -> Unit = {},
     val onChatFontChange: (ChatFontPreference) -> Unit = {},
@@ -152,5 +152,5 @@ fun chatTypographyFor(
 }
 
 val LocalChatTypography = staticCompositionLocalOf {
-    chatTypographyFor(ChatFontPreference.SANS, ChatTextSizePreference.MEDIUM)
+    chatTypographyFor(ChatFontPreference.SERIF, ChatTextSizePreference.MEDIUM)
 }

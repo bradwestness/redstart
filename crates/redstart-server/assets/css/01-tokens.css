@@ -19,11 +19,11 @@
   --rs-font-serif: "Redstart Literata", "Iowan Old Style", Georgia, serif;
   --rs-font-mono: "Redstart Monaspace Neon", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Chat reading typography (user-configurable via Preferences) */
-  --rs-chat-font-family: var(--rs-font-sans);
+  /* Chat reading typography (defaults to Serif / Literata; configurable via Preferences) */
+  --rs-chat-font-family: var(--rs-font-serif);
   --rs-chat-font-size: 0.95rem;
-  --rs-chat-line-height: 1.58;
-  --rs-chat-letter-spacing: -0.005em;
+  --rs-chat-line-height: 1.66;
+  --rs-chat-letter-spacing: 0em;
   --rs-chat-code-size: 0.82rem;
   --rs-chat-font-features: normal;
 
@@ -101,6 +101,11 @@
 }
 
 /* Chat Font Family & Reading Size Modifiers */
+:root[data-chat-font="sans"] {
+  --rs-chat-font-family: var(--rs-font-sans);
+  --rs-chat-line-height: 1.58;
+  --rs-chat-letter-spacing: -0.005em;
+}
 :root[data-chat-font="serif"] {
   --rs-chat-font-family: var(--rs-font-serif);
   --rs-chat-line-height: 1.66;

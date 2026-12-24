@@ -1819,6 +1819,13 @@ fn maud_web_ui_embeds_vendored_fonts_and_typography_preferences() {
         .filter_map(|el| el.value().attr("data-chat-font"))
         .collect();
     assert_eq!(font_opts, vec!["sans", "serif", "mono"]);
+    let default_font = doc
+        .select(&sel(
+            "#rs-prefs-panel-general #rs-pref-chat-font button.active",
+        ))
+        .next()
+        .and_then(|el| el.value().attr("data-chat-font"));
+    assert_eq!(default_font, Some("serif"));
 
     let size_opts: Vec<&str> = doc
         .select(&sel(
