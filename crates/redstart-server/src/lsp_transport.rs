@@ -375,13 +375,10 @@ fn spawn_child_reaper(
             }
             res = shutdown_rx.changed() => {
                 let graceful = res.is_ok() && *shutdown_rx.borrow() == ShutdownSignal::Graceful;
-                let exited_cleanly = if graceful {
-                    tokio::time::timeout(REAPER_GRACE_TIMEOUT, child.wait())
+                let exited_cleanly = graceful
+                    && tokio::time::timeout(REAPER_GRACE_TIMEOUT, child.wait())
                         .await
-                        .is_ok()
-                } else {
-                    false
-                };
+                        .is_ok();
                 kill_lsp_process_group(child_pid);
                 if !exited_cleanly {
                     let _ = child.kill().await;

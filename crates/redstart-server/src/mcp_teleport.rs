@@ -360,15 +360,13 @@ pub async fn handle_run_matrix_verify(
                     artifacts.push(pull_and_verify_matrix_artifact(&origin_c, &mid, &leg_id, &host_name, peer_opt.as_ref(), &origin_hid, &received.worktree_path, d, next_hop).await);
                 }
                 let passed = !exec.timed_out && exec.exit_code == Some(0) && artifacts.iter().all(|a| a.verified);
-                let cleaned = if passed && !keep_worktree {
-                    if let Some(peer) = &peer_opt {
+                let cleaned = passed
+                    && !keep_worktree
+                    && if let Some(peer) = &peer_opt {
                         cleanup_remote_worktree(peer, &origin_hid, &received.worktree_path, true, next_hop).await.is_ok()
                     } else {
                         cleanup_teleported_worktree(Path::new(&received.worktree_path), true).await.is_ok()
-                    }
-                } else {
-                    false
-                };
+                    };
                 return (idx, Some(json!({
                     "leg": idx + 1, "host": host_name, "command": cmd, "passed": passed,
                     "exit_code": exec.exit_code, "timed_out": exec.timed_out, "duration_ms": exec.duration_ms,

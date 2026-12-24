@@ -411,11 +411,8 @@ pub async fn patch_mcp_hub_server_flags(
     if share_with_fleet == Some(true) && existing.transport != "http" {
         bail!("only Remote HTTP MCP servers can be shared with tailnet hosts");
     }
-    let next_share = if existing.transport == "http" {
-        share_with_fleet.unwrap_or(existing.share_with_fleet)
-    } else {
-        false
-    };
+    let next_share =
+        existing.transport == "http" && share_with_fleet.unwrap_or(existing.share_with_fleet);
     let next_attach = attach_default.unwrap_or(existing.attach_default);
     let next_enabled = enabled.unwrap_or(existing.enabled);
     let now = now_epoch_secs();

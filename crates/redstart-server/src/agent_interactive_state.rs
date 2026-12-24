@@ -187,12 +187,9 @@ impl InteractiveState {
                         || reason.eq_ignore_ascii_case("cancelled")
                         || reason.eq_ignore_ascii_case("canceled")
                 });
-            let bg_changed =
-                if !has_more_prompts && (is_cancelled_or_error || finish_info.is_some()) {
-                    self.bg_tools.finish_prompt(&sid, is_cancelled_or_error)
-                } else {
-                    false
-                };
+            let bg_changed = !has_more_prompts
+                && (is_cancelled_or_error || finish_info.is_some())
+                && self.bg_tools.finish_prompt(&sid, is_cancelled_or_error);
             let finished = finish_info.is_some() && !has_more_prompts;
             let evicted_sid = evicted.then(|| sid.clone());
             return InteractiveStdoutOutcome {
