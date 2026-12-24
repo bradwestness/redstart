@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-24
+
 ### Added
 - **Vendored Open-Source Typography & Chat Font / Text Size Controls (`redstart-server`, Web UI & Android):**
   - Bundled SIL OFL 1.1 variable fonts directly in both `redstart-server` (fingerprinted immutable `.woff2` served zero-CDN via [web_fonts.rs](crates/redstart-server/src/web_fonts.rs)) and the Android APK (`android/app/src/main/res/font/`): **Inter** for UI & Sans chat prose, **Literata** for editorial Serif chat prose, and **GitHub Monaspace Neon** (with Texture Healing `calt` and coding ligatures `liga`) for code blocks, inline code, diffs, Private Shell, and Mono chat mode.
   - Added device-local **Chat Font** (`Sans` · `Serif` · `Mono`, defaulting to **Literata** Serif for assistant prose while keeping user message bubbles, tables, and callout headers in crisp **Inter** Sans) and **Chat Text Size** (`Small` · `Medium` · `Large`) segmented controls under **Preferences → General** with full Web UI & Android parity ([web_prefs.rs](crates/redstart-server/src/web_prefs.rs), [typography.ts](crates/redstart-server/assets/ts/typography.ts), [RedstartTypography.kt](android/app/src/main/java/cc/westness/redstart/ui/theme/RedstartTypography.kt), [DrawerComponents.kt](android/app/src/main/java/cc/westness/redstart/DrawerComponents.kt)).
+- **Project Site Woodland Field Guide Refresh & Theme-Aware Showcase Screenshots (`site/`):**
+  - Refreshed `redstart.westness.cc` with an understated Woodland Field Guide aesthetic across dark and warm-parchment light palettes ([site/tokens.css](site/tokens.css), [site/styles.css](site/styles.css), [site/index.html](site/index.html), [site/site.js](site/site.js)).
+  - Captured fresh dark & light Web UI, Android Phone, and Android Tablet showcase screenshots—including **Sandboxed Virtual Browser** and **Dynamic Agent Panels**—that switch automatically with the site's selected theme.
 
 ## [0.10.2] - 2026-12-23
 
