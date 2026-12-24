@@ -1,0 +1,158 @@
+/* ==========================================================================
+   Redstart Design Tokens — Woodland Field Guide (Dark & Light Themes)
+   Inspired by the American/Common Redstart: deep spruce dusk, birch paper,
+   woodland sage, and flame-tail orange.
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Typography */
+  --font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Core surfaces — Dusk Canopy (deep pine-slate charcoal) */
+  --bg: #0f1613;
+  --bg-alt: #141d19;
+  --surface: #18231e;
+  --surface-2: #202e28;
+  --border: rgba(214, 224, 214, 0.088);
+  --border-strong: rgba(214, 224, 214, 0.165);
+  --text: #eceae0;
+  --text-soft: #c7d0c9;
+  --muted: #8a9b92;
+
+  /* Flame-tail & woodland accents */
+  --accent: #e26434;
+  --accent-hover: #f0794a;
+  --accent-soft: #f4a480;
+  --accent-secondary: #84bad9;
+  --forest: #55a67c;
+  --forest-soft: rgba(85, 166, 124, 0.13);
+  --forest-border: rgba(85, 166, 124, 0.30);
+
+  /* Code & syntax */
+  --code-bg: #0b110e;
+  --shadow-elev: 0 24px 60px rgba(3, 8, 6, 0.56);
+  --shadow-soft: 0 12px 28px rgba(3, 8, 6, 0.32);
+  --backdrop-scrim: rgba(6, 11, 9, 0.80);
+  --tok-kw: #ff8a7a;
+  --tok-ty: #f5b06e;
+  --tok-fn: #d4b8ff;
+  --tok-str: #b4dfc4;
+  --tok-num: #84bad9;
+  --tok-cm: #7f9489;
+
+  /* Woodland Dawn Hero Horizon */
+  --hero-sky-top: #090e0c;
+  --hero-sky-mid: #101b17;
+  --hero-sky-bottom: #16221d;
+  --hero-dawn-glow: rgba(226, 100, 52, 0.14);
+  --hero-sage-glow: rgba(85, 166, 124, 0.08);
+  --topo-stroke: rgba(176, 202, 186, 0.095);
+  --bird-fill: rgba(236, 234, 224, 0.30);
+  --ridge-far: #16251f;
+  --ridge-mid: #101d18;
+  --ridge-mid-edge: rgba(226, 100, 52, 0.18);
+  --ridge-near: #141d19;
+  --ridge-near-edge: rgba(85, 166, 124, 0.22);
+  --reticle-stroke: rgba(236, 234, 224, 0.16);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Core surfaces — Morning Field Journal (warm birch paper & linen) */
+  --bg: #f6f3eb;
+  --bg-alt: #ede9dd;
+  --surface: #fdfcf7;
+  --surface-2: #e5e0d3;
+  --border: rgba(24, 38, 31, 0.10);
+  --border-strong: rgba(24, 38, 31, 0.185);
+  --text: #19241e;
+  --text-soft: #35453d;
+  --muted: #5a6c63;
+
+  /* Flame-tail & botanical accents */
+  --accent: #c84c20;
+  --accent-hover: #ab3d16;
+  --accent-soft: #ab3d16;
+  --accent-secondary: #1e6091;
+  --forest: #2d6a4f;
+  --forest-soft: rgba(45, 106, 79, 0.095);
+  --forest-border: rgba(45, 106, 79, 0.28);
+
+  /* Code & syntax */
+  --code-bg: #ebe6d9;
+  --shadow-elev: 0 22px 54px rgba(24, 36, 30, 0.12);
+  --shadow-soft: 0 10px 24px rgba(24, 36, 30, 0.07);
+  --backdrop-scrim: rgba(18, 28, 23, 0.44);
+  --tok-kw: #b82d25;
+  --tok-ty: #94440c;
+  --tok-fn: #6d3cc2;
+  --tok-str: #1f5c3e;
+  --tok-num: #185687;
+  --tok-cm: #62736a;
+
+  /* Morning Field Horizon */
+  --hero-sky-top: #e2e8e0;
+  --hero-sky-mid: #edf0e7;
+  --hero-sky-bottom: #f6f3eb;
+  --hero-dawn-glow: rgba(200, 76, 32, 0.105);
+  --hero-sage-glow: rgba(45, 106, 79, 0.08);
+  --topo-stroke: rgba(25, 48, 38, 0.085);
+  --bird-fill: rgba(25, 48, 38, 0.30);
+  --ridge-far: #ced9cf;
+  --ridge-mid: #a7bcab;
+  --ridge-mid-edge: rgba(200, 76, 32, 0.16);
+  --ridge-near: #ede9dd;
+  --ridge-near-edge: rgba(45, 106, 79, 0.24);
+  --reticle-stroke: rgba(25, 36, 30, 0.16);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #f6f3eb;
+    --bg-alt: #ede9dd;
+    --surface: #fdfcf7;
+    --surface-2: #e5e0d3;
+    --border: rgba(24, 38, 31, 0.10);
+    --border-strong: rgba(24, 38, 31, 0.185);
+    --text: #19241e;
+    --text-soft: #35453d;
+    --muted: #5a6c63;
+    --accent: #c84c20;
+    --accent-hover: #ab3d16;
+    --accent-soft: #ab3d16;
+    --accent-secondary: #1e6091;
+    --forest: #2d6a4f;
+    --forest-soft: rgba(45, 106, 79, 0.095);
+    --forest-border: rgba(45, 106, 79, 0.28);
+    --code-bg: #ebe6d9;
+    --shadow-elev: 0 22px 54px rgba(24, 36, 30, 0.12);
+    --shadow-soft: 0 10px 24px rgba(24, 36, 30, 0.07);
+    --backdrop-scrim: rgba(18, 28, 23, 0.44);
+    --tok-kw: #b82d25;
+    --tok-ty: #94440c;
+    --tok-fn: #6d3cc2;
+    --tok-str: #1f5c3e;
+    --tok-num: #185687;
+    --tok-cm: #62736a;
+    --hero-sky-top: #e2e8e0;
+    --hero-sky-mid: #edf0e7;
+    --hero-sky-bottom: #f6f3eb;
+    --hero-dawn-glow: rgba(200, 76, 32, 0.105);
+    --hero-sage-glow: rgba(45, 106, 79, 0.08);
+    --topo-stroke: rgba(25, 48, 38, 0.085);
+    --bird-fill: rgba(25, 48, 38, 0.30);
+    --ridge-far: #ced9cf;
+    --ridge-mid: #a7bcab;
+    --ridge-mid-edge: rgba(200, 76, 32, 0.16);
+    --ridge-near: #ede9dd;
+    --ridge-near-edge: rgba(45, 106, 79, 0.24);
+    --reticle-stroke: rgba(25, 36, 30, 0.16);
+  }
+}
