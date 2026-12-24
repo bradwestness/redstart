@@ -53,15 +53,20 @@ class TypographyPreferencesTest {
         val monoSmall = chatTypographyFor(ChatFontPreference.MONO, ChatTextSizePreference.SMALL)
 
         assertEquals(RedstartSansFontFamily, sansMed.bodyStyle.fontFamily)
+        assertEquals(RedstartSansFontFamily, sansMed.userBodyStyle.fontFamily)
         assertEquals(15f.sp, sansMed.bodyStyle.fontSize)
+        assertEquals(15f.sp, sansMed.userBodyStyle.fontSize)
         assertEquals(RedstartMonoFontFamily, sansMed.codeFontFamily)
         assertEquals("calt, liga", sansMed.codeStyle.fontFeatureSettings)
 
         assertEquals(RedstartSerifFontFamily, serifLarge.bodyStyle.fontFamily)
+        assertEquals(RedstartSansFontFamily, serifLarge.userBodyStyle.fontFamily)
         assertEquals(17f.sp, serifLarge.bodyStyle.fontSize)
+        assertEquals(17f.sp, serifLarge.userBodyStyle.fontSize)
         assertTrue(serifLarge.bodyStyle.lineHeight.value > serifLarge.bodyStyle.fontSize.value * 1.55f)
 
         assertEquals(RedstartMonoFontFamily, monoSmall.bodyStyle.fontFamily)
+        assertEquals(RedstartMonoFontFamily, monoSmall.userBodyStyle.fontFamily)
         assertEquals(13.5f.sp, monoSmall.bodyStyle.fontSize)
         assertEquals("calt", monoSmall.bodyStyle.fontFeatureSettings)
     }

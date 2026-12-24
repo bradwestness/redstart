@@ -157,11 +157,11 @@
 .rs-user-msg {
   padding: 0.68rem 1rem; border-radius: var(--rs-radius-lg); background: var(--rs-surface-2);
   border: 0; white-space: pre-wrap;
-  font-family: var(--rs-chat-font-family);
+  font-family: var(--rs-user-font-family);
   font-size: var(--rs-chat-font-size);
-  line-height: var(--rs-chat-line-height);
-  letter-spacing: var(--rs-chat-letter-spacing);
-  font-feature-settings: var(--rs-chat-font-features);
+  line-height: var(--rs-user-line-height);
+  letter-spacing: var(--rs-user-letter-spacing);
+  font-feature-settings: var(--rs-user-font-features);
   font-optical-sizing: auto;
 }
 .rs-agent-msg { display: flex; flex-direction: column; gap: 0.45rem; }
