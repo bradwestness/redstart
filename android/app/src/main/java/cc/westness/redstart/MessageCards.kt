@@ -269,7 +269,7 @@ private fun UserMessageBubble(item: TimelineItem.Chat) {
             if (displayText.isNotBlank()) {
                 Text(
                     text = displayText,
-                    style = LocalChatTypography.current.bodyStyle,
+                    style = LocalChatTypography.current.userBodyStyle,
                 )
             }
             UserAttachmentChipsRow(chips = UserAttachments.summarizeChips(resolvedAttachments))

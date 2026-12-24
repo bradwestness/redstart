@@ -82,6 +82,7 @@ data class ChatTypographyTokens(
     val fontPreference: ChatFontPreference,
     val sizePreference: ChatTextSizePreference,
     val bodyStyle: TextStyle,
+    val userBodyStyle: TextStyle,
     val codeStyle: TextStyle,
     val tableCellStyle: TextStyle,
     val codeFontFamily: FontFamily = RedstartMonoFontFamily,
@@ -123,6 +124,7 @@ fun chatTypographyFor(
         ChatFontPreference.MONO -> RedstartMonoFontFamily
     }
     val bodyFeatures = if (font == ChatFontPreference.MONO) "calt" else null
+    val userFontFamily = if (font == ChatFontPreference.MONO) RedstartMonoFontFamily else RedstartSansFontFamily
     return ChatTypographyTokens(
         fontPreference = font,
         sizePreference = size,
@@ -131,6 +133,13 @@ fun chatTypographyFor(
             fontWeight = FontWeight.Normal,
             fontSize = bodySizeSp.sp,
             lineHeight = (bodySizeSp * lineHeightMultiplier).sp,
+            fontFeatureSettings = bodyFeatures,
+        ),
+        userBodyStyle = TextStyle(
+            fontFamily = userFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = bodySizeSp.sp,
+            lineHeight = (bodySizeSp * 1.48f).sp,
             fontFeatureSettings = bodyFeatures,
         ),
         codeStyle = TextStyle(
