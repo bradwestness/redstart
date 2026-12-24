@@ -8,8 +8,8 @@
   <meta name="description" content="Watch live demos of Redstart: multi-host Web UI &amp; Android sync over Tailscale, voice-driven Hands-Free Mode, live Git diffs, and zero cloud relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/demos.html" />
-  <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f6f3eb" media="(prefers-color-scheme: light)" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Redstart" />
@@ -25,6 +25,11 @@
 
   <link rel="icon" href="assets/icon.png" type="image/png" />
   <link rel="apple-touch-icon" href="assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,SOFT,wght@0,9..144,0..100,500..700;1,9..144,0..100,400..500&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="styles.css" />
   <script>
     (function () {
@@ -44,14 +49,16 @@
         <img src="assets/icon.png" alt="Redstart" width="28" height="28" />
         <span>Redstart</span>
       </a>
-      <nav class="nav">
+      <nav class="nav" aria-label="Primary">
         <a href="./#highlights">Features</a>
         <a href="./#private-shell">Private Shell</a>
         <a href="./#hands-free-mode">Hands-Free</a>
         <a href="demos.html" class="nav-active" aria-current="page">Demos</a>
         <a href="./#android-beta">Android Beta</a>
+        <span class="nav-sep" aria-hidden="true"></span>
         <a href="api/">Docs</a>
         <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
+        <a href="https://westness.cc/discord" title="Join #redstart on the westness.cc Discord">Discord</a>
         <a href="https://github.com/bradwestness/redstart">GitHub</a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
           <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -63,11 +70,20 @@
 
   <main>
     <section class="demos-hero">
+      <div class="hero-backdrop" aria-hidden="true">
+        <svg class="topo-contours" viewBox="0 0 1440 460" preserveAspectRatio="xMidYMin slice">
+          <g stroke-width="1">
+            <path d="M-40 120 C210 72 440 176 740 116 C1030 58 1225 148 1480 96" opacity="0.65" />
+            <path d="M-40 185 C255 128 480 226 770 166 C1050 108 1245 192 1480 144" opacity="0.82" />
+          </g>
+        </svg>
+      </div>
       <div class="container demos-hero-inner">
         <a class="demos-back" href="./">
           <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
           <span>Back to Redstart</span>
         </a>
+        <div class="field-eyebrow">Field Recordings &middot; Walkthroughs</div>
         <h1>Demos &amp; Feature Walkthroughs</h1>
         <p class="demos-lead">
           Short, live screen recordings of Redstart running against local ACP coding agents across desktop Web UI and native Android over Tailscale—with zero cloud relays.
@@ -98,8 +114,16 @@
       </div>
     </section>
 
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 14 C320 6 660 22 1010 10 C1210 4 1350 16 1440 12 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 14 C320 6 660 22 1010 10 C1210 4 1350 16 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
     <section class="section section-alt">
       <div class="container">
+        <div class="field-eyebrow">Playlist Index</div>
         <h2>What&rsquo;s Covered in the Playlist</h2>
         <div class="demos-grid">
           <article class="highlight-card">
@@ -170,41 +194,12 @@
         <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a> &middot;
         <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a> &middot;
         <a href="privacy.html">Privacy</a> &middot;
+        <a href="https://westness.cc/discord" title="Join #redstart on the westness.cc Discord">Discord (#redstart)</a> &middot;
         <a href="https://github.com/bradwestness/redstart">GitHub</a>
       </span>
     </div>
   </footer>
 
-  <script>
-    (function () {
-      var btn = document.getElementById("theme-toggle");
-      var root = document.documentElement;
-      var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
-      function getSystem() { return mq && mq.matches ? "light" : "dark"; }
-      function getCurrent() { return root.getAttribute("data-theme") || getSystem(); }
-      function save(val) {
-        try {
-          if (val) localStorage.setItem("theme", val);
-          else localStorage.removeItem("theme");
-        } catch (e) {}
-      }
-      if (btn) {
-        btn.addEventListener("click", function () {
-          var next = getCurrent() === "dark" ? "light" : "dark";
-          root.setAttribute("data-theme", next);
-          save(next);
-        });
-      }
-      if (mq && mq.addEventListener) {
-        mq.addEventListener("change", function () {
-          if (!root.getAttribute("data-theme")) return;
-          if (root.getAttribute("data-theme") === getSystem()) {
-            root.removeAttribute("data-theme");
-            save(null);
-          }
-        });
-      }
-    })();
-  </script>
+  <script src="site.js" defer></script>
 </body>
 </html>

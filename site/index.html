@@ -8,8 +8,8 @@
   <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web PWA, and native Android client with E2EE Private Shell, cross-host remote agents, Hands-Free voice mode, and zero third-party relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/" />
-  <meta name="theme-color" content="#14171d" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#f8f9fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f6f3eb" media="(prefers-color-scheme: light)" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Redstart" />
@@ -31,6 +31,11 @@
 
   <link rel="icon" href="assets/icon.png" type="image/png" />
   <link rel="apple-touch-icon" href="assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,SOFT,wght@0,9..144,0..100,500..700;1,9..144,0..100,400..500&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="styles.css" />
   <script type="application/ld+json">
   {
@@ -74,12 +79,13 @@
         <img src="assets/icon.png" alt="Redstart" width="28" height="28" />
         <span>Redstart</span>
       </a>
-      <nav class="nav">
+      <nav class="nav" aria-label="Primary">
         <a href="#highlights">Features</a>
         <a href="#private-shell">Private Shell</a>
         <a href="#hands-free-mode">Hands-Free</a>
         <a href="demos.html">Demos</a>
         <a href="#android-beta">Android Beta</a>
+        <span class="nav-sep" aria-hidden="true"></span>
         <a href="api/">Docs</a>
         <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
         <a href="https://westness.cc/discord" title="Join #redstart on the westness.cc Discord">Discord</a>
@@ -92,10 +98,85 @@
     </div>
   </header>
 
+  <aside class="trail-rail" aria-label="Page sections">
+    <div class="trail-track" aria-hidden="true">
+      <div id="trail-progress" class="trail-progress"></div>
+    </div>
+    <ul class="trail-stops">
+      <li><a class="trail-stop is-active" href="#overview" data-section="overview"><span class="trail-label">00 / Overview</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#showcase" data-section="showcase"><span class="trail-label">01 / Field View</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#highlights" data-section="highlights"><span class="trail-label">02 / Capabilities</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#private-shell" data-section="private-shell"><span class="trail-label">03 / Private Shell</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#hands-free-mode" data-section="hands-free-mode"><span class="trail-label">04 / Hands-Free</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#setup" data-section="setup"><span class="trail-label">05 / Quick Setup</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#android-beta" data-section="android-beta"><span class="trail-label">06 / Android Beta</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#architecture" data-section="architecture"><span class="trail-label">07 / Architecture</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#field-notes" data-section="field-notes"><span class="trail-label">08 / Field Notes</span><span class="trail-tick"></span></a></li>
+    </ul>
+  </aside>
+
   <main>
-    <section class="hero">
+    <section id="overview" class="hero" data-track-section="overview">
+      <div class="hero-backdrop" aria-hidden="true">
+        <svg class="topo-contours" viewBox="0 0 1440 460" preserveAspectRatio="xMidYMin slice">
+          <g stroke-width="1">
+            <path d="M-40 120 C210 72 440 176 740 116 C1030 58 1225 148 1480 96" opacity="0.72" />
+            <path d="M-40 174 C245 118 470 218 760 158 C1045 98 1240 186 1480 138" opacity="0.88" />
+            <path d="M-40 232 C265 178 495 268 785 208 C1065 150 1260 232 1480 186" />
+            <path d="M140 58 C365 20 560 92 780 50 C990 10 1180 78 1380 38" opacity="0.58" />
+          </g>
+        </svg>
+
+        <svg class="sky-flock" viewBox="0 0 240 110" preserveAspectRatio="xMidYMid meet">
+          <path d="M58 44 C65 37 74 37 80 43 C86 37 95 37 102 44 C95 40 87 40 80 47 C73 40 65 40 58 44 Z" />
+          <path d="M126 24 C131 19 138 19 142 24 C146 19 153 19 158 24 C153 21 147 21 142 26 C137 21 131 21 126 24 Z" opacity="0.78" />
+          <path d="M178 50 C182 46 187 46 190 50 C193 46 198 46 202 50 C198 48 194 48 190 52 C186 48 182 48 178 50 Z" opacity="0.58" />
+        </svg>
+
+        <svg class="ridge-layer ridge-far" data-parallax="0.10" viewBox="0 0 1440 220" preserveAspectRatio="none">
+          <path d="M0 220 L0 132 C160 96 310 144 480 94 C645 46 820 126 1010 72 C1175 24 1310 92 1440 64 L1440 220 Z" fill="var(--ridge-far)" />
+        </svg>
+
+        <svg class="ridge-layer ridge-mid" data-parallax="0.18" viewBox="0 0 1440 160" preserveAspectRatio="none">
+          <!-- Rolling wooded ridge with clustered conifer groves -->
+          <path d="M0 160 L0 106 C190 78 390 112 640 94 C890 76 1130 98 1440 72 L1440 160 Z" fill="var(--ridge-mid)" />
+          <g fill="var(--ridge-mid)">
+            <!-- Left woodland grove -->
+            <path d="M24 108 L34 72 L44 108 Z M40 105 L53 60 L66 105 Z M62 103 L72 74 L82 103 Z M88 100 L100 66 L112 100 Z M108 98 L122 52 L136 98 Z M132 97 L143 68 L154 97 Z M156 96 L167 72 L178 96 Z M194 96 L205 70 L216 96 Z M212 97 L224 64 L236 97 Z M246 99 L255 77 L264 99 Z" />
+            <!-- Mid-left ridge grove -->
+            <path d="M352 104 L362 78 L372 104 Z M370 104 L382 68 L394 104 Z M392 103 L402 78 L412 103 Z M432 102 L444 64 L456 102 Z M452 101 L463 72 L474 101 Z M478 100 L488 76 L498 100 Z" />
+            <!-- Center clearing & sparse pines -->
+            <path d="M622 98 L632 72 L642 98 Z M640 97 L652 62 L664 97 Z M662 96 L671 76 L680 96 Z M778 94 L788 70 L798 94 Z M796 93 L807 64 L818 93 Z" />
+            <!-- Right woodland ridge grove -->
+            <path d="M936 92 L947 64 L958 92 Z M954 91 L968 50 L982 91 Z M978 91 L990 62 L1002 91 Z M1010 91 L1022 58 L1034 91 Z M1030 91 L1041 68 L1052 91 Z M1068 92 L1079 64 L1090 92 Z M1088 92 L1101 54 L1114 92 Z M1112 91 L1122 68 L1132 91 Z" />
+            <!-- Far-right hillside conifers -->
+            <path d="M1212 88 L1224 56 L1236 88 Z M1232 86 L1246 46 L1260 86 Z M1256 85 L1268 58 L1280 85 Z M1288 83 L1300 54 L1312 83 Z M1310 81 L1323 48 L1336 81 Z M1334 80 L1344 58 L1354 80 Z M1366 78 L1378 50 L1390 78 Z M1388 76 L1401 44 L1414 76 Z M1412 75 L1423 54 L1434 75 Z" />
+          </g>
+        </svg>
+
+        <svg class="ridge-layer ridge-near" data-parallax="0.24" viewBox="0 0 1440 110" preserveAspectRatio="none">
+          <path d="M0 110 L0 44 C260 16 540 58 840 28 C1100 4 1290 42 1440 26 L1440 110 Z" fill="var(--ridge-near)" />
+          <path d="M0 44 C260 16 540 58 840 28 C1100 4 1290 42 1440 26" fill="none" stroke="var(--ridge-near-edge)" stroke-width="1.2" />
+        </svg>
+      </div>
+
       <div class="container hero-inner">
-        <img class="hero-logo" src="assets/logo.png" alt="Redstart Logo" width="112" height="112" />
+        <div class="hero-eyebrow">
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+          <span>Rust &middot; UniFFI &middot; Zero-Relay Tailnet</span>
+        </div>
+
+        <div class="hero-emblem-wrap">
+          <svg class="hero-reticle" viewBox="0 0 140 140" aria-hidden="true">
+            <circle cx="70" cy="70" r="65" stroke-width="1" stroke-dasharray="3 5" />
+            <line x1="70" y1="1" x2="70" y2="8" stroke-width="1.2" />
+            <line x1="70" y1="132" x2="70" y2="139" stroke-width="1.2" />
+            <line x1="1" y1="70" x2="8" y2="70" stroke-width="1.2" />
+            <line x1="132" y1="70" x2="139" y2="70" stroke-width="1.2" />
+          </svg>
+          <img class="hero-logo" src="assets/logo.png" alt="Redstart Logo" width="112" height="112" />
+        </div>
+
         <h1>Talk to your coding agents from anywhere on your tailnet</h1>
         <p class="epigraph">Multi-host ACP agents, E2EE Private Shell, and Hands-Free voice—with zero cloud relays.</p>
         <p class="subtitle">
@@ -134,10 +215,11 @@
       </div>
     </section>
 
-    <section class="section section-alt">
+    <section id="showcase" class="section section-alt" data-track-section="showcase">
       <div class="container">
         <div class="showcase-head">
           <div>
+            <div class="field-eyebrow">01 / Field View</div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
               Full parity across the dark &amp; light Web PWA, Android phones, and tablets—from multi-host chat and Git graphs to the bottom-docked E2EE Private Shell and Hands-Free OLED voice mode.
@@ -395,7 +477,7 @@
           <div class="coverflow-caption-bar" aria-live="polite">
             <div class="coverflow-caption-text">
               <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
-              <span id="coverflow-desc">Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Handoff, Teleport, and Matrix.</span>
+              <span id="coverflow-desc">Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify.</span>
             </div>
             <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
           </div>
@@ -403,10 +485,17 @@
       </div>
     </section>
 
-    <section id="highlights" class="section">
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 16 C280 4 560 22 860 10 C1120 2 1300 18 1440 12 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 16 C280 4 560 22 860 10 C1120 2 1300 18 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="highlights" class="section" data-track-section="highlights">
       <div class="container">
         <div class="highlights-head">
-          <span class="spotlight-badge">Multi-Host &middot; Tailscale Mesh</span>
+          <div class="field-eyebrow">02 / Capabilities</div>
           <h2>Everything Your Agents Need, Across Every Machine</h2>
           <p class="section-lead">
             One unified Rust architecture for steering local coding agents, running private terminal workflows,
@@ -501,11 +590,18 @@
       </div>
     </section>
 
-    <section id="private-shell" class="section section-alt">
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="private-shell" class="section section-alt" data-track-section="private-shell">
       <div class="container">
         <div class="private-shell-showcase">
           <div class="private-shell-copy">
-            <span class="spotlight-badge">New &middot; End-to-End Encrypted PTY</span>
+            <div class="field-eyebrow">03 / Private Shell</div>
             <h2>Private Shell: Secrets &amp; Full TUIs Without Exposing Them to the Agent</h2>
             <p class="section-lead">
               Need to run <code>gh auth login</code>, <code>sudo</code>, <code>ssh</code>, or launch a full interactive TUI like
@@ -553,11 +649,18 @@
       </div>
     </section>
 
-    <section id="hands-free-mode" class="section">
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 14 C310 6 610 22 930 12 C1160 4 1320 18 1440 12 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 14 C310 6 610 22 930 12 C1160 4 1320 18 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="hands-free-mode" class="section" data-track-section="hands-free-mode">
       <div class="container">
         <div class="hands-free-showcase">
           <div class="hands-free-copy">
-            <span class="spotlight-badge">Android &middot; Zero-Tap Voice</span>
+            <div class="field-eyebrow">04 / Hands-Free Voice</div>
             <h2>Hands-Free Mode</h2>
             <p class="section-lead">
               Keep brainstorming, kicking off builds, or reviewing status updates while driving or walking—without reading
@@ -593,10 +696,17 @@
       </div>
     </section>
 
-    <section id="setup" class="section section-alt">
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 16 C340 6 680 22 1040 10 C1230 4 1360 16 1440 12 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 16 C340 6 680 22 1040 10 C1230 4 1360 16 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="setup" class="section section-alt" data-track-section="setup">
       <div class="container">
         <div class="setup-head">
-          <span class="spotlight-badge">Zero Relays &middot; Zero Accounts</span>
+          <div class="field-eyebrow">05 / Quick Setup</div>
           <h2>Set Up Redstart in 3 Easy Steps</h2>
           <p class="section-lead">
             From a fresh workstation to steering your local coding agents from your phone in under a minute.
@@ -698,16 +808,26 @@
 
         <div class="setup-tip-bar">
           <span>Already installed? Re-run the wizard with <code>redstart-server setup</code> or print a fresh QR anytime with <code>redstart-server pair</code>.</span>
-          <a href="#">Back to install command &uarr;</a>
+          <a class="setup-back-link" href="#overview">
+            <span>Back to install command</span>
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+          </a>
         </div>
       </div>
     </section>
 
-    <section id="android-beta" class="section">
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C340 22 680 4 1020 16 C1220 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 12 C340 22 680 4 1020 16 C1220 22 1350 10 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="android-beta" class="section" data-track-section="android-beta">
       <div class="container">
         <div class="beta-card">
           <div class="beta-head">
-            <span class="spotlight-badge">Google Play · Closed Beta</span>
+            <div class="field-eyebrow">06 / Android Beta</div>
             <h2>Join the Android Closed Beta</h2>
             <p class="section-lead">
               Redstart for Android (<code>cc.westness.redstart</code>) is in Google Play closed testing.
@@ -770,8 +890,16 @@
       </div>
     </section>
 
-    <section class="section section-alt">
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 16 C310 6 620 22 960 10 C1190 4 1340 16 1440 12 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 16 C310 6 620 22 960 10 C1190 4 1340 16 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="architecture" class="section section-alt" data-track-section="architecture">
       <div class="container">
+        <div class="field-eyebrow">07 / Architecture</div>
         <h2>Architecture</h2>
         <p class="section-lead">
           Shared Rust crates own the wire protocol, E2EE PTY emulation, and host daemon so every client stays thin and consistent.
@@ -790,23 +918,51 @@ Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &
       </div>
     </section>
 
-    <section class="section">
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="field-notes" class="section" data-track-section="field-notes">
       <div class="container">
+        <div class="field-eyebrow">08 / Field Notes</div>
         <h2>Why &ldquo;Redstart&rdquo;?</h2>
-        <div class="etymology-card">
-          <img class="etymology-logo" src="assets/icon.png" alt="Redstart bird emblem" width="56" height="56" />
-          <div>
-            <p>
-              A <strong>redstart</strong> is a nimble songbird recognizable by its bright flame-orange tail. The name
-              comes from Old English <em>rēadsteort</em>&mdash;where <strong><em>steort</em></strong> literally means
-              <strong>&ldquo;tail&rdquo;</strong>&mdash;a nod to staying privately connected to your workstation over
-              your <strong>Tailscale tailnet</strong> with zero third-party cloud relays.
-            </p>
-            <p class="etymology-sub">
-              Need a step-by-step guide to setting up Tailscale MagicDNS, HTTPS, and a persistent
-              <code>redstart-server</code> daemon? Read the full
-              <a href="https://github.com/bradwestness/redstart/wiki/Getting-Started">Tailnet &amp; Server Setup Walkthrough</a>.
-            </p>
+        <div class="field-plate">
+          <div class="field-plate-bar">
+            <span>Plate I &middot; Etymology &amp; Field Notes</span>
+            <span class="field-plate-latin">Old English &middot; rēadsteort (&ldquo;flame-tail&rdquo;)</span>
+          </div>
+          <div class="etymology-body">
+            <img class="etymology-logo" src="assets/icon.png" alt="Redstart bird emblem" width="60" height="60" />
+            <div>
+              <p>
+                A <strong>redstart</strong> is a nimble songbird recognizable by its bright flame-orange tail. The name
+                comes from Old English <em>rēadsteort</em>&mdash;where <strong><em>steort</em></strong> literally means
+                <strong>&ldquo;tail&rdquo;</strong>&mdash;a nod to staying privately connected to your workstation over
+                your <strong>Tailscale tailnet</strong> with zero third-party cloud relays.
+              </p>
+              <p class="etymology-sub">
+                Need a step-by-step guide to setting up Tailscale MagicDNS, HTTPS, and a persistent
+                <code>redstart-server</code> daemon? Read the full
+                <a href="https://github.com/bradwestness/redstart/wiki/Getting-Started">Tailnet &amp; Server Setup Walkthrough</a>.
+              </p>
+            </div>
+          </div>
+          <div class="field-plate-specs">
+            <div class="field-spec">
+              <span class="field-spec-label">Range</span>
+              <span class="field-spec-value">Linux, macOS, Windows &amp; Android</span>
+            </div>
+            <div class="field-spec">
+              <span class="field-spec-label">Habitat</span>
+              <span class="field-spec-value">Private WireGuard Tailnet (Zero Relays)</span>
+            </div>
+            <div class="field-spec">
+              <span class="field-spec-label">Call</span>
+              <span class="field-spec-value">Push-to-Talk &amp; Hands-Free OLED Voice</span>
+            </div>
           </div>
         </div>
       </div>
@@ -835,361 +991,6 @@ Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &
     <img id="lightbox-img" src="" alt="" />
   </dialog>
 
-  <script>
-    (function () {
-      var carousel = document.getElementById("showcase-carousel");
-      var stage = carousel ? carousel.querySelector(".coverflow-stage") : null;
-      var slides = Array.prototype.slice.call(document.querySelectorAll("#carousel-track > .carousel-slide"));
-      var tabs = Array.prototype.slice.call(document.querySelectorAll(".showcase-tab"));
-      var ticks = Array.prototype.slice.call(document.querySelectorAll(".coverflow-tick"));
-      var scrubber = document.getElementById("coverflow-scrubber");
-      var prevBtn = document.getElementById("carousel-prev");
-      var nextBtn = document.getElementById("carousel-next");
-      var counter = document.getElementById("carousel-counter");
-      var cfTitle = document.getElementById("coverflow-title");
-      var cfDesc = document.getElementById("coverflow-desc");
-      var total = slides.length;
-      var index = 0;
-      var suppressNextClick = false;
-
-      // Prevent native browser image drag from hijacking Cover Flow pointer drags.
-      slides.forEach(function (slide) {
-        slide.querySelectorAll("img").forEach(function (img) {
-          img.setAttribute("draggable", "false");
-        });
-      });
-
-      function wrapIndex(n) {
-        return ((n % total) + total) % total;
-      }
-
-      function signedOffset(i, active, n) {
-        var diff = i - active;
-        var half = n / 2;
-        while (diff > half) diff -= n;
-        while (diff <= -half) diff += n;
-        return diff;
-      }
-
-      function clearInlineSlideStyles() {
-        slides.forEach(function (slide) {
-          slide.style.transform = "";
-          slide.style.opacity = "";
-          slide.style.filter = "";
-          slide.style.zIndex = "";
-          slide.style.pointerEvents = "";
-        });
-      }
-
-      function updateMetaUi(activeIdx, scrubberVal) {
-        var curSlide = slides[activeIdx];
-        if (curSlide) {
-          if (cfTitle) cfTitle.textContent = curSlide.dataset.title || "";
-          if (cfDesc) cfDesc.textContent = curSlide.dataset.desc || "";
-        }
-        tabs.forEach(function (t, i) {
-          var active = i === activeIdx;
-          t.classList.toggle("active", active);
-          t.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        var activeTab = tabs[activeIdx];
-        var tabBar = activeTab ? activeTab.parentElement : null;
-        if (activeTab && tabBar && tabBar.scrollWidth > tabBar.clientWidth) {
-          var tabRect = activeTab.getBoundingClientRect();
-          var barRect = tabBar.getBoundingClientRect();
-          var targetLeft = tabBar.scrollLeft + (tabRect.left - barRect.left) - (tabBar.clientWidth - tabRect.width) / 2;
-          tabBar.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
-        }
-        ticks.forEach(function (tk, i) {
-          tk.classList.toggle("active", i === activeIdx);
-        });
-        if (counter) counter.textContent = (activeIdx + 1) + " / " + total;
-        if (scrubber && typeof scrubberVal === "number") {
-          scrubber.value = String(scrubberVal);
-        }
-      }
-
-      function renderContinuous(pos, circular) {
-        var isCompact = window.innerWidth <= 780;
-        var x1 = isCompact ? 34 : 48;
-        var x2 = isCompact ? 56 : 76;
-        var z1 = isCompact ? 130 : 150;
-        var rot1 = isCompact ? 30 : 38;
-        slides.forEach(function (slide, i) {
-          var d = circular ? signedOffset(i, pos, total) : (i - pos);
-          var ad = Math.abs(d);
-          var sign = d < 0 ? -1 : 1;
-          var tx, tz, ry, sc, op, br;
-          if (ad <= 1) {
-            tx = sign * x1 * ad;
-            tz = -z1 * ad;
-            ry = -sign * rot1 * ad;
-            sc = 1 - 0.2 * ad;
-            op = 1 - 0.22 * ad;
-            br = 1 - 0.24 * ad;
-          } else if (ad <= 2) {
-            var t1 = ad - 1;
-            tx = sign * (x1 + (x2 - x1) * t1);
-            tz = -z1 - (290 - z1) * t1;
-            ry = -sign * (rot1 + (50 - rot1) * t1);
-            sc = 0.8 - 0.16 * t1;
-            op = isCompact ? Math.max(0, 0.78 * (1 - t1)) : (0.78 - 0.42 * t1);
-            br = 0.76 - 0.2 * t1;
-          } else {
-            var t2 = Math.min(1, ad - 2);
-            tx = sign * (x2 + 10 * t2);
-            tz = -290 - 90 * t2;
-            ry = -sign * 50;
-            sc = 0.64 - 0.1 * t2;
-            op = isCompact ? 0 : Math.max(0, 0.36 * (1 - t2));
-            br = 0.56;
-          }
-          slide.style.transform =
-            "translate3d(calc(-50% + " + tx.toFixed(2) + "%), -50%, " + tz.toFixed(1) + "px) " +
-            "rotateY(" + ry.toFixed(2) + "deg) scale(" + sc.toFixed(3) + ")";
-          slide.style.opacity = op.toFixed(3);
-          slide.style.filter = "brightness(" + br.toFixed(3) + ")";
-          slide.style.zIndex = String(Math.max(1, Math.round(30 - ad * 10)));
-          slide.style.pointerEvents = ad > 2.2 ? "none" : "auto";
-          slide.classList.toggle("is-active", ad < 0.35);
-        });
-        var nearest = circular
-          ? wrapIndex(Math.round(pos))
-          : Math.max(0, Math.min(total - 1, Math.round(pos)));
-        updateMetaUi(nearest, circular ? Math.max(0, Math.min(total - 1, nearest)) : pos);
-      }
-
-      function goTo(nextIdx) {
-        if (!total) return;
-        index = wrapIndex(nextIdx);
-        if (carousel) carousel.classList.remove("is-scrubbing");
-        clearInlineSlideStyles();
-        slides.forEach(function (slide, i) {
-          var off = signedOffset(i, index, total);
-          var pos = Math.abs(off) >= 3 ? "hidden" : String(off);
-          slide.dataset.pos = pos;
-          slide.classList.toggle("is-active", off === 0);
-          slide.setAttribute("aria-hidden", off === 0 ? "false" : "true");
-          slide.title = off === 0 ? "" : ("Show " + (slide.dataset.title || "slide"));
-        });
-        updateMetaUi(index, index);
-      }
-
-      var lb = document.getElementById("lightbox");
-      var lbImg = document.getElementById("lightbox-img");
-      var lbClose = document.getElementById("lightbox-close");
-      function openLightbox(img) {
-        if (!lb || !lbImg || !img) return;
-        lbImg.src = img.src;
-        lbImg.alt = img.alt || "";
-        lb.showModal();
-      }
-
-      slides.forEach(function (slide, i) {
-        slide.addEventListener("click", function (ev) {
-          if (suppressNextClick) {
-            suppressNextClick = false;
-            ev.preventDefault();
-            return;
-          }
-          if (i !== index) {
-            ev.preventDefault();
-            goTo(i);
-            return;
-          }
-          var img = ev.target.closest ? ev.target.closest(".zoomable") : null;
-          if (img) openLightbox(img);
-        });
-      });
-
-      document.querySelectorAll(".hands-free-showcase .zoomable, .private-shell-showcase .zoomable").forEach(function (img) {
-        img.addEventListener("click", function () { openLightbox(img); });
-      });
-
-      tabs.forEach(function (t, i) {
-        t.addEventListener("click", function () { goTo(i); });
-      });
-      if (prevBtn) prevBtn.addEventListener("click", function () { goTo(index - 1); });
-      if (nextBtn) nextBtn.addEventListener("click", function () { goTo(index + 1); });
-
-      if (scrubber) {
-        scrubber.max = String(Math.max(0, total - 1));
-        scrubber.addEventListener("input", function () {
-          var v = parseFloat(scrubber.value);
-          if (isNaN(v)) return;
-          if (carousel) carousel.classList.add("is-scrubbing");
-          renderContinuous(v, false);
-        });
-        var snapScrubber = function () {
-          var v = parseFloat(scrubber.value);
-          goTo(isNaN(v) ? index : Math.round(v));
-        };
-        scrubber.addEventListener("change", snapScrubber);
-        scrubber.addEventListener("pointerup", snapScrubber);
-      }
-
-      if (stage) {
-        var dragging = false;
-        var dragMoved = false;
-        var dragPointerId = null;
-        var dragStartX = 0;
-        var dragStartY = 0;
-        var dragCurrentPos = 0;
-        var dragAxisLocked = null;
-
-        stage.addEventListener("pointerdown", function (ev) {
-          if (ev.pointerType === "mouse" && ev.button !== 0) return;
-          dragging = true;
-          dragMoved = false;
-          dragAxisLocked = null;
-          dragPointerId = ev.pointerId;
-          dragStartX = ev.clientX;
-          dragStartY = ev.clientY;
-          dragCurrentPos = index;
-        });
-
-        stage.addEventListener("pointermove", function (ev) {
-          if (!dragging || ev.pointerId !== dragPointerId) return;
-          var dx = ev.clientX - dragStartX;
-          var dy = ev.clientY - dragStartY;
-          if (!dragAxisLocked) {
-            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-            if (Math.abs(dy) > Math.abs(dx) * 1.15) {
-              dragging = false;
-              return;
-            }
-            dragAxisLocked = "x";
-            dragMoved = true;
-            if (carousel) carousel.classList.add("is-scrubbing");
-            try { stage.setPointerCapture(ev.pointerId); } catch (e) {}
-          }
-          var stepPx = Math.max(160, stage.clientWidth * 0.3);
-          dragCurrentPos = index - (dx / stepPx);
-          renderContinuous(dragCurrentPos, true);
-        });
-
-        var endDrag = function (ev) {
-          if (!dragging || (dragPointerId !== null && ev.pointerId !== dragPointerId)) return;
-          var dx = ev.clientX - dragStartX;
-          dragging = false;
-          dragPointerId = null;
-          if (dragMoved) {
-            suppressNextClick = true;
-            setTimeout(function () { suppressNextClick = false; }, 120);
-            var target = Math.round(dragCurrentPos);
-            if (target === index && Math.abs(dx) > 40) {
-              target = dx < 0 ? index + 1 : index - 1;
-            }
-            goTo(target);
-          }
-        };
-
-        stage.addEventListener("pointerup", endDrag);
-        stage.addEventListener("pointercancel", endDrag);
-      }
-
-      if (carousel) {
-        carousel.addEventListener("keydown", function (ev) {
-          if (ev.target === scrubber) return;
-          if (ev.key === "ArrowLeft") { ev.preventDefault(); goTo(index - 1); }
-          else if (ev.key === "ArrowRight") { ev.preventDefault(); goTo(index + 1); }
-        });
-        var lastWheelAt = 0;
-        carousel.addEventListener("wheel", function (ev) {
-          var delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : (ev.shiftKey ? ev.deltaY : 0);
-          if (Math.abs(delta) < 18) return;
-          ev.preventDefault();
-          var now = Date.now();
-          if (now - lastWheelAt < 280) return;
-          lastWheelAt = now;
-          goTo(delta > 0 ? index + 1 : index - 1);
-        }, { passive: false });
-      }
-
-      if (lbClose && lb) lbClose.addEventListener("click", function () { lb.close(); });
-      if (lb) {
-        lb.addEventListener("click", function (ev) {
-          if (ev.target === lb) lb.close();
-        });
-      }
-
-      var initialSlide = parseInt(new URLSearchParams(window.location.search).get("slide") || "0", 10);
-      goTo(isNaN(initialSlide) ? 0 : initialSlide);
-    })();
-
-    (function () {
-      var THEME_KEY = "theme";
-      var root = document.documentElement;
-      var btn = document.getElementById("theme-toggle");
-      var mq = window.matchMedia("(prefers-color-scheme: light)");
-      var getSystem = function () { return mq.matches ? "light" : "dark"; };
-      var getEffective = function () { return root.getAttribute("data-theme") || getSystem(); };
-      var save = function (v) {
-        try {
-          if (v) localStorage.setItem(THEME_KEY, v);
-          else localStorage.removeItem(THEME_KEY);
-        } catch (e) {}
-      };
-      if (btn) {
-        btn.addEventListener("click", function () {
-          var target = getEffective() === "dark" ? "light" : "dark";
-          if (target === getSystem()) {
-            root.removeAttribute("data-theme");
-            save(null);
-          } else {
-            root.setAttribute("data-theme", target);
-            save(target);
-          }
-        });
-      }
-      if (mq.addEventListener) {
-        mq.addEventListener("change", function () {
-          if (!root.getAttribute("data-theme")) return;
-          if (root.getAttribute("data-theme") === getSystem()) {
-            root.removeAttribute("data-theme");
-            save(null);
-          }
-        });
-      }
-    })();
-
-    (function () {
-      var tabs = Array.prototype.slice.call(document.querySelectorAll(".install-tab"));
-      var codeEl = document.getElementById("install-cmd-code");
-      var copyBtn = document.getElementById("install-copy-btn");
-      var copyLabel = copyBtn ? copyBtn.querySelector(".install-copy-label") : null;
-      var resetTimer = null;
-      tabs.forEach(function (tab) {
-        tab.addEventListener("click", function () {
-          tabs.forEach(function (t) {
-            var active = t === tab;
-            t.classList.toggle("active", active);
-            t.setAttribute("aria-selected", active ? "true" : "false");
-          });
-          if (codeEl) codeEl.textContent = tab.dataset.cmd || "";
-        });
-      });
-      if (copyBtn && codeEl) {
-        copyBtn.addEventListener("click", function () {
-          var text = codeEl.textContent || "";
-          if (!text) return;
-          var done = function () {
-            copyBtn.classList.add("copied");
-            if (copyLabel) copyLabel.textContent = "Copied";
-            if (resetTimer) clearTimeout(resetTimer);
-            resetTimer = setTimeout(function () {
-              copyBtn.classList.remove("copied");
-              if (copyLabel) copyLabel.textContent = "Copy";
-            }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done).catch(done);
-          } else {
-            done();
-          }
-        });
-      }
-    })();
-  </script>
+  <script src="site.js" defer></script>
 </body>
 </html>
