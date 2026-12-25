@@ -42,8 +42,9 @@ fn parses_agent_quota_and_host_stats_accurately() {
             "groups": [{
                 "name": "Session",
                 "buckets": [
-                    { "id": "5h", "label": "5-hour", "used_fraction": 25.0 },
-                    { "id": "bad", "remaining_fraction": -1.0 }
+                    { "id": "5h", "label": "5-hour", "used_fraction": 0.25 },
+                    { "id": "bad", "remaining_fraction": -1.0 },
+                    { "id": "overshoot", "label": "Weekly", "remaining_fraction": 1.0005 }
                 ]
             }]
         }]
@@ -58,6 +59,9 @@ fn parses_agent_quota_and_host_stats_accurately() {
         quota.agents[0].groups[0].buckets[1].remaining_fraction,
         None
     );
+    let b2 = &quota.agents[0].groups[0].buckets[2];
+    assert_eq!(b2.remaining_fraction, Some(1.0));
+    assert_eq!(b2.used_fraction, Some(0.0));
 
     let stats_raw = json!({
         "hostname": "bazzite",

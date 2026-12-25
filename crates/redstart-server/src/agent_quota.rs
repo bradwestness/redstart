@@ -126,13 +126,15 @@ pub(crate) fn sanitize_reset_time(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Clamps a unit-interval quota fraction (such as `remaining_fraction` or `used_fraction`) into
+/// `[0.0, 1.0]`, rejecting non-finite or negative values without misinterpreting small overshoots
+/// above `1.0` (e.g. `1.0001`) as percentages.
 #[must_use]
 pub(crate) fn clamp_fraction(v: f64) -> Option<f64> {
     if !v.is_finite() || v < 0.0 {
         return None;
     }
-    let normalized = if v > 1.0 && v <= 100.0 { v / 100.0 } else { v };
-    Some(normalized.clamp(0.0, 1.0))
+    Some(v.clamp(0.0, 1.0))
 }
 
 #[must_use]
@@ -446,6 +448,25 @@ mod tests {
         assert!((weekly.used_fraction.unwrap() - 0.2162).abs() < 1e-6);
         assert_eq!(weekly.reset_time.as_deref(), Some("2026-12-12T22:04:05Z"));
         assert_eq!(groups[1].buckets[0].reset_time, None);
+    }
+
+    #[test]
+    fn clamp_fraction_clamps_overshoots_to_one_instead_of_dividing_by_hundred() {
+        assert_eq!(clamp_fraction(0.0), Some(0.0));
+        assert_eq!(clamp_fraction(0.994), Some(0.994));
+        assert_eq!(clamp_fraction(1.0), Some(1.0));
+        assert_eq!(clamp_fraction(1.0001), Some(1.0));
+        assert_eq!(clamp_fraction(1.05), Some(1.0));
+        assert_eq!(clamp_fraction(150.0), Some(1.0));
+        assert_eq!(clamp_fraction(-0.01), None);
+        assert_eq!(clamp_fraction(f64::NAN), None);
+        assert_eq!(clamp_fraction(f64::INFINITY), None);
+
+        let raw = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1.0005}]}]}}}"#;
+        let (_, groups) = parse_agy_usage_json(raw).expect("valid agy json");
+        let weekly = &groups[0].buckets[0];
+        assert_eq!(weekly.remaining_fraction, Some(1.0));
+        assert_eq!(weekly.used_fraction, Some(0.0));
     }
 
     #[test]

@@ -112,8 +112,7 @@ fn opt_finite_fraction(val: &Value, key: &str) -> Option<f64> {
     if !v.is_finite() || v < 0.0 {
         return None;
     }
-    let normalized = if v > 1.0 && v <= 100.0 { v / 100.0 } else { v };
-    Some(normalized.clamp(0.0, 1.0))
+    Some(v.clamp(0.0, 1.0))
 }
 
 fn opt_finite_f64(val: &Value, key: &str) -> Option<f64> {
