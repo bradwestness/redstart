@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-25
+
+### Fixed
+- **Account Quota Fraction Clamping (`redstart-server`, `redstart-core`):** Fixed `clamp_fraction` and `opt_finite_fraction` dividing `remaining_fraction` / `used_fraction` values slightly above `1.0` (e.g. `1.0001`) by `100.0`, which caused minor upstream quota overshoots to display as `1% left` instead of clamping cleanly to `100% left` ([agent_quota.rs](crates/redstart-server/src/agent_quota.rs), [quota_and_host_stats.rs](crates/redstart-core/src/api/quota_and_host_stats.rs)).
+
 ## [0.10.3] - 2026-12-24
 
 ### Added
