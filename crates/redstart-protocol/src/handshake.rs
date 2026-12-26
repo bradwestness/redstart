@@ -48,6 +48,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "agent_hub_tree",
     "virtual_display",
     "client_session_lease",
+    "fleet_agent_hub",
 ];
 
 const MAX_CAPABILITIES: usize = 64;

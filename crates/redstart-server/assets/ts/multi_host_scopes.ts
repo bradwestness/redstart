@@ -2,6 +2,7 @@
 import { apiGet } from '@rs/api';
 import { setAttentionPopoverOpen } from '@rs/attention';
 import { $, escapeHtml, getBasePrefix, getShellEl } from '@rs/dom';
+import { hasRemoteOnlyAttention, refreshFleetAttentionBadge } from '@rs/fleet_attention_badge';
 import { appHooks, state } from '@rs/state';
 import { formatUnifiedSessionTitle } from '@rs/unified_menu_logic';
 
@@ -212,13 +213,29 @@ function initAttentionScopeToggle(): void {
     ev.stopPropagation();
     setScope(btn.dataset.attentionScope === 'all' ? 'all' : 'local');
   });
-  bindScopedGuardEvents(pop ?? document.body, guard, isAllVisible);
+  const eventHost = pop ?? document.body;
+  bindScopedGuardEvents(eventHost, guard, isAllVisible);
+  eventHost?.addEventListener('htmx:afterRequest', (ev: Event) => {
+    const detail = (ev as CustomEvent<ScopedHtmxEventDetail>).detail;
+    if (detail?.target?.id !== 'rs-attention-all-hosts-body') return;
+    const verb = (detail.requestConfig?.verb || 'get').toLowerCase();
+    if (verb !== 'get') {
+      void refreshFleetAttentionBadge(true);
+      appHooks.refreshAttentionInbox(true);
+    }
+  });
   document.body?.addEventListener('rs:attention-open', () => {
-    if (scope === 'all') loadAll();
+    if (scope === 'local' && hasRemoteOnlyAttention()) {
+      setScope('all');
+    } else if (scope === 'all') {
+      loadAll();
+    }
+    void refreshFleetAttentionBadge(true);
   });
   document.body?.addEventListener('rs:attention-close', () => {
     guard.cancelGet();
   });
+  void refreshFleetAttentionBadge(true);
 }
 
 function initSchedulesScopeToggle(): void {

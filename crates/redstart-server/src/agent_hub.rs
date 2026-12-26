@@ -6,20 +6,20 @@
 
 use std::collections::{HashMap, HashSet};
 
+use axum::http::StatusCode;
 use redstart_protocol::agent_hub::{
-    AgentHubAvailableActions, AgentHubFilter, AgentHubNodeInput, AgentHubNodeKind,
-    AgentHubNodeStatus, AgentHubSnapshot, AgentHubTelemetrySummary, build_agent_hub_snapshot,
-    filter_agent_hub_snapshot, sanitize_hub_text,
+    AgentHubAvailableActions, AgentHubNodeInput, AgentHubNodeKind, AgentHubNodeStatus,
+    AgentHubTelemetrySummary, sanitize_hub_text,
 };
+use tracing::warn;
 
 use crate::agent_hub_runs::{
     append_run_and_dag_nodes, collect_live_single_runs_by_session, compact_id, cwd_matches,
     format_session_subtitle, load_hub_runs_and_children,
 };
 use crate::db::SessionMeta;
-use crate::db_attention::now_epoch_millis;
 use crate::db_session_lineage::{
-    SessionLineageRow, list_session_lineage, list_session_telemetry_rollups,
+    SessionLineageRow, list_session_lineage, list_session_telemetry_rollups, record_session_lineage,
 };
 use crate::registry::AgentActiveTurn;
 use crate::run_dag_store::DagChildRecord;
@@ -29,13 +29,11 @@ use crate::session_omp_disk::{OmpDiskSnapshot, collect_omp_disk_snapshot};
 
 const MAX_HUB_SESSIONS: usize = 120;
 
-/// Collects and lays out the unified Agent Hub snapshot.
-pub(crate) async fn collect_agent_hub_snapshot(
+/// Collects raw local Agent Hub node inputs before topological layout or fleet merging.
+pub(crate) async fn collect_local_agent_hub_inputs(
     state: &RouterState,
-    filter: AgentHubFilter,
     cwd_filter: Option<&str>,
-) -> AgentHubSnapshot {
-    let now_ms = now_epoch_millis();
+) -> Vec<AgentHubNodeInput> {
     let active_turns = state.app.registry.active_turns();
     let active_by_sid: HashMap<String, &AgentActiveTurn> = active_turns
         .iter()
@@ -125,9 +123,7 @@ pub(crate) async fn collect_agent_hub_snapshot(
         cwd_filter,
         &mut inputs,
     );
-
-    let full = build_agent_hub_snapshot(inputs, now_ms);
-    filter_agent_hub_snapshot(&full, filter)
+    inputs
 }
 
 async fn load_hub_db_data(
@@ -214,6 +210,9 @@ fn build_session_node(
         session_id: Some(meta.session_id.clone()),
         run_id: live_run.map(|r| r.run_id.clone()),
         host_id: None,
+        host_name: None,
+        host_web_url: None,
+        host_ws_url: None,
         cwd,
         role: None,
         updated_at,
@@ -257,6 +256,9 @@ fn build_active_only_session_node(
         session_id: Some(turn.session_id.clone()),
         run_id: live_run.map(|r| r.run_id.clone()),
         host_id: None,
+        host_name: None,
+        host_web_url: None,
+        host_ws_url: None,
         cwd,
         role: None,
         updated_at,
@@ -314,4 +316,96 @@ const fn normalize_epoch_ms(ts: i64) -> i64 {
     } else {
         ts
     }
+}
+
+pub(crate) fn resolve_fork_agent(
+    state: &RouterState,
+    req_agent: Option<&str>,
+    meta_agent: Option<&str>,
+) -> Result<(String, crate::agent::AgentHandle), (StatusCode, String)> {
+    let catalog = state.app.registry.list_agents();
+    let requested = req_agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(meta_agent);
+    if let Some(id) = requested {
+        let handle = state
+            .app
+            .registry
+            .get_or_spawn(id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown ACP agent `{id}`")))?;
+        Ok((id.to_owned(), handle))
+    } else {
+        let handle = state.app.registry.try_default_agent().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Default ACP agent is unavailable".to_owned(),
+            )
+        })?;
+        Ok((catalog.default, handle))
+    }
+}
+
+pub(crate) async fn persist_fork_metadata(
+    state: &RouterState,
+    session_id: &str,
+    parent_sid: &str,
+    agent_id: &str,
+    cwd: &str,
+    title: &str,
+) {
+    if let Some(db) = state.db().await {
+        if let Err(err) = db
+            .upsert_meta(session_id, None, None, Some(title), Some(cwd))
+            .await
+        {
+            warn!(session_id = %session_id, error = %err, "Failed saving forked session metadata");
+        }
+        let _ = db.record_session_agent(session_id, agent_id).await;
+        if let Err(err) = record_session_lineage(db.pool(), session_id, parent_sid, "fork").await {
+            warn!(session_id = %session_id, error = %err, "Failed persisting session lineage edge");
+        }
+    }
+    crate::catalog_rev::bump_and_broadcast_session_created(
+        state.app.registry.catalog_rev(),
+        &state.phone_action_tx,
+        agent_id,
+        session_id,
+        Some(cwd),
+        Some(title),
+    );
+}
+
+pub(crate) async fn cancel_session_if_needed(
+    state: &RouterState,
+    sid: &str,
+    explicit_agent: Option<&str>,
+    already_cancelled_sid: Option<&str>,
+    require_active_turn: bool,
+) -> bool {
+    if already_cancelled_sid == Some(sid) {
+        return true;
+    }
+    let active_agent = state
+        .app
+        .registry
+        .active_turns()
+        .into_iter()
+        .find(|t| t.session_id == sid)
+        .map(|t| t.agent_id);
+    if require_active_turn && active_agent.is_none() {
+        return false;
+    }
+    let handle = match explicit_agent.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => state.app.registry.get_running(id),
+        None => active_agent
+            .as_deref()
+            .and_then(|id| state.app.registry.get_running(id))
+            .or_else(|| state.app.registry.try_default_agent()),
+    };
+    let Some(agent) = handle else {
+        return false;
+    };
+    let preempt_gen = agent.preempt_session(sid);
+    agent.send_cancel_if_preempt_gen(sid, preempt_gen).await
 }

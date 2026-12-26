@@ -111,8 +111,9 @@ private fun RedstartTopBarActions(
     onOpenPrivateShellTab: (String?) -> Unit,
     onToggleWorkspace: () -> Unit,
 ) {
-    if (state.isConnected || state.attentionInbox.counts.total > 0 || state.fleet.inboxTotalCount > 0) {
-        TopBarAttentionButton(counts = state.attentionInbox.counts, onClick = onOpenAttention)
+    val topBarCounts = effectiveTopBarAttentionCounts(state.attentionInbox.counts, state.fleet)
+    if (state.isConnected || topBarCounts.total > 0) {
+        TopBarAttentionButton(counts = topBarCounts, onClick = onOpenAttention)
     }
     if (state.isConnected || state.usedTokens != null || state.sessionUsage != null) {
         TopBarContextRingButton(

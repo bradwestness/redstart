@@ -11,18 +11,25 @@ import {
 } from '@rs/agent_hub';
 import { makeMockDocument, makeMockEl, withBrowserEnv } from './test_env.ts';
 import { setEnvConfigForTest } from '@rs/dom';
+import {
+  applyCombinedAttentionBadge,
+  hasRemoteOnlyAttention,
+  parseFleetInboxSummary,
+  refreshFleetAttentionBadge,
+  resetFleetAttentionBadgeForTest,
+} from '@rs/fleet_attention_badge';
 import { appHooks } from '@rs/state';
 
-Deno.test('agent_hub builds filter/session partial URLs and recognizes Alt+A shortcut', () => {
+Deno.test('agent_hub builds filter/scope/session partial URLs and recognizes Alt+A shortcut', () => {
   setEnvConfigForTest({ basePrefix: '/acp', token: '' });
   try {
     assertStrictEqual(
       buildAgentHubPartialUrl('dag', 'sess-1'),
-      '/acp/partials/agent-hub?filter=dag&session_id=sess-1',
+      '/acp/partials/agent-hub?filter=dag&scope=all&session_id=sess-1',
     );
     assertStrictEqual(
-      buildAgentHubPartialUrl('all', null),
-      '/acp/partials/agent-hub?filter=all',
+      buildAgentHubPartialUrl('all', null, 'local'),
+      '/acp/partials/agent-hub?filter=all&scope=local',
     );
     assertStrictEqual(
       isAgentHubShortcut({
@@ -100,18 +107,140 @@ Deno.test('agent_hub dispatches jump, fork, wake-dag, rewind-retry, and cancel a
     assert(await handleAgentHubAction('wake-dag', { runId: 'run-7' }));
     assert(await handleAgentHubAction('rewind-retry', { runId: 'run-8' }));
     assert(await handleAgentHubAction('cancel', { runId: 'run-9', sessionId: 's-1' }));
+    assert(await handleAgentHubAction('wake-dag', { runId: 'run-10', hostId: 'peer-gpu' }));
+    assert(await handleAgentHubAction('rewind-retry', { runId: 'run-11', hostId: 'peer-gpu' }));
 
     const urls = calls.map((c) => `${c.method} ${c.url}`);
     assert(urls.includes('POST /api/agent-hub/fork'));
     assert(urls.includes('POST /api/runs/run-7/wake-dag'));
     assert(urls.includes('POST /api/runs/run-8/rewind-retry'));
     assert(urls.includes('POST /api/agent-hub/cancel'));
+    assert(urls.includes('POST /api/agent-hub/run-action'));
   } finally {
     globalThis.fetch = origFetch;
     appHooks.jumpToAgentSession = origJump;
     setEnvConfigForTest(null);
     resetAgentHubForTest();
   }
+});
+
+Deno.test('fleet_attention_badge folds remote blocking items into topbar badge and detects remote-only attention', async () => {
+  resetFleetAttentionBadgeForTest();
+  const badge = makeMockEl('span', 'rs-inbox-badge');
+  const btn = makeMockEl('button', 'rs-inbox-btn');
+  const doc = makeMockDocument({ 'rs-inbox-badge': badge, 'rs-inbox-btn': btn });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          host_count: 2,
+          items: [
+            { is_self: true, kind: 'unread_turn' },
+            { is_self: false, kind: 'permission' },
+            { is_self: false, kind: 'unread_turn' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )) as typeof fetch;
+
+  await withBrowserEnv({ document: doc }, async () => {
+    try {
+      const parsed = parseFleetInboxSummary({
+        host_count: 2,
+        items: [{ is_self: false, kind: 'permission' }],
+      });
+      assertStrictEqual(parsed.remoteTotal, 1);
+      assertStrictEqual(parsed.remoteBlocking, 1);
+
+      applyCombinedAttentionBadge({ total: 0, blocking: 0, unread: 0 });
+      await refreshFleetAttentionBadge(true);
+      assertStrictEqual(badge.hidden, false);
+      assertStrictEqual(badge.textContent, '2');
+      assert(badge.classList.contains('is-blocking'));
+      assert(btn.title.includes('2 hosts'));
+      assertStrictEqual(hasRemoteOnlyAttention(), true);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetFleetAttentionBadgeForTest();
+    }
+  });
+});
+
+Deno.test('fleet_attention_badge deduplicates items and queues trailing forced refresh during in-flight poll', async () => {
+  resetFleetAttentionBadgeForTest();
+  const badge = makeMockEl('span', 'rs-inbox-badge');
+  const btn = makeMockEl('button', 'rs-inbox-btn');
+  const doc = makeMockDocument({ 'rs-inbox-badge': badge, 'rs-inbox-btn': btn });
+  const origFetch = globalThis.fetch;
+
+  let fetchCalls = 0;
+  let resolveFirst!: (resp: Response) => void;
+  globalThis.fetch = (() => {
+    fetchCalls += 1;
+    if (fetchCalls === 1) {
+      return new Promise<Response>((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          host_count: 2,
+          items: [
+            { host_id: 'gpu', id: 'p-1', is_self: false, kind: 'permission' },
+            { host_id: 'gpu', id: 'p-1', is_self: false, kind: 'permission' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+  }) as typeof fetch;
+
+  await withBrowserEnv({ document: doc }, async () => {
+    try {
+      const deduped = parseFleetInboxSummary({
+        host_count: 2,
+        items: [
+          { host_id: 'gpu', id: 'perm-1', is_self: false, kind: 'permission' },
+          { host_id: 'gpu', id: 'perm-1', is_self: false, kind: 'permission' },
+          { host_id: 'gpu', id: 'unread-1', is_self: false, kind: 'unread_turn' },
+        ],
+      });
+      assertStrictEqual(deduped.remoteTotal, 2);
+      assertStrictEqual(deduped.remoteBlocking, 1);
+      assertStrictEqual(deduped.remoteUnread, 1);
+
+      applyCombinedAttentionBadge({ total: 0, blocking: 0, unread: 0 });
+      const firstPromise = refreshFleetAttentionBadge(true);
+      // Forced refresh while poll #1 is in flight must queue a trailing fetch instead of dropping.
+      const forcedWhileInFlight = refreshFleetAttentionBadge(true);
+      assertStrictEqual(fetchCalls, 1);
+
+      resolveFirst(
+        new Response(
+          JSON.stringify({
+            host_count: 2,
+            items: [
+              { host_id: 'gpu', id: 'stale-1', is_self: false, kind: 'permission' },
+              { host_id: 'gpu', id: 'stale-2', is_self: false, kind: 'unread_turn' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      const summary = await forcedWhileInFlight;
+      await firstPromise;
+      assertStrictEqual(fetchCalls, 2);
+      assertStrictEqual(summary.remoteTotal, 1);
+      assertStrictEqual(summary.remoteBlocking, 1);
+      assertStrictEqual(badge.textContent, '1');
+    } finally {
+      globalThis.fetch = origFetch;
+      resetFleetAttentionBadgeForTest();
+    }
+  });
 });
 
 Deno.test('agent_hub fences stale fork completion after modal close or jump and deduplicates submits', async () => {

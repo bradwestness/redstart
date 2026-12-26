@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::rail::allocate_semantic_rails;
 use super::{
     AGENT_HUB_PALETTE, AgentHubCounts, AgentHubFilter, AgentHubNode, AgentHubNodeInput,
-    AgentHubSnapshot, MAX_AGENT_HUB_BADGE_CHARS, MAX_AGENT_HUB_NODES, MAX_AGENT_HUB_TITLE_CHARS,
-    sanitize_hub_text,
+    AgentHubSnapshot, MAX_AGENT_HUB_BADGE_CHARS, MAX_AGENT_HUB_NODE_ID_CHARS, MAX_AGENT_HUB_NODES,
+    MAX_AGENT_HUB_TITLE_CHARS, sanitize_hub_text,
 };
 
 /// Deduplicates, cycle-breaks, orders topologically (active trees first, parents above children),
@@ -17,7 +17,7 @@ pub fn build_agent_hub_snapshot(
 ) -> AgentHubSnapshot {
     let mut by_id: BTreeMap<String, AgentHubNodeInput> = BTreeMap::new();
     for mut item in inputs {
-        let Some(clean_id) = sanitize_hub_text(&item.node_id, 128) else {
+        let Some(clean_id) = sanitize_hub_text(&item.node_id, MAX_AGENT_HUB_NODE_ID_CHARS) else {
             continue;
         };
         item.node_id.clone_from(&clean_id);
@@ -35,10 +35,18 @@ pub fn build_agent_hub_snapshot(
             .agent_id
             .as_deref()
             .and_then(|s| sanitize_hub_text(s, MAX_AGENT_HUB_BADGE_CHARS));
+        item.host_id = item
+            .host_id
+            .as_deref()
+            .and_then(|s| sanitize_hub_text(s, 128));
+        item.host_name = item
+            .host_name
+            .as_deref()
+            .and_then(|s| sanitize_hub_text(s, MAX_AGENT_HUB_BADGE_CHARS));
         item.parent_ids = item
             .parent_ids
             .into_iter()
-            .filter_map(|p| sanitize_hub_text(&p, 128))
+            .filter_map(|p| sanitize_hub_text(&p, MAX_AGENT_HUB_NODE_ID_CHARS))
             .filter(|p| p != &clean_id)
             .collect();
 
@@ -99,6 +107,8 @@ pub fn build_agent_hub_snapshot(
         palette: AGENT_HUB_PALETTE.iter().map(|&s| s.to_owned()).collect(),
         counts,
         nodes,
+        host_count: 1,
+        reachable_hosts: 1,
     }
 }
 
@@ -148,8 +158,10 @@ pub fn filter_agent_hub_snapshot(
         .map(node_to_input)
         .collect();
     let mut rebuilt = build_agent_hub_snapshot(filtered_inputs, snapshot.generated_at_ms);
-    // Preserve full-snapshot summary counts so filter badges stay stable while switching tabs.
+    // Preserve full-snapshot summary counts and fleet host counts while switching tabs.
     rebuilt.counts = snapshot.counts;
+    rebuilt.host_count = snapshot.host_count;
+    rebuilt.reachable_hosts = snapshot.reachable_hosts;
     rebuilt
 }
 
@@ -165,6 +177,9 @@ fn node_to_input(n: &AgentHubNode) -> AgentHubNodeInput {
         session_id: n.session_id.clone(),
         run_id: n.run_id.clone(),
         host_id: n.host_id.clone(),
+        host_name: n.host_name.clone(),
+        host_web_url: n.host_web_url.clone(),
+        host_ws_url: n.host_ws_url.clone(),
         cwd: n.cwd.clone(),
         role: n.role.clone(),
         updated_at: n.updated_at,

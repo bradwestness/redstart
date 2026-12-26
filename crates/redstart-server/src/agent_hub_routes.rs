@@ -5,17 +5,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json};
 use axum::routing::{get, post};
 use redstart_protocol::agent_hub::{AgentHubFilter, sanitize_hub_text};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::warn;
 
-use crate::agent_hub::collect_agent_hub_snapshot;
+use crate::agent_hub::{cancel_session_if_needed, persist_fork_metadata, resolve_fork_agent};
 use crate::auth::{CapabilitySet, RequestAuth};
-use crate::db_session_lineage::record_session_lineage;
+use crate::fleet_agent_hub::{
+    AgentHubScope, HubRunActionRequest, collect_fleet_agent_hub_snapshot, effective_fleet_hop,
+    hub_run_action_handler, maybe_forward_hub_post,
+};
+use crate::fleet_aggregate::effective_self_identity;
 use crate::prompt_queue_drain_guard::try_track_drain_dispatch;
 use crate::prompt_queue_store::{
     EnqueueError, EnqueuePromptInput, MAX_QUEUED_GLOBAL, MAX_QUEUED_PER_SESSION, build_queue_label,
@@ -33,7 +37,11 @@ const AGENT_HUB_BODY_LIMIT: usize = 32 * 1024;
 const MAX_STEER_TEXT_BYTES: usize = 16 * 1024;
 static FORK_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Deserialize)]
+fn json_err(status: StatusCode, msg: impl Into<String>) -> axum::response::Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 struct ForkSessionRequest {
     session_id: String,
     #[serde(default)]
@@ -42,9 +50,11 @@ struct ForkSessionRequest {
     cwd: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct SteerSessionRequest {
     session_id: String,
     #[serde(default)]
@@ -52,10 +62,12 @@ struct SteerSessionRequest {
     #[serde(default)]
     cwd: Option<String>,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_id: Option<String>,
 }
 
 #[allow(clippy::struct_field_names)]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct CancelTargetRequest {
     #[serde(default)]
     session_id: Option<String>,
@@ -63,6 +75,8 @@ struct CancelTargetRequest {
     run_id: Option<String>,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_id: Option<String>,
 }
 
 /// Returns Axum routes for `/api/agent-hub*` and `/partials/agent-hub` (mirrored under `/acp`).
@@ -72,6 +86,7 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/fork", post(fork_session_handler))
         .route("/steer", post(steer_session_handler))
         .route("/cancel", post(cancel_target_handler))
+        .route("/run-action", post(post_hub_run_action_handler))
         .layer(DefaultBodyLimit::max(AGENT_HUB_BODY_LIMIT));
 
     Router::new()
@@ -81,87 +96,117 @@ pub(crate) fn routes() -> Router<RouterState> {
         .route("/acp/partials/agent-hub", get(agent_hub_partial_handler))
 }
 
-async fn get_agent_hub_handler(
-    State(state): State<RouterState>,
-    RequestAuth(auth): RequestAuth,
-    Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
-    if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
-        return err.into_response();
-    }
+async fn load_hub_snapshot_for_request(
+    state: &RouterState,
+    auth: &crate::auth::AuthPrincipal,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Result<
+    (
+        redstart_protocol::agent_hub::AgentHubSnapshot,
+        AgentHubFilter,
+        AgentHubScope,
+    ),
+    axum::response::Response,
+> {
     let filter = AgentHubFilter::parse_lossy(query.get("filter").map(String::as_str));
+    let scope = AgentHubScope::parse_lossy(query.get("scope").map(String::as_str));
+    let hop = effective_fleet_hop(headers, query);
+    let required = if scope == AgentHubScope::All && hop == 0 {
+        CapabilitySet::SESSIONS.union(CapabilitySet::FLEET_READ)
+    } else {
+        CapabilitySet::SESSIONS
+    };
+    if let Err(err) = auth.require_json(required) {
+        return Err(err.into_response());
+    }
     let cwd = query
         .get("cwd")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
-    let snap = collect_agent_hub_snapshot(&state, filter, cwd).await;
-    Json(snap).into_response()
+    let snap = collect_fleet_agent_hub_snapshot(state, filter, cwd, scope, hop).await;
+    Ok((snap, filter, scope))
+}
+
+async fn get_agent_hub_handler(
+    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    match load_hub_snapshot_for_request(&state, &auth, &headers, &query).await {
+        Ok((snap, _, _)) => Json(snap).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 async fn agent_hub_partial_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
-        return err.into_response();
-    }
-    let filter = AgentHubFilter::parse_lossy(query.get("filter").map(String::as_str));
-    let cwd = query
-        .get("cwd")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty());
+    let (snap, filter, scope) =
+        match load_hub_snapshot_for_request(&state, &auth, &headers, &query).await {
+            Ok(res) => res,
+            Err(resp) => return resp,
+        };
     let active_sid = query
         .get("session_id")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty());
-    let snap = collect_agent_hub_snapshot(&state, filter, cwd).await;
-    render_agent_hub_partial(&snap, filter, active_sid).into_response()
+    let self_host_id = effective_self_identity(&state).host_id;
+    render_agent_hub_partial(&snap, filter, scope.as_str(), &self_host_id, active_sid)
+        .into_response()
 }
 
-fn resolve_fork_agent(
-    state: &RouterState,
-    req_agent: Option<&str>,
-    meta_agent: Option<&str>,
-) -> Result<(String, crate::agent::AgentHandle), (StatusCode, String)> {
-    let catalog = state.app.registry.list_agents();
-    let requested = req_agent
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(meta_agent);
-    if let Some(id) = requested {
-        let handle = state
-            .app
-            .registry
-            .get_or_spawn(id)
-            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown ACP agent `{id}`")))?;
-        Ok((id.to_owned(), handle))
-    } else {
-        let handle = state.app.registry.try_default_agent().ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Default ACP agent is unavailable".to_owned(),
-            )
-        })?;
-        Ok((catalog.default, handle))
+async fn post_hub_run_action_handler(
+    State(state): State<RouterState>,
+    RequestAuth(auth): RequestAuth,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<HubRunActionRequest>,
+) -> impl IntoResponse {
+    if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
+        return err.into_response();
     }
+    hub_run_action_handler(&state, &auth, &headers, &query, &req).await
 }
 
 async fn fork_session_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
-    Json(req): Json<ForkSessionRequest>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(mut req): Json<ForkSessionRequest>,
 ) -> impl IntoResponse {
     if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
         return err.into_response();
     }
+    let target_host = req.host_id.take();
+    if let Some(resp) = maybe_forward_hub_post(
+        &state,
+        &auth,
+        &headers,
+        &query,
+        target_host.as_deref(),
+        "/api/agent-hub/fork",
+        &req,
+    )
+    .await
+    {
+        return resp;
+    }
+    execute_local_fork(&state, &req).await
+}
+
+async fn execute_local_fork(
+    state: &RouterState,
+    req: &ForkSessionRequest,
+) -> axum::response::Response {
     let parent_sid = req.session_id.trim();
     if parent_sid.is_empty() || parent_sid.len() > 128 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "valid session_id is required" })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "valid session_id is required");
     }
     let db_meta = if let Some(db) = state.db().await {
         db.list_meta()
@@ -181,18 +226,16 @@ async fn fork_session_handler(
         .or_else(|| db_meta.as_ref().and_then(|m| m.cwd.as_deref()));
     let cwd = match resolve_session_create_cwd(requested_cwd, &fallback_cwd) {
         Ok(c) => c,
-        Err(msg) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
-        }
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
     };
 
     let (agent_id, agent_handle) = match resolve_fork_agent(
-        &state,
+        state,
         req.agent_id.as_deref(),
         db_meta.as_ref().and_then(|m| m.agent_id.as_deref()),
     ) {
         Ok(resolved) => resolved,
-        Err((status, msg)) => return (status, Json(json!({ "error": msg }))).into_response(),
+        Err((status, msg)) => return json_err(status, msg),
     };
 
     let seq = FORK_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -208,11 +251,10 @@ async fn fork_session_handler(
     {
         Ok(p) => p,
         Err(err) => {
-            return (
+            return json_err(
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("failed forking session: {err}") })),
-            )
-                .into_response();
+                format!("failed forking session: {err}"),
+            );
         }
     };
     agent_handle.note_user_session_created(&prepared.session_id);
@@ -230,7 +272,7 @@ async fn fork_session_handler(
             format!("Fork of {base}")
         });
     persist_fork_metadata(
-        &state,
+        state,
         &prepared.session_id,
         parent_sid,
         &agent_id,
@@ -249,59 +291,47 @@ async fn fork_session_handler(
     .into_response()
 }
 
-async fn persist_fork_metadata(
-    state: &RouterState,
-    session_id: &str,
-    parent_sid: &str,
-    agent_id: &str,
-    cwd: &str,
-    title: &str,
-) {
-    if let Some(db) = state.db().await {
-        if let Err(err) = db
-            .upsert_meta(session_id, None, None, Some(title), Some(cwd))
-            .await
-        {
-            warn!(session_id = %session_id, error = %err, "Failed saving forked session metadata");
-        }
-        let _ = db.record_session_agent(session_id, agent_id).await;
-        if let Err(err) = record_session_lineage(db.pool(), session_id, parent_sid, "fork").await {
-            warn!(session_id = %session_id, error = %err, "Failed persisting session lineage edge");
-        }
-    }
-    crate::catalog_rev::bump_and_broadcast_session_created(
-        state.app.registry.catalog_rev(),
-        &state.phone_action_tx,
-        agent_id,
-        session_id,
-        Some(cwd),
-        Some(title),
-    );
-}
-
 async fn steer_session_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
-    Json(req): Json<SteerSessionRequest>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(mut req): Json<SteerSessionRequest>,
 ) -> impl IntoResponse {
     if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
         return err.into_response();
     }
+    let target_host = req.host_id.take();
+    if let Some(resp) = maybe_forward_hub_post(
+        &state,
+        &auth,
+        &headers,
+        &query,
+        target_host.as_deref(),
+        "/api/agent-hub/steer",
+        &req,
+    )
+    .await
+    {
+        return resp;
+    }
+    execute_local_steer(&state, &req).await
+}
+
+async fn execute_local_steer(
+    state: &RouterState,
+    req: &SteerSessionRequest,
+) -> axum::response::Response {
     let sid = req.session_id.trim();
     let text = req.text.trim();
     if sid.is_empty() || sid.len() > 128 || text.is_empty() || text.len() > MAX_STEER_TEXT_BYTES {
-        return (
+        return json_err(
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "session_id and non-empty text (<= 16 KiB) required" })),
-        )
-            .into_response();
+            "session_id and non-empty text (<= 16 KiB) required",
+        );
     }
     let Some(db) = state.db().await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "database unavailable" })),
-        )
-            .into_response();
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "database unavailable");
     };
     let agent_id = req
         .agent_id
@@ -329,26 +359,14 @@ async fn steer_session_handler(
         {
             Ok(rec) => rec,
             Err(EnqueueError::SessionLimitReached | EnqueueError::GlobalLimitReached) => {
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(json!({ "error": "Prompt queue limit reached" })),
-                )
-                    .into_response();
+                return json_err(StatusCode::TOO_MANY_REQUESTS, "Prompt queue limit reached");
             }
             Err(EnqueueError::PayloadTooLarge) => {
-                return (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(json!({ "error": "Prompt payload too large" })),
-                )
-                    .into_response();
+                return json_err(StatusCode::PAYLOAD_TOO_LARGE, "Prompt payload too large");
             }
             Err(EnqueueError::Db(err)) => {
                 warn!(error = %err, "Failed enqueueing agent-hub steer prompt");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "database error" })),
-                )
-                    .into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "database error");
             }
         };
 
@@ -381,10 +399,26 @@ async fn steer_session_handler(
 async fn cancel_target_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
-    Json(req): Json<CancelTargetRequest>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(mut req): Json<CancelTargetRequest>,
 ) -> impl IntoResponse {
     if let Err(err) = auth.require_json(CapabilitySet::SESSIONS) {
         return err.into_response();
+    }
+    let target_host = req.host_id.take();
+    if let Some(resp) = maybe_forward_hub_post(
+        &state,
+        &auth,
+        &headers,
+        &query,
+        target_host.as_deref(),
+        "/api/agent-hub/cancel",
+        &req,
+    )
+    .await
+    {
+        return resp;
     }
     let run_id = req
         .run_id
@@ -397,11 +431,7 @@ async fn cancel_target_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if run_id.is_none() && session_id.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "run_id or session_id is required" })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "run_id or session_id is required");
     }
     let mut cancelled_run = false;
     let mut already_cancelled_sid: Option<String> = None;
@@ -456,38 +486,4 @@ async fn cancel_target_handler(
         "cancelled_session": cancelled_session,
     }))
     .into_response()
-}
-
-async fn cancel_session_if_needed(
-    state: &RouterState,
-    sid: &str,
-    explicit_agent: Option<&str>,
-    already_cancelled_sid: Option<&str>,
-    require_active_turn: bool,
-) -> bool {
-    if already_cancelled_sid == Some(sid) {
-        return true;
-    }
-    let active_agent = state
-        .app
-        .registry
-        .active_turns()
-        .into_iter()
-        .find(|t| t.session_id == sid)
-        .map(|t| t.agent_id);
-    if require_active_turn && active_agent.is_none() {
-        return false;
-    }
-    let handle = match explicit_agent.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(id) => state.app.registry.get_running(id),
-        None => active_agent
-            .as_deref()
-            .and_then(|id| state.app.registry.get_running(id))
-            .or_else(|| state.app.registry.try_default_agent()),
-    };
-    let Some(agent) = handle else {
-        return false;
-    };
-    let preempt_gen = agent.preempt_session(sid);
-    agent.send_cancel_if_preempt_gen(sid, preempt_gen).await
 }

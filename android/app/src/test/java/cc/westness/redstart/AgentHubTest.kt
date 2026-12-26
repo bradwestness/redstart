@@ -6,13 +6,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.redstart_core.CoreAgentHubActions
 import uniffi.redstart_core.CoreAgentHubCounts
+import uniffi.redstart_core.CoreAgentHubNode
 import uniffi.redstart_core.CoreAgentHubSnapshot
 import uniffi.redstart_core.CoreRailNode
 import uniffi.redstart_core.CoreRailNodeKind
 import uniffi.redstart_core.CoreRailTrack
 import uniffi.redstart_core.CoreRailTrackKind
 import uniffi.redstart_core.CoreSemanticRailRow
+import uniffi.redstart_core.ServerHandshakeEventInfo
 
 class AgentHubTest {
     @Test
@@ -42,6 +45,8 @@ class AgentHubTest {
                 dagRuns = 3u,
             ),
             nodes = emptyList(),
+            hostCount = 2u,
+            reachableHosts = 2u,
         )
         assertEquals(6, agentHubFilterCount(snap, AgentHubFilterTab.ALL))
         assertEquals(3, agentHubFilterCount(snap, AgentHubFilterTab.ACTIVE))
@@ -78,12 +83,16 @@ class AgentHubTest {
             palette = listOf("#f05a28"),
             counts = CoreAgentHubCounts(2u, 1u, 1u, 0u, 0u, 2u),
             nodes = emptyList(),
+            hostCount = 2u,
+            reachableHosts = 2u,
         )
         val allSnap = CoreAgentHubSnapshot(
             generatedAtMs = 1L,
             palette = listOf("#f05a28"),
             counts = CoreAgentHubCounts(6u, 3u, 1u, 1u, 2u, 3u),
             nodes = emptyList(),
+            hostCount = 2u,
+            reachableHosts = 2u,
         )
 
         val (s1, seq1) = AgentHubSheetUiState().startReload(AgentHubFilterTab.ALL)
@@ -132,5 +141,125 @@ class AgentHubTest {
         val dismissed = navState.invalidatePending()
         assertFalse(dismissed.navEpoch == epoch1)
         assertFalse(dismissed.loading)
+    }
+
+    @Test
+    fun `effectiveTopBarAttentionCounts merges remote fleet blocking and unread items`() {
+        val local = AttentionCountsUi(total = 1, unreadTurns = 1)
+        val remotePerm = FleetAttentionItemUi(
+            hostId = "peer-gpu",
+            hostName = "gpu-box",
+            hostWebUrl = "https://gpu-box.ts.net",
+            hostWsUrl = "wss://gpu-box.ts.net/acp",
+            isSelf = false,
+            item = AttentionItemUi(
+                id = "perm-1",
+                kind = AttentionKind.PERMISSION,
+                priority = 1,
+                agentId = "claude",
+                agentLabel = "Claude",
+                sessionId = "s-9",
+                sessionTitle = "GPU train",
+                cwd = "/srv/ml",
+                scheduleName = null,
+                summary = "Approve bash",
+                status = null,
+                createdAtMs = 1L,
+            ),
+        )
+        val selfDup = remotePerm.copy(hostId = "self", isSelf = true)
+        val combined = effectiveTopBarAttentionCounts(
+            local = local,
+            fleet = FleetUiState(inboxItems = listOf(selfDup, remotePerm, remotePerm)),
+        )
+        assertEquals(2, combined.total)
+        assertEquals(1, combined.permissions)
+        assertEquals(1, combined.unreadTurns)
+        assertEquals(1, combined.blockingCount)
+    }
+
+    @Test
+    fun `resolveAgentHubSelfIdentity recognizes server hostId from handshake, saved profile, and wsUrl`() {
+        val handshake = ServerHandshakeEventInfo(
+            serverVersion = "0.10.0",
+            serverApiVersion = 1u,
+            minClientApiVersion = 1u,
+            clientApiVersion = 1u,
+            minServerApiVersion = 1u,
+            capabilities = listOf("version_handshake"),
+            hostOs = "linux",
+            hostId = "srv-uuid-local",
+            hostName = "workstation",
+            tailnetDnsName = "workstation.ts.net",
+            legacyUnversioned = false,
+            supportsSelfUpdate = false,
+            compatibility = uniffi.redstart_core.ServerCompatibilityKind.COMPATIBLE,
+            message = null,
+        )
+        val stateWithHandshake = RedstartUiState(
+            activeHostId = "profile-local-uuid",
+            url = "wss://workstation.ts.net/acp",
+            serverHandshake = handshake,
+            savedHosts = listOf(
+                SavedHostProfile(
+                    id = "profile-local-uuid",
+                    serverHostId = "srv-uuid-saved",
+                    name = "workstation",
+                    baseUrl = "wss://workstation.ts.net/acp",
+                    defaultCwd = ".",
+                ),
+            ),
+        )
+        val selfId = resolveAgentHubSelfIdentity(stateWithHandshake)
+        assertEquals("srv-uuid-local", selfId.activeServerHostId)
+
+        val localNode = CoreAgentHubNode(
+            nodeId = "session:s-1",
+            parentIds = emptyList(),
+            kind = "session",
+            status = "active_turn",
+            title = "Local Session",
+            subtitle = null,
+            agentId = "agy",
+            sessionId = "s-1",
+            runId = null,
+            hostId = "srv-uuid-local",
+            hostName = "workstation",
+            hostWebUrl = "https://workstation.ts.net",
+            hostWsUrl = "ws://127.0.0.1:8787/acp",
+            cwd = "/repo",
+            role = null,
+            updatedAt = 100L,
+            depth = 0u,
+            telemetry = null,
+            actions = CoreAgentHubActions(true, true, true, false, false, true),
+            rail = CoreSemanticRailRow(
+                lanes = 1,
+                node = CoreRailNode(0, 0, CoreRailNodeKind.ROOT),
+                tracks = emptyList(),
+            ),
+        )
+        assertTrue(selfId.isSelfNode(localNode.hostId, localNode.hostWsUrl))
+        assertNull(selfId.remoteHostIdFor(localNode))
+
+        // Remote peer node must be classified as remote.
+        val remoteNode = localNode.copy(
+            nodeId = "peer:mesh-gpu:session:s-2",
+            hostId = "mesh-gpu",
+            hostName = "gpu-box",
+            hostWsUrl = "wss://gpu-box.ts.net/acp",
+            hostWebUrl = "https://gpu-box.ts.net",
+        )
+        assertFalse(selfId.isSelfNode(remoteNode.hostId, remoteNode.hostWsUrl))
+        assertEquals("mesh-gpu", selfId.remoteHostIdFor(remoteNode))
+
+        // Fallback to SavedHostProfile.serverHostId and same-host wsUrl when handshake is absent.
+        val stateNoHandshake = stateWithHandshake.copy(serverHandshake = null)
+        val fallbackId = resolveAgentHubSelfIdentity(stateNoHandshake)
+        assertEquals("srv-uuid-saved", fallbackId.activeServerHostId)
+        assertTrue(fallbackId.isSelfNode("srv-uuid-saved", null))
+        assertTrue(fallbackId.isSelfNode("unknown-id", "wss://workstation.ts.net/acp/agy"))
+        assertTrue(fallbackId.isSelfNode("self", null))
+        assertFalse(fallbackId.isSelfNode("mesh-gpu", "wss://gpu-box.ts.net/acp"))
     }
 }

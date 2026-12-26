@@ -58,6 +58,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "elicitation_card",
     "external_cli_banner",
     "fleet",
+    "fleet_attention_badge",
     "fleet_matrix",
     "fleet_ops",
     "fleet_update",

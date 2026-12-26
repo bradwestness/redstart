@@ -305,10 +305,7 @@ fun RedstartApp(
                                 nudgeController.markUsed(NudgeId.GIT_ACTIONS)
                                 modals.openWorkspace(0)
                             },
-                            onOpenAttention = {
-                                vm.refreshAttentionInbox()
-                                modals.showAttentionSheet = true
-                            },
+                            onOpenAttention = { openTopBarAttentionInbox(state, vm, modals) },
                             onToggleUsage = { modals.showUsageSheet = !modals.showUsageSheet },
                             onToggleVoiceReplies = vm::toggleVoiceReplies,
                             onOpenAgentHub = {
@@ -339,10 +336,7 @@ fun RedstartApp(
                             vm = vm,
                             showTailscaleCard = showTailscaleCard,
                             unifiedSnapshot = modals.unifiedSnapshot,
-                            onOpenAttention = {
-                                vm.refreshAttentionInbox()
-                                modals.showAttentionSheet = true
-                            },
+                            onOpenAttention = { openTopBarAttentionInbox(state, vm, modals) },
                             onOpenPrivateShellTab = { modals.openPrivateShell(cwd = state.cwd, sessionId = it) },
                             onOpenVirtualBrowser = modals::openVirtualBrowser,
                         )

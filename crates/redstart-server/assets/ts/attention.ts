@@ -1,8 +1,8 @@
 /** Unified cross-agent Needs Attention Inbox UI wiring (HTMX partial refresh, popover, jump). */
 import { $, getBasePrefix, getDefaultCwd } from '@rs/dom';
+import { applyCombinedAttentionBadge, refreshFleetAttentionBadge } from '@rs/fleet_attention_badge';
 import * as ps from '@rs/panel_store';
 import { appHooks, showTransientNotice, state } from '@rs/state';
-import { setCrossAgentAttentionCounts } from '@rs/tab_status';
 import type { SessionRecord } from '@rs/types';
 
 interface HtmxGlobal {
@@ -150,13 +150,8 @@ export function parseAttentionSummaryDataset(
 export function syncAttentionSummaryFromDom(): void {
   const summaryEl = $('rs-attention-summary');
   const summary = parseAttentionSummaryDataset(summaryEl);
-  setCrossAgentAttentionCounts({ blocking: summary.blocking, unread: summary.unread });
-  const btn = $('rs-inbox-btn');
-  if (btn) {
-    btn.classList.toggle('has-blocking', summary.blocking > 0);
-    btn.classList.toggle('has-unread', summary.blocking === 0 && summary.unread > 0);
-    btn.title = summary.total > 0 ? `Needs attention (${summary.total})` : 'Needs attention inbox';
-  }
+  applyCombinedAttentionBadge(summary);
+  void refreshFleetAttentionBadge(false);
   const feedback = (summaryEl?.dataset.feedback || '').trim();
   if (feedback && summaryEl) {
     ps.dispatchPanelAction({ type: 'attention_feedback_set', hasFeedback: true });

@@ -237,6 +237,9 @@ pub(crate) fn append_run_and_dag_nodes(
             session_id: has_real_sid.then(|| run.session_id.clone()),
             run_id: Some(run.run_id.clone()),
             host_id: child_meta.and_then(|c| c.host_id.clone()),
+            host_name: None,
+            host_web_url: None,
+            host_ws_url: None,
             cwd: Some(run.cwd.clone()),
             role: child_meta.and_then(|c| c.role.clone()),
             updated_at: run.updated_at,
@@ -280,6 +283,13 @@ fn append_remote_dag_children(
             .and_then(|s| sanitize_hub_text(s, 140))
             .or_else(|| child.role.as_deref().and_then(|r| sanitize_hub_text(r, 64)))
             .unwrap_or_else(|| compact_id(&child.child_id));
+        let can_cancel = child.host_id.is_some()
+            && matches!(
+                status,
+                AgentHubNodeStatus::Running
+                    | AgentHubNodeStatus::Parked
+                    | AgentHubNodeStatus::WaitingChildren
+            );
         out.push(AgentHubNodeInput {
             node_id: format!("run:{}", child.child_id),
             parent_ids: vec![format!("run:{}", child.parent_run_id)],
@@ -294,11 +304,17 @@ fn append_remote_dag_children(
             session_id: None,
             run_id: Some(child.child_id.clone()),
             host_id: child.host_id.clone(),
+            host_name: None,
+            host_web_url: None,
+            host_ws_url: None,
             cwd: child.worktree_path.clone(),
             role: child.role.clone(),
             updated_at: child.updated_at,
             telemetry: None,
-            actions: AgentHubAvailableActions::default(),
+            actions: AgentHubAvailableActions {
+                can_cancel,
+                ..AgentHubAvailableActions::default()
+            },
         });
     }
 }
