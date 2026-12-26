@@ -161,15 +161,10 @@ private fun UsageSheetHost(
     )
     val quotaUrl = state.url.trim()
     val quotaToken = state.token
-    val onFetchQuota: (suspend (String?, Boolean) -> AgentQuotaSnapshotUi?)? = remember(quotaUrl, quotaToken) {
+    val onFetchQuota: (suspend (String?, Boolean, String?) -> AgentQuotaSnapshotUi?)? = remember(quotaUrl, quotaToken) {
         if (quotaUrl.isNotBlank()) {
-            { agentId, forceRefresh ->
-                AgentQuotaClient.fetch(
-                    wsUrl = quotaUrl,
-                    token = quotaToken,
-                    agentId = agentId,
-                    forceRefresh = forceRefresh,
-                )
+            { agentId, forceRefresh, scope ->
+                AgentQuotaClient.fetch(quotaUrl, quotaToken, agentId, forceRefresh, scope)
             }
         } else {
             null

@@ -316,9 +316,8 @@ pub(crate) fn probe_codex_from_dir(spec: &AgentSpec, sessions_dir: &Path) -> Age
                     plan_type,
                     description,
                     groups,
-                    error: None,
                     fetched_at: now,
-                    cached: false,
+                    ..AgentQuotaEntry::default()
                 };
             }
         }
@@ -328,12 +327,9 @@ pub(crate) fn probe_codex_from_dir(spec: &AgentSpec, sessions_dir: &Path) -> Age
         label: spec.label.clone(),
         status: "unavailable".to_owned(),
         source: "local:codex_sessions".to_owned(),
-        plan_type: None,
         description: Some("No local Codex session rate-limit logs found yet.".to_owned()),
-        groups: Vec::new(),
-        error: None,
         fetched_at: now,
-        cached: false,
+        ..AgentQuotaEntry::default()
     }
 }
 

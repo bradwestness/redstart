@@ -51,7 +51,10 @@ fn parses_agent_quota_and_host_stats_accurately() {
     })
     .to_string();
     let quota = core_parse_agent_quota(&quota_raw).expect("quota");
+    assert_eq!(quota.host_count, 1);
     assert_eq!(quota.agents.len(), 1);
+    assert_eq!(quota.agents[0].host_id, None);
+    assert_eq!(quota.agents[0].host_name, None);
     let b0 = &quota.agents[0].groups[0].buckets[0];
     assert_eq!(b0.used_fraction, Some(0.25));
     assert_eq!(b0.remaining_fraction, Some(0.75));
@@ -62,6 +65,14 @@ fn parses_agent_quota_and_host_stats_accurately() {
     let b2 = &quota.agents[0].groups[0].buckets[2];
     assert_eq!(b2.remaining_fraction, Some(1.0));
     assert_eq!(b2.used_fraction, Some(0.0));
+
+    let fleet_quota = core_parse_agent_quota(
+        r#"{"fetched_at":1796600000,"host_count":3,"agents":[{"agent_id":"agy","label":"Antigravity","status":"ok","source":"cli:agy","host_id":"host-gpu","host_name":"gpu-box","groups":[]}]}"#,
+    )
+    .expect("fleet quota");
+    assert_eq!(fleet_quota.host_count, 3);
+    assert_eq!(fleet_quota.agents[0].host_id.as_deref(), Some("host-gpu"));
+    assert_eq!(fleet_quota.agents[0].host_name.as_deref(), Some("gpu-box"));
 
     let stats_raw = json!({
         "hostname": "bazzite",
@@ -111,7 +122,14 @@ fn quota_fetch_cancels_promptly_via_core_cancel_token() {
         cancel_bg.cancel();
     });
     let started = Instant::now();
-    let res = core_fetch_agent_quota(&ws_url, None, Some("agy".to_owned()), false, Some(cancel));
+    let res = core_fetch_agent_quota(
+        &ws_url,
+        None,
+        Some("agy".to_owned()),
+        false,
+        None,
+        Some(cancel),
+    );
     release.notify_waiters();
     assert!(res.is_none());
     assert!(
@@ -448,7 +466,9 @@ fn audit_regressions_url_safety_html_200_ok_false_and_connection_error_typing() 
     let sched_err = core_run_fleet_schedule(&ws_url, None, "h1", "s1")
         .expect_err("200 OK ok:false must return error");
     assert!(sched_err.to_string().contains("schedule disabled"));
-    assert!(core_fetch_agent_quota(&ws_url, None, None, true, None).is_none());
+    assert!(
+        core_fetch_agent_quota(&ws_url, None, None, true, Some("all".to_owned()), None).is_none()
+    );
     assert_eq!(
         quota_hits.load(Ordering::SeqCst),
         1,

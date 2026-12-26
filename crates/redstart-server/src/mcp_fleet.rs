@@ -26,16 +26,14 @@ const HOST_FORWARDABLE_TOOLS: &[&str] = &[
     "homelab_op",
     "search_sessions",
     "read_session_history",
-];
-
-/// Tools whose schema is augmented with an optional `host` property when returned by `tools/list`.
-const HOST_AUGMENTED_TOOLS: &[&str] = &[
-    "host_stats",
-    "homelab_services",
-    "gpu_processes",
-    "delegate_prompt",
-    "search_sessions",
-    "read_session_history",
+    "list_sessions",
+    "list_agents",
+    "manage_session",
+    "list_schedules",
+    "save_schedule",
+    "delete_schedule",
+    "run_schedule",
+    "agent_quota",
 ];
 
 pub use crate::fleet_sessions_types::parse_fleet_hop;
@@ -99,7 +97,7 @@ pub fn attach_host_param_to_tools(tools: &mut [Value]) {
         let Some(name) = tool.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if !HOST_AUGMENTED_TOOLS.contains(&name) {
+        if !HOST_FORWARDABLE_TOOLS.contains(&name) {
             continue;
         }
         if let Some(props) = tool
@@ -107,7 +105,9 @@ pub fn attach_host_param_to_tools(tools: &mut [Value]) {
             .and_then(|s| s.get_mut("properties"))
             .and_then(Value::as_object_mut)
         {
-            props.insert("host".to_owned(), host_prop.clone());
+            props
+                .entry("host".to_owned())
+                .or_insert_with(|| host_prop.clone());
         }
     }
 }

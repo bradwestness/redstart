@@ -42,11 +42,14 @@ data class AgentQuotaEntryUi(
     val error: String? = null,
     val fetchedAt: Long = 0L,
     val cached: Boolean = false,
+    val hostId: String? = null,
+    val hostName: String? = null,
 )
 
 data class AgentQuotaSnapshotUi(
     val fetchedAt: Long,
     val agents: List<AgentQuotaEntryUi>,
+    val hostCount: Int = 1,
 )
 
 private fun CoreAgentQuotaBucket.toUi(): AgentQuotaBucketUi = AgentQuotaBucketUi(
@@ -76,11 +79,14 @@ private fun CoreAgentQuotaEntry.toUi(): AgentQuotaEntryUi = AgentQuotaEntryUi(
     error = error,
     fetchedAt = fetchedAt,
     cached = cached,
+    hostId = hostId,
+    hostName = hostName,
 )
 
 private fun CoreAgentQuotaSnapshot.toUi(): AgentQuotaSnapshotUi = AgentQuotaSnapshotUi(
     fetchedAt = fetchedAt,
     agents = agents.map(CoreAgentQuotaEntry::toUi),
+    hostCount = hostCount.toInt().coerceAtLeast(1),
 )
 
 /**
@@ -93,6 +99,7 @@ internal object AgentQuotaClient {
         token: String?,
         agentId: String? = null,
         forceRefresh: Boolean = false,
+        scope: String? = null,
     ): AgentQuotaSnapshotUi? = coroutineScope {
         if (wsUrl.isBlank()) return@coroutineScope null
         val cancelToken = CoreCancelToken()
@@ -109,7 +116,7 @@ internal object AgentQuotaClient {
         try {
             val snapshot = withContext(Dispatchers.IO) {
                 ensureActive()
-                coreFetchAgentQuota(wsUrl, token, agentId, forceRefresh, cancelToken)?.toUi()
+                coreFetchAgentQuota(wsUrl, token, agentId, forceRefresh, scope, cancelToken)?.toUi()
             }
             ensureActive()
             snapshot

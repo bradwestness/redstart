@@ -6,17 +6,17 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::DateTime;
 use maud::{Markup, html};
 
-use crate::agent_quota::{
-    AgentQuotaBucket, AgentQuotaEntry, AgentQuotaResponse, collect_agent_quotas,
-};
-use crate::auth::RequestAuth;
+use crate::agent_quota::{AgentQuotaBucket, AgentQuotaEntry, AgentQuotaResponse};
+use crate::auth::{CapabilitySet, RequestAuth};
+use crate::fleet_agent_hub::effective_fleet_hop;
+use crate::fleet_quota::collect_fleet_agent_quotas;
 use crate::server::RouterState;
 use crate::web::{ICON_REFRESH, lucide};
 use crate::web_auth::apply_security_headers;
@@ -57,29 +57,57 @@ fn parse_agent_filter(query: &HashMap<String, String>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+fn parse_scope_all(query: &HashMap<String, String>) -> bool {
+    query
+        .get("scope")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "all" | "fleet"))
+}
+
 async fn agent_quota_json_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let scope_all = parse_scope_all(&query);
+    let hop = effective_fleet_hop(&headers, &query);
+    if scope_all && let Err(err) = auth.require_json(CapabilitySet::FLEET_READ) {
+        return err.into_response();
+    }
+    let can_fleet_read = auth.has(CapabilitySet::FLEET_READ);
     let agent_filter = parse_agent_filter(&query);
     let force_refresh = parse_refresh_flag(&query);
-    let snapshot = collect_agent_quotas(&state.app.registry, agent_filter, force_refresh).await;
+    let snapshot = collect_fleet_agent_quotas(
+        &state,
+        agent_filter,
+        force_refresh,
+        scope_all,
+        hop,
+        can_fleet_read,
+    )
+    .await;
     Json(snapshot).into_response()
 }
 
 async fn agent_quota_partial_handler(
     State(state): State<RouterState>,
     RequestAuth(auth): RequestAuth,
+    headers: HeaderMap,
     uri: Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if !auth.is_authenticated() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let scope_all = parse_scope_all(&query);
+    let hop = effective_fleet_hop(&headers, &query);
+    if scope_all && let Err(err) = auth.require_json(CapabilitySet::FLEET_READ) {
+        return err.into_response();
+    }
+    let can_fleet_read = auth.has(CapabilitySet::FLEET_READ);
     let agent_filter = parse_agent_filter(&query);
     let active_agent = query
         .get("active")
@@ -89,13 +117,22 @@ async fn agent_quota_partial_handler(
         .or(agent_filter);
     let force_refresh = parse_refresh_flag(&query);
     let has_multiple_agents = state.app.registry.list_specs().len() > 1;
-    let snapshot = collect_agent_quotas(&state.app.registry, agent_filter, force_refresh).await;
+    let snapshot = collect_fleet_agent_quotas(
+        &state,
+        agent_filter,
+        force_refresh,
+        scope_all,
+        hop,
+        can_fleet_read,
+    )
+    .await;
     let markup = render_agent_quota_partial(
         &snapshot,
         prefix_from_uri(&uri),
         agent_filter,
         active_agent,
         has_multiple_agents,
+        scope_all,
     );
     let mut resp = (
         StatusCode::OK,
@@ -209,12 +246,15 @@ fn render_agent_quota_card(
 ) -> Markup {
     html! {
         div class="rs-quota-agent" {
-            @if show_agent_header || entry.plan_type.is_some() {
+            @if show_agent_header || entry.plan_type.is_some() || entry.host_name.is_some() {
                 div class="rs-usage-row" style="margin-bottom:0.2rem;" {
-                    @if show_agent_header {
-                        strong style="font-size:0.78rem;" { (entry.label) }
-                    } @else {
-                        span {}
+                    div style="display:inline-flex;align-items:center;gap:0.35rem;min-width:0;" {
+                        @if show_agent_header || entry.host_name.is_some() {
+                            strong style="font-size:0.78rem;" { (entry.label) }
+                        }
+                        @if let Some(ref host) = entry.host_name {
+                            span class="rs-host-pill rs-mono" style="font-size:0.66rem;" { "@" (host) }
+                        }
                     }
                     @if let Some(ref plan) = entry.plan_type {
                         span class="rs-usage-tier rs-mono" { (plan) }
@@ -254,31 +294,49 @@ pub(crate) fn render_agent_quota_partial(
     agent_filter: Option<&str>,
     active_agent: Option<&str>,
     has_multiple_agents: bool,
+    scope_all: bool,
 ) -> Markup {
     let now_secs = now_unix_secs_i64();
     let active_qs = active_agent
         .filter(|s| !s.is_empty())
         .map_or_default(|a| format!("&active={}", encode_query_component(a)));
+    let scope_qs = if scope_all { "&scope=all" } else { "" };
     let refresh_url = match agent_filter {
         Some(a) if !a.is_empty() => format!(
-            "{base_prefix}/partials/agent-quota?agent={}&refresh=1{active_qs}",
+            "{base_prefix}/partials/agent-quota?agent={}&refresh=1{active_qs}{scope_qs}",
             encode_query_component(a)
         ),
-        _ => format!("{base_prefix}/partials/agent-quota?refresh=1{active_qs}"),
+        _ => format!("{base_prefix}/partials/agent-quota?refresh=1{active_qs}{scope_qs}"),
     };
+    let host_toggle_btn = (snapshot.host_count > 1).then(|| {
+        let agent_qs = agent_filter
+            .filter(|s| !s.is_empty())
+            .map_or_default(|a| format!("agent={}&", encode_query_component(a)));
+        if scope_all {
+            (
+                "This host",
+                format!("{base_prefix}/partials/agent-quota?{agent_qs}scope=local{active_qs}"),
+            )
+        } else {
+            (
+                "All hosts",
+                format!("{base_prefix}/partials/agent-quota?{agent_qs}scope=all{active_qs}"),
+            )
+        }
+    });
     let toggle_btn = if has_multiple_agents {
         match (agent_filter, active_agent) {
             (Some(_), Some(active)) => Some((
                 "All agents",
                 format!(
-                    "{base_prefix}/partials/agent-quota?active={}",
+                    "{base_prefix}/partials/agent-quota?active={}{scope_qs}",
                     encode_query_component(active)
                 ),
             )),
             (None, Some(active)) => Some((
                 "Current",
                 format!(
-                    "{base_prefix}/partials/agent-quota?agent={}&active={}",
+                    "{base_prefix}/partials/agent-quota?agent={}&active={}{scope_qs}",
                     encode_query_component(active),
                     encode_query_component(active)
                 ),
@@ -294,6 +352,17 @@ pub(crate) fn render_agent_quota_partial(
             div class="rs-usage-row" style="margin-bottom:0.35rem;align-items:center;" {
                 span class="rs-usage-k" { "Account Quota" }
                 div style="display:inline-flex;align-items:center;gap:0.3rem;" {
+                    @if let Some((host_label, host_url)) = host_toggle_btn {
+                        button type="button"
+                            class=(if scope_all { "rs-chip active" } else { "rs-chip" })
+                            style="font-size:0.68rem;padding:0.08rem 0.42rem;"
+                            hx-get=(host_url)
+                            hx-target="#rs-usage-quota-host"
+                            hx-sync="#rs-usage-quota-host:replace"
+                            hx-swap="innerHTML" {
+                            (host_label)
+                        }
+                    }
                     @if let Some((toggle_label, toggle_url)) = toggle_btn {
                         button type="button"
                             class="rs-chip"
@@ -355,13 +424,12 @@ mod tests {
     fn renders_quota_partial_with_htmx_refresh_and_bars() {
         let snap = AgentQuotaResponse {
             fetched_at: 1_796_600_000,
+            host_count: 1,
             agents: vec![AgentQuotaEntry {
                 agent_id: "agy".to_owned(),
                 label: "Antigravity".to_owned(),
                 status: "ok".to_owned(),
                 source: "cli:agy".to_owned(),
-                plan_type: None,
-                description: None,
                 groups: vec![AgentQuotaGroup {
                     name: "Gemini Models".to_owned(),
                     description: None,
@@ -375,19 +443,30 @@ mod tests {
                         description: None,
                     }],
                 }],
-                error: None,
                 fetched_at: 1_796_600_000,
-                cached: false,
+                ..AgentQuotaEntry::default()
             }],
         };
-        let html =
-            render_agent_quota_partial(&snap, "", Some("agy"), Some("agy"), true).into_string();
+        let html = render_agent_quota_partial(&snap, "", Some("agy"), Some("agy"), true, false)
+            .into_string();
         assert!(html.contains("Account Quota"));
         assert!(html.contains("Gemini Models"));
         assert!(html.contains("87% left"));
         assert!(html.contains("width:87%;background:var(--rs-ok-text);"));
         assert!(html.contains("All agents"));
+        assert!(!html.contains("All hosts"));
         assert!(html.contains("hx-sync=\"#rs-usage-quota-host:replace\""));
         assert!(html.contains("/partials/agent-quota?agent=agy&amp;refresh=1&amp;active=agy"));
+
+        let mut fleet_snap = snap;
+        fleet_snap.host_count = 2;
+        fleet_snap.agents[0].host_id = Some("host-gpu".to_owned());
+        fleet_snap.agents[0].host_name = Some("gpu-box".to_owned());
+        let fleet_html =
+            render_agent_quota_partial(&fleet_snap, "", Some("agy"), Some("agy"), true, true)
+                .into_string();
+        assert!(fleet_html.contains("This host"));
+        assert!(fleet_html.contains("@gpu-box"));
+        assert!(fleet_html.contains("scope=all"));
     }
 }

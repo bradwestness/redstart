@@ -238,7 +238,7 @@ class AgentQuotaClientTest {
             AccountQuotaPanel(
                 activeAgentId = "agy",
                 hasMultipleAgents = true,
-                onFetchQuota = { _, _ ->
+                onFetchQuota = { _, _, _ ->
                     // Capture `capturedTick` so Compose creates a distinct lambda per recomposition.
                     check(capturedTick >= 0)
                     fetchCount.incrementAndGet()
@@ -301,14 +301,14 @@ class AgentQuotaClientTest {
                 if (it.agentId == "codex") it.copy(description = "Codex refreshed") else it
             },
         )
-        val calls = mutableListOf<Pair<String?, Boolean>>()
+        val calls = mutableListOf<Triple<String?, Boolean, String?>>()
 
         composeRule.setContent {
             AccountQuotaPanel(
                 activeAgentId = "agy",
                 hasMultipleAgents = true,
-                onFetchQuota = { agentId, forceRefresh ->
-                    calls.add(agentId to forceRefresh)
+                onFetchQuota = { agentId, forceRefresh, scope ->
+                    calls.add(Triple(agentId, forceRefresh, scope))
                     when {
                         agentId != null -> singleSnap
                         forceRefresh -> refreshedAllSnap
@@ -329,11 +329,152 @@ class AgentQuotaClientTest {
 
         assertEquals(
             listOf(
-                "agy" to false,
-                null to false,
-                null to true,
+                Triple("agy", false, null),
+                Triple(null, false, null),
+                Triple(null, true, null),
             ),
             calls,
+        )
+    }
+
+    @Test
+    fun accountQuotaPanelAllHostsToggleRequestsFleetScopeAndRendersHostPill() {
+        val localSnap = AgentQuotaSnapshotUi(
+            fetchedAt = 1_796_600_000L,
+            hostCount = 2,
+            agents = listOf(
+                AgentQuotaEntryUi(
+                    agentId = "agy",
+                    label = "Antigravity",
+                    status = "ok",
+                    source = "cli:agy",
+                    description = "Local quota",
+                ),
+            ),
+        )
+        val fleetSnap = AgentQuotaSnapshotUi(
+            fetchedAt = 1_796_600_005L,
+            hostCount = 2,
+            agents = listOf(
+                AgentQuotaEntryUi(
+                    agentId = "agy",
+                    label = "Antigravity",
+                    status = "ok",
+                    source = "cli:agy",
+                    description = "Workstation quota",
+                    hostId = "host-ws",
+                    hostName = "workstation",
+                ),
+                AgentQuotaEntryUi(
+                    agentId = "agy",
+                    label = "Antigravity",
+                    status = "ok",
+                    source = "cli:agy",
+                    description = "GPU quota",
+                    hostId = "host-gpu",
+                    hostName = "gpu-box",
+                ),
+            ),
+        )
+        val scopes = mutableListOf<String?>()
+
+        composeRule.setContent {
+            AccountQuotaPanel(
+                activeAgentId = "agy",
+                hasMultipleAgents = false,
+                onFetchQuota = { _, _, scope ->
+                    scopes.add(scope)
+                    if (scope == "all") fleetSnap else localSnap
+                },
+            )
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("All hosts").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("This host").assertIsDisplayed()
+        composeRule.onNodeWithText("@gpu-box").assertIsDisplayed()
+        composeRule.onNodeWithText("GPU quota").assertIsDisplayed()
+        assertEquals(listOf(null, "all"), scopes)
+    }
+
+    @Test
+    fun accountQuotaPanelKeepsHostToggleVisibleAfterFailedFleetFetch() {
+        val localSnap = AgentQuotaSnapshotUi(
+            fetchedAt = 1_796_600_000L,
+            hostCount = 2,
+            agents = listOf(
+                AgentQuotaEntryUi(
+                    agentId = "agy",
+                    label = "Antigravity",
+                    status = "ok",
+                    source = "cli:agy",
+                    description = "Local quota ok",
+                ),
+            ),
+        )
+        val scopes = mutableListOf<String?>()
+
+        composeRule.setContent {
+            AccountQuotaPanel(
+                activeAgentId = "agy",
+                hasMultipleAgents = false,
+                onFetchQuota = { _, _, scope ->
+                    scopes.add(scope)
+                    if (scope == "all") null else localSnap
+                },
+            )
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Local quota ok").assertIsDisplayed()
+        composeRule.onNodeWithText("All hosts").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Failed fleet fetch must keep the "This host" toggle visible so the user can recover.
+        composeRule.onNodeWithText("Unable to load account quota from server.").assertIsDisplayed()
+        composeRule.onNodeWithText("This host").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Local quota ok").assertIsDisplayed()
+        composeRule.onNodeWithText("All hosts").assertIsDisplayed()
+        assertEquals(listOf(null, "all", null), scopes)
+    }
+
+    @Test
+    fun shouldScheduleBackgroundSessionIndexingSkipsModernServersAndKeepsLegacy() {
+        fun handshakeWith(caps: List<String>) = uniffi.redstart_core.ServerHandshakeEventInfo(
+            serverVersion = "0.10.4",
+            serverApiVersion = 1u,
+            minClientApiVersion = 1u,
+            clientApiVersion = 1u,
+            minServerApiVersion = 1u,
+            capabilities = caps,
+            hostOs = "linux",
+            hostId = "srv-1",
+            hostName = "workstation",
+            tailnetDnsName = null,
+            legacyUnversioned = false,
+            supportsSelfUpdate = false,
+            compatibility = uniffi.redstart_core.ServerCompatibilityKind.COMPATIBLE,
+            message = null,
+        )
+
+        assertTrue(shouldScheduleBackgroundSessionIndexing(RedstartUiState(serverHandshake = null)))
+        assertTrue(
+            shouldScheduleBackgroundSessionIndexing(
+                RedstartUiState(serverHandshake = handshakeWith(listOf("version_handshake"))),
+            ),
+        )
+        assertTrue(
+            !shouldScheduleBackgroundSessionIndexing(
+                RedstartUiState(serverHandshake = handshakeWith(listOf("session_snapshot"))),
+            ),
+        )
+        assertTrue(
+            !shouldScheduleBackgroundSessionIndexing(
+                RedstartUiState(serverHandshake = handshakeWith(listOf("fleet"))),
+            ),
         )
     }
 

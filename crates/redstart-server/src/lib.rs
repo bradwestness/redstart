@@ -82,6 +82,7 @@ pub mod fleet_matrix_run;
 pub mod fleet_matrix_types;
 pub mod fleet_ops_routes;
 pub mod fleet_prefs_store;
+pub(crate) mod fleet_quota;
 pub mod fleet_routes;
 pub mod fleet_session_meta;
 pub mod fleet_sessions;
