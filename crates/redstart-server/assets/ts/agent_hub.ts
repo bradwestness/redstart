@@ -7,12 +7,15 @@
 
 import { authHeaders } from '@rs/api';
 import { $, getBasePrefix, getErrorMessage } from '@rs/dom';
+import { buildRemoteJumpUrl, isSafeHostJumpUrl } from '@rs/multi_host_scopes';
 import { appHooks, state } from '@rs/state';
 
 export type AgentHubFilterKey = 'all' | 'active' | 'dag' | 'forks';
+export type AgentHubScopeKey = 'all' | 'local';
 
 let bound = false;
 let activeFilter: AgentHubFilterKey = 'all';
+let activeScope: AgentHubScopeKey = 'all';
 let loadSeq = 0;
 let actionSeq = 0;
 const inFlightActions = new Set<string>();
@@ -25,9 +28,11 @@ function baseUrl(path: string): string {
 export function buildAgentHubPartialUrl(
   filter: AgentHubFilterKey,
   sessionId?: string | null,
+  scope: AgentHubScopeKey = activeScope,
 ): string {
   const qs = new URLSearchParams();
   qs.set('filter', filter);
+  qs.set('scope', scope);
   if (sessionId && sessionId.trim()) qs.set('session_id', sessionId.trim());
   return baseUrl(`/partials/agent-hub?${qs.toString()}`);
 }
@@ -88,8 +93,10 @@ export function renderAgentHubLoadingShimmer(): string {
 
 export async function refreshAgentHubPartial(
   filter: AgentHubFilterKey = activeFilter,
+  scope: AgentHubScopeKey = activeScope,
 ): Promise<boolean> {
   activeFilter = filter;
+  activeScope = scope;
   const body = $('rs-agent-hub-body');
   if (!body) return false;
   const seq = ++loadSeq;
@@ -99,7 +106,7 @@ export async function refreshAgentHubPartial(
   }
   body.classList?.add('is-loading');
   try {
-    const resp = await fetch(buildAgentHubPartialUrl(filter, state.sessionId), {
+    const resp = await fetch(buildAgentHubPartialUrl(filter, state.sessionId, scope), {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'text/html', ...authHeaders() },
@@ -110,7 +117,7 @@ export async function refreshAgentHubPartial(
     body.innerHTML = html;
     const root = body.querySelector<HTMLElement>('.rs-agent-hub-content');
     const activeCount = Number.parseInt(root?.dataset.activeCount ?? '0', 10);
-    if (Number.isFinite(activeCount)) updateAgentHubBadge(activeCount);
+    if (Number.isFinite(activeCount) && scope === 'all') updateAgentHubBadge(activeCount);
     return true;
   } catch (err) {
     if (seq === loadSeq) {
@@ -124,7 +131,7 @@ export async function refreshAgentHubPartial(
 
 export async function refreshAgentHubBadgeCount(): Promise<void> {
   try {
-    const resp = await fetch(baseUrl('/api/agent-hub?filter=active'), {
+    const resp = await fetch(baseUrl('/api/agent-hub?filter=active&scope=all'), {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', ...authHeaders() },
@@ -225,7 +232,19 @@ export async function handleAgentHubAction(
     const sid = (ds.sessionId || '').trim();
     if (!sid) return false;
     const agentId = (ds.agentId || '').trim() || null;
+    const isRemote = ds.isSelf === '0';
+    const hostWebUrl = (ds.hostWebUrl || '').trim();
     setHubFeedback(null);
+    if (isRemote && hostWebUrl) {
+      const targetUrl = buildRemoteJumpUrl(hostWebUrl, sid, agentId ?? undefined);
+      if (isSafeHostJumpUrl(targetUrl)) {
+        closeAgentHub();
+        globalThis.location.assign(targetUrl);
+        return true;
+      }
+      setHubFeedback('Remote host URL is not reachable over HTTPS or loopback.', true);
+      return false;
+    }
     closeAgentHub();
     try {
       await appHooks.jumpToAgentSession(agentId, { sessionId: sid });
@@ -254,6 +273,7 @@ export async function handleAgentHubAction(
   setControlBusy(triggerEl, true);
   setHubFeedback(null);
 
+  const remoteHostId = (ds.hostId || '').trim() || undefined;
   try {
     if (action === 'fork') {
       const sid = (ds.sessionId || '').trim();
@@ -262,14 +282,24 @@ export async function handleAgentHubAction(
         session_id: sid,
         agent_id: (ds.agentId || '').trim() || undefined,
         cwd: (ds.cwd || '').trim() || undefined,
+        host_id: remoteHostId,
       });
       if (myActionSeq !== actionSeq) return true;
       const newSid = typeof res.session_id === 'string' ? res.session_id : '';
       const newAgent = typeof res.agent_id === 'string' ? res.agent_id : null;
       setHubFeedback(newSid ? `Forked session ${newSid.slice(0, 12)}` : 'Session forked');
-      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
+      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter, activeScope);
       if (myActionSeq !== actionSeq) return true;
       if (newSid) {
+        const hostWebUrl = (ds.hostWebUrl || '').trim();
+        if (ds.isSelf === '0' && hostWebUrl) {
+          const targetUrl = buildRemoteJumpUrl(hostWebUrl, newSid, newAgent ?? undefined);
+          if (isSafeHostJumpUrl(targetUrl)) {
+            closeAgentHub();
+            globalThis.location.assign(targetUrl);
+          }
+          return true;
+        }
         closeAgentHub();
         await appHooks.jumpToAgentSession(newAgent, { sessionId: newSid });
       }
@@ -277,16 +307,32 @@ export async function handleAgentHubAction(
     }
     if (action === 'wake-dag') {
       const rid = (ds.runId || '').trim();
-      await postJsonAction(`/api/runs/${encodeURIComponent(rid)}/wake-dag`);
+      if (remoteHostId) {
+        await postJsonAction('/api/agent-hub/run-action', {
+          host_id: remoteHostId,
+          run_id: rid,
+          action: 'wake-dag',
+        });
+      } else {
+        await postJsonAction(`/api/runs/${encodeURIComponent(rid)}/wake-dag`);
+      }
       setHubFeedback('Resumed waiting task early.');
-      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
+      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter, activeScope);
       return true;
     }
     if (action === 'rewind-retry') {
       const rid = (ds.runId || '').trim();
-      await postJsonAction(`/api/runs/${encodeURIComponent(rid)}/rewind-retry`);
+      if (remoteHostId) {
+        await postJsonAction('/api/agent-hub/run-action', {
+          host_id: remoteHostId,
+          run_id: rid,
+          action: 'rewind-retry',
+        });
+      } else {
+        await postJsonAction(`/api/runs/${encodeURIComponent(rid)}/rewind-retry`);
+      }
       setHubFeedback('Rewound checkpoint and retried run.');
-      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
+      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter, activeScope);
       return true;
     }
     if (action === 'cancel') {
@@ -297,9 +343,10 @@ export async function handleAgentHubAction(
         session_id: sid,
         run_id: rid,
         agent_id: agentId,
+        host_id: remoteHostId,
       });
       setHubFeedback('Cancellation requested.');
-      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
+      if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter, activeScope);
       return true;
     }
   } catch (err) {
@@ -335,13 +382,14 @@ export async function submitAgentHubSteer(form: HTMLFormElement): Promise<boolea
       session_id: sid,
       agent_id: (form.dataset.agentId || '').trim() || undefined,
       cwd: (form.dataset.cwd || '').trim() || undefined,
+      host_id: (form.dataset.hostId || '').trim() || undefined,
       text,
     });
     if (input) input.value = '';
     form.hidden = true;
     const mode = res.mode === 'steered' ? 'Steer delivered.' : 'Follow-up queued.';
     setHubFeedback(mode);
-    if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter);
+    if (isHubDialogStillOpen()) await refreshAgentHubPartial(activeFilter, activeScope);
     return true;
   } catch (err) {
     setHubFeedback(`Steer failed: ${getErrorMessage(err)}`, true);
@@ -380,10 +428,16 @@ export function bindAgentHubEvents(): void {
   const body = $('rs-agent-hub-body');
   body?.addEventListener('click', (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
+    const scopeBtn = target?.closest<HTMLElement>('[data-hub-scope]');
+    if (scopeBtn) {
+      const nextScope: AgentHubScopeKey = scopeBtn.dataset.hubScope === 'local' ? 'local' : 'all';
+      void refreshAgentHubPartial(activeFilter, nextScope);
+      return;
+    }
     const filterBtn = target?.closest<HTMLElement>('[data-hub-filter]');
     if (filterBtn) {
       const next = (filterBtn.dataset.hubFilter || 'all') as AgentHubFilterKey;
-      void refreshAgentHubPartial(next);
+      void refreshAgentHubPartial(next, activeScope);
       return;
     }
     const actBtn = target?.closest<HTMLElement>('[data-hub-action]');
@@ -415,6 +469,7 @@ export function bindAgentHubEvents(): void {
 export function resetAgentHubForTest(): void {
   bound = false;
   activeFilter = 'all';
+  activeScope = 'all';
   loadSeq = 0;
   actionSeq = 0;
   inFlightActions.clear();

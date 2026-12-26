@@ -55,6 +55,54 @@ data class AttentionCountsUi(
     val blockingCount: Int get() = permissions + elicitations + interruptedRuns + waitingHuman
 }
 
+internal fun openTopBarAttentionInbox(
+    state: RedstartUiState,
+    vm: RedstartViewModel,
+    modals: RedstartModalState,
+) {
+    if (state.attentionInbox.counts.total == 0 && state.fleet.inboxItems.any { !it.isSelf }) {
+        vm.fleet.open(FleetTab.INBOX)
+    } else {
+        vm.refreshAttentionInbox()
+        modals.showAttentionSheet = true
+    }
+}
+
+internal fun effectiveTopBarAttentionCounts(
+    local: AttentionCountsUi,
+    fleet: FleetUiState,
+): AttentionCountsUi {
+    val remote = fleet.inboxItems.filter { !it.isSelf }.distinctBy { it.compositeKey }
+    if (remote.isEmpty()) return local
+    var perms = local.permissions
+    var elicits = local.elicitations
+    var interrupted = local.interruptedRuns
+    var parked = local.parkedWaits
+    var waitingHuman = local.waitingHuman
+    var unread = local.unreadTurns
+    for (entry in remote) {
+        when (entry.item.kind) {
+            AttentionKind.PERMISSION -> perms += 1
+            AttentionKind.ELICITATION -> elicits += 1
+            AttentionKind.INTERRUPTED_RUN -> interrupted += 1
+            AttentionKind.PARKED_WAIT -> {
+                parked += 1
+                if (entry.item.parkedWait?.waitKind == "human") waitingHuman += 1
+            }
+            AttentionKind.UNREAD_TURN -> unread += 1
+        }
+    }
+    return AttentionCountsUi(
+        total = local.total + remote.size,
+        permissions = perms,
+        elicitations = elicits,
+        interruptedRuns = interrupted,
+        parkedWaits = parked,
+        waitingHuman = waitingHuman,
+        unreadTurns = unread,
+    )
+}
+
 data class AttentionPermissionOptionUi(
     val optionId: String,
     val name: String,

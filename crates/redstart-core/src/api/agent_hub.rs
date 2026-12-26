@@ -108,6 +108,9 @@ pub struct CoreAgentHubNode {
     pub session_id: Option<String>,
     pub run_id: Option<String>,
     pub host_id: Option<String>,
+    pub host_name: Option<String>,
+    pub host_web_url: Option<String>,
+    pub host_ws_url: Option<String>,
     pub cwd: Option<String>,
     pub role: Option<String>,
     pub updated_at: i64,
@@ -124,6 +127,8 @@ pub struct CoreAgentHubSnapshot {
     pub palette: Vec<String>,
     pub counts: CoreAgentHubCounts,
     pub nodes: Vec<CoreAgentHubNode>,
+    pub host_count: u32,
+    pub reachable_hosts: u32,
 }
 
 /// UniFFI-exported result of forking/branching a session from the Agent Hub.
@@ -183,6 +188,9 @@ fn convert_node(n: AgentHubNode) -> CoreAgentHubNode {
         session_id: n.session_id,
         run_id: n.run_id,
         host_id: n.host_id,
+        host_name: n.host_name,
+        host_web_url: n.host_web_url,
+        host_ws_url: n.host_ws_url,
         cwd: n.cwd,
         role: n.role,
         updated_at: n.updated_at,
@@ -203,6 +211,8 @@ pub fn core_parse_agent_hub_json(raw_json: &str) -> Option<CoreAgentHubSnapshot>
         palette: snap.palette,
         counts: CoreAgentHubCounts::from(snap.counts),
         nodes: snap.nodes.into_iter().map(convert_node).collect(),
+        host_count: snap.host_count.max(1),
+        reachable_hosts: snap.reachable_hosts.max(1),
     })
 }
 
@@ -215,6 +225,7 @@ pub fn core_fetch_agent_hub(
     token: Option<String>,
     filter: Option<String>,
     cwd: Option<String>,
+    scope: Option<String>,
 ) -> Option<CoreAgentHubSnapshot> {
     let mut query = Vec::new();
     if let Some(f) = filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -222,6 +233,9 @@ pub fn core_fetch_agent_hub(
     }
     if let Some(c) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         query.push(format!("cwd={}", percent_encode(c)));
+    }
+    if let Some(sc) = scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        query.push(format!("scope={}", percent_encode(sc)));
     }
     let qs = query.join("&");
     let raw = get_json_with_cap(
@@ -246,6 +260,7 @@ pub fn core_fork_agent_hub_session(
     agent_id: Option<String>,
     cwd: Option<String>,
     title: Option<String>,
+    host_id: Option<String>,
 ) -> Option<CoreAgentHubForkResult> {
     let sid = session_id.trim();
     if sid.is_empty() {
@@ -256,6 +271,7 @@ pub fn core_fork_agent_hub_session(
         "agent_id": agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         "cwd": cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         "title": title.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "host_id": host_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     })
     .to_string();
     let bytes = request_bytes(&HttpRequestSpec {
@@ -295,6 +311,7 @@ pub fn core_steer_agent_hub_session(
     agent_id: Option<String>,
     cwd: Option<String>,
     text: String,
+    host_id: Option<String>,
 ) -> Option<String> {
     let sid = session_id.trim();
     let trimmed = text.trim();
@@ -306,6 +323,7 @@ pub fn core_steer_agent_hub_session(
         "agent_id": agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         "cwd": cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         "text": trimmed,
+        "host_id": host_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     })
     .to_string();
     let bytes = request_bytes(&HttpRequestSpec {
@@ -336,6 +354,7 @@ pub fn core_cancel_agent_hub_target(
     session_id: Option<String>,
     run_id: Option<String>,
     agent_id: Option<String>,
+    host_id: Option<String>,
 ) -> bool {
     let sid = session_id
         .as_deref()
@@ -349,6 +368,7 @@ pub fn core_cancel_agent_hub_target(
         "session_id": sid,
         "run_id": rid,
         "agent_id": agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "host_id": host_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     })
     .to_string();
     request_bytes(&HttpRequestSpec {
@@ -365,22 +385,32 @@ pub fn core_cancel_agent_hub_target(
     .is_ok()
 }
 
-/// Wakes a waiting DAG parent run early via `POST /api/runs/{run_id}/wake-dag`.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-#[must_use]
-pub fn core_wake_agent_hub_dag(ws_url: String, token: Option<String>, run_id: String) -> bool {
+fn dispatch_agent_hub_run_action(
+    ws_url: &str,
+    token: Option<&str>,
+    run_id: &str,
+    action: &str,
+    host_id: Option<&str>,
+) -> bool {
     let Some(rid) = encode_path_segment(run_id.trim()) else {
         return false;
     };
-    let endpoint = format!("/api/runs/{rid}/wake-dag");
+    let clean_host = host_id.map(str::trim).filter(|s| !s.is_empty());
+    let (endpoint, body_str) = if let Some(hid) = clean_host {
+        (
+            "/api/agent-hub/run-action".to_owned(),
+            Some(json!({ "host_id": hid, "run_id": run_id.trim(), "action": action }).to_string()),
+        )
+    } else {
+        (format!("/api/runs/{rid}/{action}"), None)
+    };
     request_bytes(&HttpRequestSpec {
-        ws_url: &ws_url,
-        token: token.as_deref(),
+        ws_url,
+        token,
         method: Method::POST,
         endpoint: &endpoint,
         query_string: "",
-        body: None,
+        body: body_str.as_deref(),
         read_timeout_ms: ACTION_TIMEOUT_MS,
         max_bytes: Some(MAX_CONTROL_RESPONSE_BYTES),
         stop_on_non_404: true,
@@ -388,7 +418,26 @@ pub fn core_wake_agent_hub_dag(ws_url: String, token: Option<String>, run_id: St
     .is_ok()
 }
 
-/// Rewinds checkpoint and retries an interrupted/failed run via `POST /api/runs/{run_id}/rewind-retry`.
+/// Wakes a waiting DAG parent run early (locally or forwarded to `host_id`).
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+#[must_use]
+pub fn core_wake_agent_hub_dag(
+    ws_url: String,
+    token: Option<String>,
+    run_id: String,
+    host_id: Option<String>,
+) -> bool {
+    dispatch_agent_hub_run_action(
+        &ws_url,
+        token.as_deref(),
+        &run_id,
+        "wake-dag",
+        host_id.as_deref(),
+    )
+}
+
+/// Rewinds checkpoint and retries an interrupted/failed run (locally or forwarded to `host_id`).
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 #[must_use]
@@ -396,21 +445,13 @@ pub fn core_rewind_retry_agent_hub_run(
     ws_url: String,
     token: Option<String>,
     run_id: String,
+    host_id: Option<String>,
 ) -> bool {
-    let Some(rid) = encode_path_segment(run_id.trim()) else {
-        return false;
-    };
-    let endpoint = format!("/api/runs/{rid}/rewind-retry");
-    request_bytes(&HttpRequestSpec {
-        ws_url: &ws_url,
-        token: token.as_deref(),
-        method: Method::POST,
-        endpoint: &endpoint,
-        query_string: "",
-        body: None,
-        read_timeout_ms: ACTION_TIMEOUT_MS,
-        max_bytes: Some(MAX_CONTROL_RESPONSE_BYTES),
-        stop_on_non_404: true,
-    })
-    .is_ok()
+    dispatch_agent_hub_run_action(
+        &ws_url,
+        token.as_deref(),
+        &run_id,
+        "rewind-retry",
+        host_id.as_deref(),
+    )
 }

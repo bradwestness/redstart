@@ -93,3 +93,66 @@ Deno.test('sidebar cross-host search gates to All (recent) tab, respects host/ag
     });
   });
 });
+
+Deno.test('attention All Hosts POST completion refreshes fleet and local attention badges', async () => {
+  resetAllClientState();
+  const { resetFleetAttentionBadgeForTest } = await import('@rs/fleet_attention_badge');
+  const { appHooks } = await import('@rs/state');
+  resetFleetAttentionBadgeForTest();
+
+  const bar = makeMockEl('div', 'rs-attention-scope-bar');
+  const localBody = makeMockEl('div', 'rs-attention-popover-body');
+  const allBody = makeMockEl('div', 'rs-attention-all-hosts-body');
+  const pop = makeMockEl('div', 'rs-attention-popover');
+  const doc = makeMockDocument({
+    'rs-attention-scope-bar': bar,
+    'rs-attention-popover-body': localBody,
+    'rs-attention-all-hosts-body': allBody,
+    'rs-attention-popover': pop,
+  });
+
+  let fleetGetCalls = 0;
+  let localRefreshCalls = 0;
+  const origLocalRefresh = appHooks.refreshAttentionInbox;
+  appHooks.refreshAttentionInbox = () => {
+    localRefreshCalls += 1;
+  };
+
+  await withBrowserEnv({ document: doc }, async () => {
+    try {
+      await withApiClient({
+        get: <T>(path: string) => {
+          if (path === '/api/fleet/inbox') fleetGetCalls += 1;
+          return Promise.resolve({ host_count: 2, items: [] } as T);
+        },
+      }, async () => {
+        initMultiHostScopes();
+        await Promise.resolve();
+        await Promise.resolve();
+        const baselineFleetCalls = fleetGetCalls;
+
+        // GET completion should NOT trigger an extra forced refresh.
+        pop.dispatchEvent({
+          type: 'htmx:afterRequest',
+          detail: { target: allBody, requestConfig: { verb: 'get' } },
+        });
+        await Promise.resolve();
+        assertStrictEqual(fleetGetCalls, baselineFleetCalls);
+        assertStrictEqual(localRefreshCalls, 0);
+
+        // POST completion on All Hosts attention body MUST force-refresh both badges.
+        pop.dispatchEvent({
+          type: 'htmx:afterRequest',
+          detail: { target: allBody, requestConfig: { verb: 'post' } },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        assertStrictEqual(fleetGetCalls, baselineFleetCalls + 1);
+        assertStrictEqual(localRefreshCalls, 1);
+      });
+    } finally {
+      appHooks.refreshAttentionInbox = origLocalRefresh;
+      resetFleetAttentionBadgeForTest();
+    }
+  });
+});

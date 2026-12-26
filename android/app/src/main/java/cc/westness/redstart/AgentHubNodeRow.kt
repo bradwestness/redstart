@@ -100,11 +100,12 @@ internal fun AgentHubNodeRow(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 AgentHubNodeTitleRow(node = node)
+                val hostLabel = node.hostName?.takeIf { it.isNotBlank() } ?: node.hostId?.takeIf { it.isNotBlank() }
                 val metaParts = listOfNotNull(
                     agentHubKindLabel(node.kind),
                     node.agentId?.let(::formatAgentHubDisplayName),
                     node.role,
-                    node.hostId?.let { "@$it" },
+                    hostLabel?.let { "@$it" },
                     node.subtitle,
                 )
                 if (metaParts.isNotEmpty()) {

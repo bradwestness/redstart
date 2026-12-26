@@ -390,7 +390,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(isVpnActive = vpnNow, needsTailscaleReminder = if (vpnNow) false else it.needsTailscaleReminder) }
         voiceCoordinator.onAppLifecycleChanged(paused = false)
         val s = _state.value
-        if (s.showConnectionEditor) lanDiscovery.start()
+        if (s.isConnected) fleet.refreshInbox(); if (s.showConnectionEditor) lanDiscovery.start()
         rt.stopTurnServiceIf { val cur = _state.value; !cur.isGenerating && !NotificationQuickReply.hasActiveBackgroundReplies() }
         s.sessionId?.let { activeSid ->
             RedstartNotifications.clearSessionNotification(getApplication(), activeSid, s.activeHostId.ifBlank { null })

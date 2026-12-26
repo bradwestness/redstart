@@ -107,11 +107,37 @@ fn render_agent_hub_loading_shimmer() -> Markup {
 pub(crate) fn render_agent_hub_partial(
     snapshot: &AgentHubSnapshot,
     active_filter: AgentHubFilter,
+    active_scope: &str,
+    self_host_id: &str,
     active_session_id: Option<&str>,
 ) -> Markup {
     let counts = snapshot.counts;
+    let multi_host = snapshot.host_count > 1;
+    let is_all_scope = active_scope == "all";
     html! {
-        div class="rs-agent-hub-content" data-active-count=(counts.active) data-total-count=(counts.total) {
+        div class="rs-agent-hub-content"
+            data-active-count=(counts.active)
+            data-total-count=(counts.total)
+            data-host-count=(snapshot.host_count)
+            data-reachable-hosts=(snapshot.reachable_hosts)
+            data-scope=(active_scope) {
+            @if multi_host {
+                div class="rs-agent-hub-filters rs-hub-scope-bar" role="tablist" aria-label="Agent Hub host scope" {
+                    button type="button"
+                        class=(if is_all_scope { "rs-chip rs-hub-scope-chip active" } else { "rs-chip rs-hub-scope-chip" })
+                        role="tab" aria-selected=(if is_all_scope { "true" } else { "false" })
+                        data-hub-scope="all" {
+                        span { "All Hosts" }
+                        span class="rs-hub-chip-count rs-mono" { (snapshot.reachable_hosts) "/" (snapshot.host_count) }
+                    }
+                    button type="button"
+                        class=(if is_all_scope { "rs-chip rs-hub-scope-chip" } else { "rs-chip rs-hub-scope-chip active" })
+                        role="tab" aria-selected=(if is_all_scope { "false" } else { "true" })
+                        data-hub-scope="local" {
+                        span { "This Host" }
+                    }
+                }
+            }
             div class="rs-agent-hub-filters" role="tablist" aria-label="Agent Hub filter" {
                 (render_filter_chip("all", "All", counts.total, active_filter == AgentHubFilter::All))
                 (render_filter_chip("active", "Live", counts.active, active_filter == AgentHubFilter::Active))
@@ -126,7 +152,7 @@ pub(crate) fn render_agent_hub_partial(
             } @else {
                 div class="rs-agent-hub-tree" role="list" {
                     @for node in &snapshot.nodes {
-                        (render_node_row(node, &snapshot.palette, active_session_id))
+                        (render_node_row(node, &snapshot.palette, self_host_id, multi_host, active_session_id))
                     }
                 }
             }
@@ -151,9 +177,21 @@ fn render_filter_chip(filter_key: &str, label: &str, count: u32, active: bool) -
 fn render_node_row(
     node: &AgentHubNode,
     palette: &[String],
+    self_host_id: &str,
+    multi_host: bool,
     active_session_id: Option<&str>,
 ) -> Markup {
-    let is_current = active_session_id.is_some_and(|cur| node.session_id.as_deref() == Some(cur));
+    let is_self_host = node
+        .host_id
+        .as_deref()
+        .is_none_or(|h| h.is_empty() || h == self_host_id);
+    let is_current = is_self_host
+        && active_session_id.is_some_and(|cur| node.session_id.as_deref() == Some(cur));
+    let host_label = node
+        .host_name
+        .as_deref()
+        .or(node.host_id.as_deref())
+        .filter(|s| !s.is_empty());
     let row_cls = if is_current {
         "rs-hub-row is-current"
     } else if node.status.is_live() {
@@ -200,8 +238,8 @@ fn render_node_row(
                     @if let Some(ref role) = node.role {
                         span class="rs-hub-role-pill" { (role) }
                     }
-                    @if let Some(ref host) = node.host_id {
-                        span class="rs-mono" { "@" (host) }
+                    @if (multi_host || !is_self_host) && let Some(host) = host_label {
+                        span class="rs-host-pill rs-mono" { "@" (host) }
                     }
                     @if let Some(ref sub) = node.subtitle {
                         span class="rs-hub-subtitle" { (sub) }
@@ -212,22 +250,31 @@ fn render_node_row(
                         div class="rs-hub-telemetry rs-mono" { (tel) }
                     }
                 }
-                (render_node_actions(node))
+                (render_node_actions(node, is_self_host))
             }
         }
     }
 }
 
-fn render_node_actions(node: &AgentHubNode) -> Markup {
+fn render_node_actions(node: &AgentHubNode, is_self_host: bool) -> Markup {
+    let remote_host_id = (!is_self_host)
+        .then_some(node.host_id.as_deref())
+        .flatten()
+        .unwrap_or("");
+    let host_web_url = node.host_web_url.as_deref().unwrap_or("");
+    let is_self_flag = if is_self_host { "1" } else { "0" };
     html! {
         div class="rs-hub-actions" {
             @if node.actions.can_jump {
                 button type="button" class="rs-hub-act-btn"
                     data-hub-action="jump"
                     data-session-id=(node.session_id.as_deref().unwrap_or(""))
-                    data-agent-id=(node.agent_id.as_deref().unwrap_or("")) {
+                    data-agent-id=(node.agent_id.as_deref().unwrap_or(""))
+                    data-host-id=(remote_host_id)
+                    data-host-web-url=(host_web_url)
+                    data-is-self=(is_self_flag) {
                     (lucide(ICON_ARROW_RIGHT, 12))
-                    span { "Jump" }
+                    span { (if is_self_host { "Jump" } else { "Switch" }) }
                 }
             }
             @if node.actions.can_steer {
@@ -243,7 +290,10 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
                     data-hub-action="fork"
                     data-session-id=(node.session_id.as_deref().unwrap_or(""))
                     data-agent-id=(node.agent_id.as_deref().unwrap_or(""))
-                    data-cwd=(node.cwd.as_deref().unwrap_or("")) {
+                    data-cwd=(node.cwd.as_deref().unwrap_or(""))
+                    data-host-id=(remote_host_id)
+                    data-host-web-url=(host_web_url)
+                    data-is-self=(is_self_flag) {
                     (lucide(ICON_GIT_BRANCH, 12))
                     span { "Fork" }
                 }
@@ -251,7 +301,8 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
             @if node.actions.can_wake_dag {
                 button type="button" class="rs-hub-act-btn is-accent"
                     data-hub-action="wake-dag"
-                    data-run-id=(node.run_id.as_deref().unwrap_or("")) {
+                    data-run-id=(node.run_id.as_deref().unwrap_or(""))
+                    data-host-id=(remote_host_id) {
                     (lucide(ICON_ZAP, 12))
                     span { "Resume Early" }
                 }
@@ -259,7 +310,8 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
             @if node.actions.can_rewind_retry {
                 button type="button" class="rs-hub-act-btn is-warn"
                     data-hub-action="rewind-retry"
-                    data-run-id=(node.run_id.as_deref().unwrap_or("")) {
+                    data-run-id=(node.run_id.as_deref().unwrap_or(""))
+                    data-host-id=(remote_host_id) {
                     (lucide(ICON_UNDO, 12))
                     span { "Rewind & Retry" }
                 }
@@ -269,7 +321,8 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
                     data-hub-action="cancel"
                     data-session-id=(node.session_id.as_deref().unwrap_or(""))
                     data-run-id=(node.run_id.as_deref().unwrap_or(""))
-                    data-agent-id=(node.agent_id.as_deref().unwrap_or("")) {
+                    data-agent-id=(node.agent_id.as_deref().unwrap_or(""))
+                    data-host-id=(remote_host_id) {
                     (lucide(ICON_SQUARE, 11))
                     span { "Cancel" }
                 }
@@ -281,6 +334,7 @@ fn render_node_actions(node: &AgentHubNode) -> Markup {
                 data-session-id=(node.session_id.as_deref().unwrap_or(""))
                 data-agent-id=(node.agent_id.as_deref().unwrap_or(""))
                 data-cwd=(node.cwd.as_deref().unwrap_or(""))
+                data-host-id=(remote_host_id)
                 hidden {
                 input type="text" class="rs-hub-steer-input" placeholder="Send mid-flight follow-up steer…" maxlength="4000" aria-label="Steer prompt";
                 button type="submit" class="rs-hub-act-btn is-accent" {

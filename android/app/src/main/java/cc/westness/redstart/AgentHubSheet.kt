@@ -44,51 +44,6 @@ import kotlinx.coroutines.withContext
 import uniffi.redstart_core.CoreAgentHubNode
 import uniffi.redstart_core.CoreAgentHubSnapshot
 
-private const val AGENT_HUB_LOAD_ERROR = "Unable to load Agent Hub snapshot."
-
-internal data class AgentHubSheetUiState(
-    val filter: AgentHubFilterTab = AgentHubFilterTab.ALL,
-    val snapshot: CoreAgentHubSnapshot? = null,
-    val loading: Boolean = true,
-    val busyNodeIds: Set<String> = emptySet(),
-    val feedback: String? = null,
-    val loadSeq: Int = 0,
-    val navEpoch: Int = 0,
-) {
-    fun startReload(nextFilter: AgentHubFilterTab = filter): Pair<AgentHubSheetUiState, Int> {
-        val nextSeq = loadSeq + 1
-        return copy(filter = nextFilter, loading = true, loadSeq = nextSeq) to nextSeq
-    }
-
-    fun applyReloadResult(seq: Int, fetched: CoreAgentHubSnapshot?): AgentHubSheetUiState {
-        if (seq != loadSeq) return this
-        val nextFeedback = when {
-            fetched == null -> AGENT_HUB_LOAD_ERROR
-            feedback == AGENT_HUB_LOAD_ERROR -> null
-            else -> feedback
-        }
-        return copy(
-            snapshot = fetched ?: snapshot,
-            loading = false,
-            feedback = nextFeedback,
-        )
-    }
-
-    fun markNodeBusy(nodeId: String): AgentHubSheetUiState =
-        copy(busyNodeIds = busyNodeIds + nodeId)
-
-    fun clearNodeBusy(nodeId: String): AgentHubSheetUiState =
-        copy(busyNodeIds = busyNodeIds - nodeId)
-
-    fun bumpNavEpoch(): Pair<AgentHubSheetUiState, Int> {
-        val nextEpoch = navEpoch + 1
-        return copy(navEpoch = nextEpoch) to nextEpoch
-    }
-
-    fun invalidatePending(): AgentHubSheetUiState =
-        copy(loadSeq = loadSeq + 1, navEpoch = navEpoch + 1, loading = false)
-}
-
 @Composable
 internal fun AgentHubSheetHost(
     state: RedstartUiState,
@@ -96,29 +51,53 @@ internal fun AgentHubSheetHost(
     modals: RedstartModalState,
 ) {
     if (!modals.showAgentHubSheet) return
+    val selfIdentity = resolveAgentHubSelfIdentity(state)
     AgentHubBottomSheet(
         wsUrl = state.url,
         token = state.token,
+        selfIdentity = selfIdentity,
         activeSessionId = state.sessionId,
-        onJumpToSession = { sessionId, agentId, cwd ->
+        onJumpToSession = { sessionId, agentId, cwd, hostId, hostWsUrl, hostWebUrl ->
             modals.showAgentHubSheet = false
-            val targetAgent = agentId?.takeIf { it.isNotBlank() && it != state.activeAgentId }
-                ?.let { id -> state.availableAgents.firstOrNull { it.id == id } }
-            if (targetAgent != null) {
-                vm.selectAgent(targetAgent, targetSessionId = sessionId, targetCwd = cwd)
+            val isRemote = !selfIdentity.isSelfNode(hostId, hostWsUrl)
+            if (isRemote && !hostId.isNullOrBlank()) {
+                vm.fleet.jumpToHostSession(
+                    hostId = hostId,
+                    hostWsUrl = hostWsUrl.orEmpty(),
+                    hostWebUrl = hostWebUrl.orEmpty(),
+                    isSelf = false,
+                    sessionId = sessionId,
+                    agentId = agentId,
+                    fallbackCwd = cwd,
+                )
             } else {
-                vm.selectSessionById(sessionId, fallbackCwd = cwd)
+                val targetAgent = agentId?.takeIf { it.isNotBlank() && it != state.activeAgentId }
+                    ?.let { id -> state.availableAgents.firstOrNull { it.id == id } }
+                if (targetAgent != null) {
+                    vm.selectAgent(targetAgent, targetSessionId = sessionId, targetCwd = cwd)
+                } else {
+                    vm.selectSessionById(sessionId, fallbackCwd = cwd)
+                }
             }
         },
         onDismiss = { modals.showAgentHubSheet = false },
     )
 }
 
+@Suppress("LongParameterList")
 private class AgentHubSheetController(
     private val scope: kotlinx.coroutines.CoroutineScope,
     private val wsUrl: String,
     private val token: String?,
-    private val onJumpToSession: (sessionId: String, agentId: String?, cwd: String?) -> Unit,
+    private val selfIdentity: AgentHubSelfHostIdentity,
+    private val onJumpToSession: (
+        sessionId: String,
+        agentId: String?,
+        cwd: String?,
+        hostId: String?,
+        hostWsUrl: String?,
+        hostWebUrl: String?,
+    ) -> Unit,
     private val onDismiss: () -> Unit,
 ) {
     var uiState by mutableStateOf(AgentHubSheetUiState())
@@ -129,18 +108,24 @@ private class AgentHubSheetController(
         private set
     private var reloadJob: Job? = null
 
+    private fun remoteHostIdFor(node: CoreAgentHubNode): String? =
+        selfIdentity.remoteHostIdFor(node)
+
     fun resetAndReload() {
         uiState = uiState.copy(snapshot = null, feedback = null)
-        reload(uiState.filter)
+        reload(uiState.filter, uiState.scope)
     }
 
-    fun reload(nextFilter: AgentHubFilterTab = uiState.filter) {
-        val (nextState, seq) = uiState.startReload(nextFilter)
+    fun reload(
+        nextFilter: AgentHubFilterTab = uiState.filter,
+        nextScope: AgentHubScopeTab = uiState.scope,
+    ) {
+        val (nextState, seq) = uiState.startReload(nextFilter, nextScope)
         uiState = nextState
         reloadJob?.cancel()
         reloadJob = scope.launch {
             val fetched = withContext(Dispatchers.IO) {
-                AgentHubApi.fetchSnapshot(wsUrl, token, nextFilter)
+                AgentHubApi.fetchSnapshot(wsUrl, token, nextFilter, scope = nextScope)
             }
             uiState = uiState.applyReloadResult(seq, fetched)
         }
@@ -164,7 +149,7 @@ private class AgentHubSheetController(
     fun jump(node: CoreAgentHubNode) {
         val sid = node.sessionId ?: return
         uiState = uiState.bumpNavEpoch().first
-        onJumpToSession(sid, node.agentId, node.cwd)
+        onJumpToSession(sid, node.agentId, node.cwd, remoteHostIdFor(node), node.hostWsUrl, node.hostWebUrl)
     }
 
     fun runAction(nodeId: String, work: suspend () -> String) {
@@ -174,7 +159,7 @@ private class AgentHubSheetController(
             try {
                 val msg = withContext(Dispatchers.IO) { work() }
                 uiState = uiState.copy(feedback = msg)
-                reload(uiState.filter)
+                reload(uiState.filter, uiState.scope)
             } finally {
                 uiState = uiState.clearNodeBusy(nodeId)
             }
@@ -185,8 +170,9 @@ private class AgentHubSheetController(
         val sid = node.sessionId ?: return
         val prompt = steerText.trim()
         if (prompt.isEmpty()) return
+        val remoteHost = remoteHostIdFor(node)
         runAction(node.nodeId) {
-            val (ok, msg) = executeAgentHubSteer(wsUrl, token, sid, node.agentId, node.cwd, prompt)
+            val (ok, msg) = executeAgentHubSteer(wsUrl, token, sid, node.agentId, node.cwd, prompt, remoteHost)
             if (ok) {
                 withContext(Dispatchers.Main) {
                     steerNodeId = null
@@ -200,16 +186,20 @@ private class AgentHubSheetController(
     fun forkNode(node: CoreAgentHubNode) {
         val sid = node.sessionId ?: return
         if (node.nodeId in uiState.busyNodeIds) return
+        val remoteHost = remoteHostIdFor(node)
         val (nextState, epoch) = uiState.bumpNavEpoch()
         uiState = nextState.markNodeBusy(node.nodeId)
         scope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
-                    AgentHubApi.forkSession(wsUrl, token, sid, node.agentId, node.cwd)
+                    AgentHubApi.forkSession(wsUrl, token, sid, node.agentId, node.cwd, hostId = remoteHost)
                 }
                 if (uiState.navEpoch == epoch) {
-                    if (res != null) onJumpToSession(res.sessionId, res.agentId, res.cwd)
-                    else uiState = uiState.copy(feedback = "Failed to fork session.")
+                    if (res != null) {
+                        onJumpToSession(res.sessionId, res.agentId, res.cwd, remoteHost, node.hostWsUrl, node.hostWebUrl)
+                    } else {
+                        uiState = uiState.copy(feedback = "Failed to fork session.")
+                    }
                 }
             } finally {
                 uiState = uiState.clearNodeBusy(node.nodeId)
@@ -219,39 +209,52 @@ private class AgentHubSheetController(
 
     fun wakeDag(node: CoreAgentHubNode) {
         val rid = node.runId ?: return
-        runAction(node.nodeId) { executeAgentHubWakeDag(wsUrl, token, rid) }
+        val remoteHost = remoteHostIdFor(node)
+        runAction(node.nodeId) { executeAgentHubWakeDag(wsUrl, token, rid, remoteHost) }
     }
 
     fun rewindRetry(node: CoreAgentHubNode) {
         val rid = node.runId ?: return
-        runAction(node.nodeId) { executeAgentHubRewindRetry(wsUrl, token, rid) }
+        val remoteHost = remoteHostIdFor(node)
+        runAction(node.nodeId) { executeAgentHubRewindRetry(wsUrl, token, rid, remoteHost) }
     }
 
     fun cancel(node: CoreAgentHubNode) {
+        val remoteHost = remoteHostIdFor(node)
         runAction(node.nodeId) {
-            executeAgentHubCancel(wsUrl, token, node.sessionId, node.runId, node.agentId)
+            executeAgentHubCancel(wsUrl, token, node.sessionId, node.runId, node.agentId, remoteHost)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList")
 @Composable
 internal fun AgentHubBottomSheet(
     wsUrl: String,
     token: String?,
+    selfIdentity: AgentHubSelfHostIdentity,
     activeSessionId: String?,
-    onJumpToSession: (sessionId: String, agentId: String?, cwd: String?) -> Unit,
+    onJumpToSession: (
+        sessionId: String,
+        agentId: String?,
+        cwd: String?,
+        hostId: String?,
+        hostWsUrl: String?,
+        hostWebUrl: String?,
+    ) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val currentOnJump by rememberUpdatedState(onJumpToSession)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val controller = remember(wsUrl, token) {
+    val controller = remember(wsUrl, token, selfIdentity) {
         AgentHubSheetController(
             scope = scope,
             wsUrl = wsUrl,
             token = token,
-            onJumpToSession = { sid, aid, cwd -> currentOnJump(sid, aid, cwd) },
+            selfIdentity = selfIdentity,
+            onJumpToSession = { sid, aid, cwd, hid, hws, hweb -> currentOnJump(sid, aid, cwd, hid, hws, hweb) },
             onDismiss = { currentOnDismiss() },
         )
     }
@@ -267,19 +270,27 @@ internal fun AgentHubBottomSheet(
         ) {
             AgentHubSheetHeader(
                 loading = uiState.loading,
-                onRefresh = { controller.reload(uiState.filter) },
+                onRefresh = { controller.reload(uiState.filter, uiState.scope) },
                 onClose = controller::dismiss,
             )
+            if ((uiState.snapshot?.hostCount ?: 1u) > 1u) {
+                AgentHubScopeChipRow(
+                    selected = uiState.scope,
+                    snapshot = uiState.snapshot,
+                    onSelect = { controller.reload(uiState.filter, it) },
+                )
+            }
             AgentHubFilterChipRow(
                 selected = uiState.filter,
                 snapshot = uiState.snapshot,
-                onSelect = controller::reload,
+                onSelect = { controller.reload(it, uiState.scope) },
             )
             AgentHubFeedbackBanner(feedback = uiState.feedback)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             AgentHubNodeList(
                 snapshot = uiState.snapshot,
                 loading = uiState.loading,
+                selfIdentity = selfIdentity,
                 activeSessionId = activeSessionId,
                 busyNodeIds = uiState.busyNodeIds,
                 steerNodeId = controller.steerNodeId,
@@ -292,6 +303,37 @@ internal fun AgentHubBottomSheet(
                 onWakeDag = controller::wakeDag,
                 onRewindRetry = controller::rewindRetry,
                 onCancel = controller::cancel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AgentHubScopeChipRow(
+    selected: AgentHubScopeTab,
+    snapshot: CoreAgentHubSnapshot?,
+    onSelect: (AgentHubScopeTab) -> Unit,
+) {
+    val hostRatio = snapshot?.let { "${it.reachableHosts}/${it.hostCount}" }.orEmpty()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AgentHubScopeTab.entries.forEach { tab ->
+            FilterChip(
+                selected = selected == tab,
+                onClick = { onSelect(tab) },
+                label = {
+                    Text(
+                        if (tab == AgentHubScopeTab.ALL && hostRatio.isNotEmpty()) {
+                            "${tab.label} ($hostRatio)"
+                        } else {
+                            tab.label
+                        },
+                    )
+                },
             )
         }
     }
@@ -376,10 +418,12 @@ private fun AgentHubSheetHeader(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun AgentHubNodeList(
     snapshot: CoreAgentHubSnapshot?,
     loading: Boolean,
+    selfIdentity: AgentHubSelfHostIdentity,
     activeSessionId: String?,
     busyNodeIds: Set<String>,
     steerNodeId: String?,
@@ -427,10 +471,11 @@ private fun AgentHubNodeList(
             .heightIn(max = 520.dp),
     ) {
         items(nodes, key = { it.nodeId }) { node ->
+            val isSelf = selfIdentity.isSelfNode(node.hostId, node.hostWsUrl)
             AgentHubNodeRow(
                 node = node,
                 palette = palette,
-                isCurrent = activeSessionId != null && node.sessionId == activeSessionId,
+                isCurrent = isSelf && activeSessionId != null && node.sessionId == activeSessionId,
                 busy = node.nodeId in busyNodeIds,
                 showSteerInput = steerNodeId == node.nodeId,
                 steerText = steerText,

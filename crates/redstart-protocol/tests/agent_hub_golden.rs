@@ -86,6 +86,9 @@ fn agent_hub_breaks_cycles_and_sanitizes_control_and_bidi_chars() {
             session_id: Some("n1".to_owned()),
             run_id: None,
             host_id: None,
+            host_name: None,
+            host_web_url: None,
+            host_ws_url: None,
             cwd: None,
             role: None,
             updated_at: 10,
@@ -103,6 +106,9 @@ fn agent_hub_breaks_cycles_and_sanitizes_control_and_bidi_chars() {
             session_id: Some("n2".to_owned()),
             run_id: None,
             host_id: None,
+            host_name: None,
+            host_web_url: None,
+            host_ws_url: None,
             cwd: None,
             role: None,
             updated_at: 20,
@@ -142,6 +148,9 @@ fn make_dag_node(
         session_id: None,
         run_id: Some(id.to_owned()),
         host_id: None,
+        host_name: None,
+        host_web_url: None,
+        host_ws_url: None,
         cwd: None,
         role: None,
         updated_at,
@@ -361,4 +370,55 @@ fn agent_hub_second_root_with_ten_occupied_lanes_preserves_lane_9_and_merges() {
             join_node.node_id
         );
     }
+}
+
+#[test]
+fn agent_hub_preserves_long_namespaced_peer_node_and_parent_ids_over_128_chars() {
+    let prefix =
+        "peer:mesh-12345678-1234-1234-1234-1234567890ab:session:".to_owned() + &"a".repeat(100);
+    let root_id = format!("{prefix}-root");
+    let child_a = format!("{prefix}-child-a");
+    let child_b = format!("{prefix}-child-b");
+    assert!(root_id.len() > 150);
+
+    let snap = build_agent_hub_snapshot(
+        vec![
+            make_dag_node(
+                &root_id,
+                &[],
+                AgentHubNodeKind::Session,
+                AgentHubNodeStatus::Running,
+                100,
+            ),
+            make_dag_node(
+                &child_a,
+                &[&root_id],
+                AgentHubNodeKind::Fork,
+                AgentHubNodeStatus::Running,
+                110,
+            ),
+            make_dag_node(
+                &child_b,
+                &[&root_id],
+                AgentHubNodeKind::Fork,
+                AgentHubNodeStatus::Running,
+                120,
+            ),
+        ],
+        500,
+    );
+
+    assert_eq!(snap.nodes.len(), 3);
+    let a = snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == child_a)
+        .expect("child_a retained");
+    let b = snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == child_b)
+        .expect("child_b retained");
+    assert_eq!(a.parent_ids, vec![root_id.clone()]);
+    assert_eq!(b.parent_ids, vec![root_id]);
 }

@@ -67,6 +67,7 @@ pub mod db_panels;
 pub mod db_session_lineage;
 pub mod db_types;
 pub mod env_file;
+pub(crate) mod fleet_agent_hub;
 pub mod fleet_aggregate;
 pub mod fleet_client;
 pub mod fleet_dirs;
