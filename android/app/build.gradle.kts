@@ -38,7 +38,7 @@ android {
     val resolvedVersionName = if (!rawVersionName.isNullOrBlank()) {
         rawVersionName.trim()
     } else {
-        "0.10.4"
+        "0.11.0"
     }
 
     defaultConfig {
