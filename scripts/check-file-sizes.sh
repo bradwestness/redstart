@@ -23,7 +23,9 @@ mapfile -t FILES < <(
     crates/*/src \
     crates/*/assets/ts \
     android/app/src/main/java/cc/westness/redstart \
-    -type f \( -name '*.rs' -o -name '*.kt' -o -name '*.ts' \) 2>/dev/null | sort
+    ios/Redstart/Sources \
+    ios/RedstartTests \
+    -type f \( -name '*.rs' -o -name '*.kt' -o -name '*.ts' -o -name '*.swift' \) 2>/dev/null | sort
 )
 
 failures=0

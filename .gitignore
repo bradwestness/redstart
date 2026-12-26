@@ -7,6 +7,11 @@ android/build/
 android/app/build/
 android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
+ios/Redstart.xcodeproj/
+ios/Redstart/Resources/Info.plist
+ios/Packages/RedstartCore/RedstartCoreFFI.xcframework/
+ios/Packages/RedstartCore/Sources/RedstartCore/redstart_core.swift
+ios/DerivedData/
 *.apk
 *.aab
 *.keystore
