@@ -3,6 +3,12 @@ import { $, getDefaultCwd, getShellEl, isRecord } from '@rs/dom';
 import { applyOpenWorkspaceInspectorClasses } from '@rs/panel_resizers';
 import { resetPanelStore } from '@rs/panel_store';
 import { resetSessionStore } from '@rs/session_store';
+import {
+  getTabAgent,
+  getTabSessionForAgent,
+  setTabAgent,
+  setTabSessionForAgent,
+} from '@rs/ws_reconnect';
 import type {
   AuthRequiredTimelineItem,
   ConfigOption,
@@ -302,13 +308,7 @@ export function hasDraftForAgent(
   return d.agentId != null ? d.agentId === agentId : (!agentId || allowUnscoped);
 }
 
-export function getTabSessionForAgent(agentId: string | null): string | null {
-  try {
-    return sessionStorage.getItem(`rs_tab_session:${agentId || 'default'}`) || null;
-  } catch {
-    return null;
-  }
-}
+export { getTabAgent, getTabSessionForAgent, setTabAgent };
 
 export function sessionRecencyScore(s: SessionRecord): number {
   const localTs = state.recentOrder.get(s.sessionId) || 0;
@@ -345,13 +345,9 @@ export function pickPreferredSession(agentId: string | null): SessionRecord | nu
 }
 
 export function persistClientState(patch: Partial<SavedClientState>): void {
+  if (patch.active_agent_id) setTabAgent(patch.active_agent_id);
   if (patch.active_session_id) {
-    try {
-      const k = `rs_tab_session:${patch.active_agent_id || state.activeAgentId || 'default'}`;
-      sessionStorage.setItem(k, patch.active_session_id);
-    } catch {
-      /* sessionStorage unavailable */
-    }
+    setTabSessionForAgent(patch.active_agent_id || state.activeAgentId, patch.active_session_id);
   }
   const nextByAgent = {
     ...(state.savedState.last_sessions_by_agent || {}),

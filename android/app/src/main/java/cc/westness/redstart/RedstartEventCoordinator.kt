@@ -125,7 +125,11 @@ internal class RedstartEventCoordinator(
         } else if (event.state is ConnectionState.Disconnected || event.state is ConnectionState.Error) {
             rt.clientHolder.markEpochDisconnected(epoch)
         }
+        val isDisconnectedEvent = event.state is ConnectionState.Disconnected
         val applied = rt.updateStateForEpoch(epoch) {
+            val willAutoReconnect = isDisconnectedEvent &&
+                it.url.isNotBlank() &&
+                !it.isHardIncompatibleHost()
             SessionLifecycleReducers.applyConnectionChanged(
                 current = it,
                 label = label,
@@ -133,13 +137,14 @@ internal class RedstartEventCoordinator(
                 errMsg = errMsg,
                 connectInFlight = rt.pendingConnectActions.isConnectInFlight(),
                 suppressErrorDialog = rt.suppressErrorDialog,
+                willAutoReconnect = willAutoReconnect,
             )
         }
         if (!connected && applied && epoch == rt.connectionEpoch.get()) {
             rt.voiceCoordinator.cancelPushToTalk()
             rt.stopTurnService()
         }
-        if (event.state is ConnectionState.Disconnected && applied && epoch == rt.connectionEpoch.get()) {
+        if (isDisconnectedEvent && applied && epoch == rt.connectionEpoch.get()) {
             rt.bus.scheduleAutoReconnect(epoch)
         }
     }

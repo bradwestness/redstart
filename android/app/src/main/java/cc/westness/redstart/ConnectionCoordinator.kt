@@ -18,7 +18,7 @@ import uniffi.redstart_core.RedstartEventListener
 internal class ConnectionCoordinator(
     private val rt: ViewModelRuntime,
 ) {
-    private val bootstrap = ConnectionSessionBootstrap(
+    internal val bootstrap = ConnectionSessionBootstrap(
         rt = rt,
         onAbortHardIncompatible = ::abortConnectForHardIncompatibility,
         onTeardownDisconnected = ::teardownDisconnectedConnectClient,
@@ -33,7 +33,14 @@ internal class ConnectionCoordinator(
         preferredSessionId: String? = null,
         isAutoReconnect: Boolean = false,
     ) = connectInternal(
-        HostConnectParams(url, cwd, token, hostName, preferredSessionId = preferredSessionId),
+        HostConnectParams(
+            url = url,
+            cwd = cwd,
+            token = token,
+            hostName = hostName,
+            preferredSessionId = preferredSessionId,
+            preserveSession = isAutoReconnect && !preferredSessionId.isNullOrBlank(),
+        ),
         isAutoReconnect = isAutoReconnect,
     )
 
@@ -41,12 +48,15 @@ internal class ConnectionCoordinator(
         val s = rt.state.value
         if (s.url.isBlank()) return
         rt.reconnectCoordinator.cancel(resetAttempts = true)
-        connect(
-            url = s.url,
-            cwd = s.cwd,
-            token = s.token,
-            hostName = s.hostName,
-            preferredSessionId = s.sessionId,
+        connectInternal(
+            HostConnectParams(
+                url = s.url,
+                cwd = s.cwd,
+                token = s.token,
+                hostName = s.hostName,
+                preferredSessionId = s.sessionId,
+                preserveSession = !s.sessionId.isNullOrBlank(),
+            ),
             isAutoReconnect = false,
         )
     }
@@ -64,12 +74,15 @@ internal class ConnectionCoordinator(
             PostConnectDispatch.START_CONNECT -> {
                 if (cur.url.isNotBlank()) {
                     rt.reconnectCoordinator.cancel(resetAttempts = true)
-                    connect(
-                        url = cur.url,
-                        cwd = connectCwd,
-                        token = cur.token,
-                        hostName = cur.hostName,
-                        preferredSessionId = preferredSessionId,
+                    connectInternal(
+                        HostConnectParams(
+                            url = cur.url,
+                            cwd = connectCwd,
+                            token = cur.token,
+                            hostName = cur.hostName,
+                            preferredSessionId = preferredSessionId,
+                            preserveSession = !preferredSessionId.isNullOrBlank(),
+                        ),
                         isAutoReconnect = false,
                     )
                 }

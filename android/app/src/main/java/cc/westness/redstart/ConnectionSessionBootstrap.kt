@@ -42,7 +42,8 @@ internal class ConnectionSessionBootstrap(
             return
         }
         val currentAgentId = ServerUrlResolver.inferAgentIdFromUrl(trimmedUrl) ?: rt.state.value.activeAgentId
-        val (remoteState, connectCatalog) = fetchConnectRemoteMetadata(trimmedUrl, reqToken, currentAgentId, isAutoReconnect)
+        val preserveSession = isAutoReconnect || p.preserveSession
+        val (remoteState, connectCatalog) = fetchConnectRemoteMetadata(trimmedUrl, reqToken, currentAgentId, preserveSession)
         checkConnectStillActive(epoch, mySelectGen)
         val effectiveArchivedIds = resolveConnectArchivedIds(connectCatalog, trimmedUrl, reqToken, connHostId, isAutoReconnect, epoch, mySelectGen)
         val sessions = connectCatalog?.sessions ?: runCatching { nextClient.listSessionsParsed() }
@@ -59,6 +60,7 @@ internal class ConnectionSessionBootstrap(
             rt.pendingConnectActions.takePendingBeforeSessionOpen(epoch),
             rt.state.value.cwd,
             effectiveArchivedIds,
+            preservePreferredSession = preserveSession,
         )
         checkConnectStillActive(epoch, mySelectGen)
         if (effectiveCwd != rt.state.value.cwd) {
@@ -71,7 +73,7 @@ internal class ConnectionSessionBootstrap(
             }
         }
         val activeSession = openOrCreateSessionForConnect(
-            nextClient, targetSession, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, epoch, mySelectGen,
+            nextClient, targetSession, sessions, trimmedUrl, reqToken, connHostId, currentAgentId, effectiveCwd, preserveSession, epoch, mySelectGen,
         )
         checkConnectStillActive(epoch, mySelectGen)
         val updatedSessions = mergeSessionsPreservingActive(sessions, rt.state.value.sessions, activeSession, rt.state.value.cwd)
@@ -144,11 +146,13 @@ internal class ConnectionSessionBootstrap(
     private suspend fun openOrCreateSessionForConnect(
         nextClient: RedstartClient,
         targetSession: SessionInfo?,
+        sessions: List<SessionInfo>,
         trimmedUrl: String,
         reqToken: String?,
         connHostId: String,
         currentAgentId: String?,
         effectiveCwd: String,
+        preserveSession: Boolean,
         epoch: Long,
         mySelectGen: Long,
     ): String {
@@ -166,7 +170,11 @@ internal class ConnectionSessionBootstrap(
             rt.searchIndex.indexSession(tid, committed, connHostId, title = targetSession.title, cwd = openSnap.cwd ?: targetSession.cwd ?: effectiveCwd)
             return tid
         }
-        return loadOrCreateConnectSession(nextClient, tid, trimmedUrl, reqToken, connHostId, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen)
+        val catalogHasSession = sessions.any { it.id == tid }
+        return loadOrCreateConnectSession(
+            nextClient, tid, trimmedUrl, reqToken, connHostId, effectiveCwd, extraDirs, mcpServers,
+            preserveSession, catalogHasSession, epoch, mySelectGen,
+        )
     }
 
     @Suppress("LongParameterList")
@@ -179,6 +187,8 @@ internal class ConnectionSessionBootstrap(
         effectiveCwd: String,
         extraDirs: List<String>,
         mcpServers: List<McpServerConfig>,
+        preserveSession: Boolean,
+        catalogHasSession: Boolean,
         epoch: Long,
         mySelectGen: Long,
     ): String {
@@ -195,6 +205,17 @@ internal class ConnectionSessionBootstrap(
             return tid
         }
         rt.replayBuffer.discard(tid)
+        val hasLocalTimeline = rt.state.value.sessionId == tid && rt.state.value.items.isNotEmpty()
+        if (preserveSession && (hasLocalTimeline || catalogHasSession)) {
+            rt.state.update { cur ->
+                if (rt.isSelectionCurrent(mySelectGen, epoch) && cur.sessionId == tid) {
+                    cur.copy(isLoadingSession = false)
+                } else {
+                    cur
+                }
+            }
+            return tid
+        }
         return createFreshConnectSession(nextClient, effectiveCwd, extraDirs, mcpServers, epoch, mySelectGen, "Started a fresh session here")
     }
 
@@ -251,7 +272,7 @@ internal class ConnectionSessionBootstrap(
             activeSession,
             epoch,
             currentAgentId,
-            !isAutoReconnect,
+            !isAutoReconnect && !p.preserveSession,
             rt.state.value.serverHandshake?.hostId ?: p.serverHostId,
             connHostId,
         )
@@ -279,17 +300,67 @@ internal class ConnectionSessionBootstrap(
         rt.scheduleIdleBackgroundIndexing(expectedEpoch = epoch)
     }
 
-    private suspend fun dispatchPendingPromptAfterConnect(epoch: Long, trimmedUrl: String, activeSession: String) {
-        val queued = rt.pendingPromptAfterConnect ?: return
-        if (queued.targetUrl != trimmedUrl) return
-        if (queued.targetSessionId != null && queued.targetSessionId != activeSession) return
-        rt.pendingPromptAfterConnect = null
-        withContext(Dispatchers.Main) {
-            if (epoch != rt.connectionEpoch.get()) return@withContext
-            if (rt.state.value.serverHandshake?.isHardIncompatible() == true) {
-                rt.state.update { it.copy(composerDraft = it.composerDraft.ifBlank { queued.text }) }
+    internal suspend fun dispatchPendingPromptAfterConnect(epoch: Long, trimmedUrl: String, activeSession: String) {
+        if (epoch != rt.connectionEpoch.get()) return
+        when (val decision = resolvePendingPromptAfterConnect(rt.pendingPromptAfterConnect, trimmedUrl, activeSession)) {
+            PendingPromptDispatchDecision.Ignore -> return
+            is PendingPromptDispatchDecision.RestoreMismatch -> {
+                if (rt.pendingPromptAfterConnect === decision.prompt) rt.pendingPromptAfterConnect = null
+                restoreMismatchedPendingPrompt(epoch, decision.targetSessionId, decision.prompt.text)
+            }
+            is PendingPromptDispatchDecision.Dispatch -> {
+                if (rt.pendingPromptAfterConnect === decision.prompt) rt.pendingPromptAfterConnect = null
+                withContext(Dispatchers.Main) {
+                    if (epoch != rt.connectionEpoch.get()) return@withContext
+                    if (rt.state.value.serverHandshake?.isHardIncompatible() == true) {
+                        rt.state.update {
+                            it.copy(
+                                composerDraft = DraftRestoreReducers.mergeRestoredDraftText(
+                                    it.composerDraft,
+                                    decision.prompt.text,
+                                ),
+                            )
+                        }
+                    } else {
+                        rt.bus.sendPrompt(decision.prompt.text, decision.prompt.audioClip)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restoreMismatchedPendingPrompt(epoch: Long, targetSessionId: String, promptText: String) {
+        var saveToSessionId: String? = null
+        var hostId = ""
+        val applied = rt.updateStateForEpoch(epoch) { cur ->
+            val plan = DraftRestoreReducers.planMismatchedPendingPromptRestore(cur, targetSessionId, promptText)
+            saveToSessionId = plan.saveToDraftStoreSessionId
+            hostId = cur.activeHostId
+            plan.nextState
+        }
+        if (applied) {
+            saveToSessionId?.let { sid -> rt.draftStore.mergeDraft(hostId, sid, promptText) }
+        }
+    }
+
+    internal sealed interface PendingPromptDispatchDecision {
+        data object Ignore : PendingPromptDispatchDecision
+        data class Dispatch(val prompt: QueuedPrompt) : PendingPromptDispatchDecision
+        data class RestoreMismatch(val prompt: QueuedPrompt, val targetSessionId: String) : PendingPromptDispatchDecision
+    }
+
+    internal companion object {
+        fun resolvePendingPromptAfterConnect(
+            queued: QueuedPrompt?,
+            trimmedUrl: String,
+            activeSession: String,
+        ): PendingPromptDispatchDecision {
+            if (queued == null || queued.targetUrl != trimmedUrl) return PendingPromptDispatchDecision.Ignore
+            val targetSid = queued.targetSessionId
+            return if (targetSid != null && targetSid != activeSession) {
+                PendingPromptDispatchDecision.RestoreMismatch(queued, targetSid)
             } else {
-                rt.bus.sendPrompt(queued.text, queued.audioClip)
+                PendingPromptDispatchDecision.Dispatch(queued)
             }
         }
     }

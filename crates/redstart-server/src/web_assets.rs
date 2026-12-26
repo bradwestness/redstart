@@ -151,6 +151,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "ws",
     "ws_handshake",
     "ws_messages",
+    "ws_reconnect",
 ];
 
 pub(crate) const MIME_CSS: &str = "text/css; charset=utf-8";

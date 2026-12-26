@@ -345,17 +345,20 @@ internal object HostTargetResolver {
         pendingAction: PendingPostConnectAction?,
         fallbackCwd: String,
         archivedSessionIds: Set<String> = emptySet(),
+        preservePreferredSession: Boolean = false,
     ): ConnectTargetSelection {
         val pendingNew = pendingAction as? PendingPostConnectAction.StartNewSession
         val pendingTargetSid = (pendingAction as? PendingPostConnectAction.SelectSession)?.sessionId
         val explicitTargetSid = preferredSessionId?.takeIf { explicitSessionTarget && it.isNotBlank() }
+        val preservedTargetSid = preferredSessionId
+            ?.takeIf { preservePreferredSession && it.isNotBlank() && it !in archivedSessionIds }
         val emptyCatalogFallbackSid = preferredSessionId
             ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.isEmpty() }
         val targetSessionId = selectConnectTargetSessionId(
             sessions, remoteState, currentAgentId, preferredSessionId, archivedSessionIds,
-            pendingNew != null, pendingTargetSid, explicitTargetSid, emptyCatalogFallbackSid,
+            pendingNew != null, pendingTargetSid, explicitTargetSid, preservedTargetSid, emptyCatalogFallbackSid,
         )
-        val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid ?: emptyCatalogFallbackSid
+        val fallbackTargetSid = pendingTargetSid ?: explicitTargetSid ?: preservedTargetSid ?: emptyCatalogFallbackSid
         val targetSession = targetSessionId?.let { tid ->
             sessions.firstOrNull { it.id == tid }
                 ?: fallbackTargetSid?.let { SessionInfo(id = it, title = null, cwd = fallbackCwd) }
@@ -374,11 +377,13 @@ internal object HostTargetResolver {
         isPendingNew: Boolean,
         pendingTargetSid: String?,
         explicitTargetSid: String?,
+        preservedTargetSid: String?,
         emptyCatalogFallbackSid: String?,
     ): String? {
         if (isPendingNew) return null
         if (!pendingTargetSid.isNullOrBlank()) return pendingTargetSid
         if (explicitTargetSid != null) return explicitTargetSid
+        if (preservedTargetSid != null) return preservedTargetSid
         val unarchivedPreferred = preferredSessionId
             ?.takeIf { it.isNotBlank() && it !in archivedSessionIds && sessions.any { s -> s.id == it } }
         return unarchivedPreferred

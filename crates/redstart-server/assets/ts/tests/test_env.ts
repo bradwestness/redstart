@@ -31,6 +31,7 @@ import { resetPrefsForTest, resetTtsForTest } from '@rs/tts';
 import { resetAgentQuotaState } from '@rs/usage';
 import { resetPttForTest } from '@rs/voice';
 import { resetWorktreesForTest } from '@rs/worktrees';
+import { resetWsReconnectForTest } from '@rs/ws_reconnect';
 
 export {
   makeMockDocument,
@@ -75,6 +76,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   clearTurnTelemetryCache();
   resetAgentQuotaState();
   resetExternalCliBannerForTest();
+  resetWsReconnectForTest();
 }
 
 export async function withBrowserEnv<T>(
