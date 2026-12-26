@@ -313,12 +313,12 @@ pub async fn fetch_peer_active_turn_count(
     })
 }
 
-/// Checks for available server updates on a trusted peer via `/api/server/update/check`.
+/// Checks for available server updates on a trusted peer via `/api/server/update/check?force=1`.
 pub async fn fetch_peer_update_check(
     peer: &FleetPeerRecord,
     self_host_id: Option<&str>,
 ) -> Result<PeerUpdateCheckPayload> {
-    peer_get_json(peer, "/api/server/update/check", self_host_id).await
+    peer_get_json(peer, "/api/server/update/check?force=1", self_host_id).await
 }
 
 /// Triggers self-update on a trusted peer via `POST /api/server/update`.

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Fleet Peer Update Check Cache Bypass (`redstart-server` & Android):** Passed `?force=1` when Fleet Hosts triggers an explicit `check_updates=1` probe against sibling peers (and routed self's check through `check_for_update_cached(..., force=true)`), plus passed `force = true` for Android's direct saved-host fallback probes, so newly published releases show up immediately across all fleet hosts instead of serving stale 30-minute cached update checks ([fleet_client.rs](crates/redstart-server/src/fleet_client.rs), [fleet_health.rs](crates/redstart-server/src/fleet_health.rs), [FleetMergeHelpers.kt](android/app/src/main/java/cc/westness/redstart/FleetMergeHelpers.kt)).
+
 ## [0.11.0] - 2026-12-26
 
 ### Added
