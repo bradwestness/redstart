@@ -38,6 +38,7 @@ internal class RawNotificationDispatcher(
                         command = classified.command,
                         reason = classified.reason,
                         cwd = classified.cwd,
+                        sessionId = classified.sessionId,
                     ),
                 )
                 rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }
@@ -261,6 +262,7 @@ internal class RawNotificationDispatcher(
         val ev = parsePhoneBridgeEvent(params) ?: return
         if (ev is PhoneBridgeEvent.ReceiveFile) {
             val cur = rt.state.value
+            if (!shouldHandlePhoneBridgeSession(cur, ev.file.sessionId)) return
             val inlineItem = resolveInlineSharedMediaForState(cur, ev.file)
             if (inlineItem != null) {
                 rt.mutateTimeline(
@@ -276,8 +278,12 @@ internal class RawNotificationDispatcher(
                 return
             }
         }
-        if (!rt.updateStateForEpoch(epoch) { applyPhoneBridgeEventToState(it, ev) }) return
-        if (ev is PhoneBridgeEvent.Speak && epoch == rt.connectionEpoch.get()) {
+        var shouldSpeak = false
+        val applied = rt.updateStateForEpoch(epoch) { cur ->
+            shouldSpeak = ev is PhoneBridgeEvent.Speak && shouldHandlePhoneBridgeSession(cur, ev.sessionId)
+            applyPhoneBridgeEventToState(cur, ev)
+        }
+        if (applied && ev is PhoneBridgeEvent.Speak && shouldSpeak && epoch == rt.connectionEpoch.get()) {
             rt.voiceCoordinator.speakPhoneAnnouncement(ev.text)
         }
     }

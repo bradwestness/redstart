@@ -86,8 +86,8 @@ async fn enqueue_panel_callback(
     req_cwd: Option<&str>,
     prompt: &str,
 ) -> Result<(), EnqueueError> {
-    let agent_id = resolve_callback_agent(state, db, req_agent_id).await;
-    let cwd = resolve_callback_cwd(state, db, req_cwd).await;
+    let (agent_id, cwd) =
+        resolve_callback_routing(state, db, session_id, req_agent_id, req_cwd).await;
     let blocks_json = json!([{ "type": "text", "text": prompt }]).to_string();
     let display_label = build_queue_label("", prompt, 0);
     enqueue_prompt_bounded(
@@ -110,43 +110,63 @@ async fn enqueue_panel_callback(
     Ok(())
 }
 
-async fn resolve_callback_agent(
-    state: &RouterState,
-    db: &ServerDb,
-    explicit: Option<&str>,
-) -> String {
-    if let Some(a) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return a.to_owned();
-    }
-    if let Ok(st) = db.get_client_state().await
-        && let Some(active) = st.active_agent_id.filter(|s| !s.trim().is_empty())
-    {
-        return active;
-    }
-    state.app.registry.default_id().to_owned()
+fn first_non_empty<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
-async fn resolve_callback_cwd(
+async fn resolve_callback_routing(
     state: &RouterState,
     db: &ServerDb,
-    explicit: Option<&str>,
-) -> String {
-    if let Some(c) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return c.to_owned();
-    }
-    if let Ok(st) = db.get_client_state().await
-        && let Some(active) = st.active_cwd.filter(|s| !s.trim().is_empty())
-    {
-        return active;
-    }
-    state
-        .app
-        .registry
-        .default_cwd
-        .as_deref()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
-        .to_string_lossy()
-        .into_owned()
+    session_id: &str,
+    explicit_agent: Option<&str>,
+    explicit_cwd: Option<&str>,
+) -> (String, String) {
+    let meta = db.get_session_meta(session_id).await.ok().flatten();
+    let client_state = db.get_client_state().await.ok();
+    let active_matches = client_state
+        .as_ref()
+        .and_then(|st| st.active_session_id.as_deref())
+        .map(str::trim)
+        == Some(session_id.trim());
+    let agent_id = first_non_empty([
+        explicit_agent,
+        meta.as_ref().and_then(|m| m.agent_id.as_deref()),
+        active_matches
+            .then(|| {
+                client_state
+                    .as_ref()
+                    .and_then(|st| st.active_agent_id.as_deref())
+            })
+            .flatten(),
+    ])
+    .unwrap_or_else(|| state.app.registry.default_id().to_owned());
+    let cwd = first_non_empty([
+        explicit_cwd,
+        meta.as_ref().and_then(|m| m.cwd.as_deref()),
+        active_matches
+            .then(|| {
+                client_state
+                    .as_ref()
+                    .and_then(|st| st.active_cwd.as_deref())
+            })
+            .flatten(),
+    ])
+    .unwrap_or_else(|| {
+        state
+            .app
+            .registry
+            .default_cwd
+            .as_deref()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+            .to_string_lossy()
+            .into_owned()
+    });
+    (agent_id, cwd)
 }
 
 async fn handle_toggle_checklist(
@@ -188,8 +208,14 @@ async fn handle_toggle_checklist(
             .into_response();
     };
 
-    let callback_agent_id = resolve_callback_agent(state, db, req.agent_id.as_deref()).await;
-    let callback_cwd = resolve_callback_cwd(state, db, req.cwd.as_deref()).await;
+    let (callback_agent_id, callback_cwd) = resolve_callback_routing(
+        state,
+        db,
+        session_id,
+        req.agent_id.as_deref(),
+        req.cwd.as_deref(),
+    )
+    .await;
     let params = AtomicChecklistToggleParams {
         session_id,
         panel_id,
@@ -236,6 +262,56 @@ async fn handle_toggle_checklist(
     }
 }
 
+const MAX_SUGGEST_REASON_CHARS: usize = 240;
+const MAX_SUGGEST_CWD_CHARS: usize = 1024;
+
+fn build_suggest_terminal_frame(
+    session_id: &str,
+    panel_title: &str,
+    action_label: &str,
+    cmd: &str,
+    cwd: Option<&str>,
+) -> Option<(String, String)> {
+    let command = redstart_protocol::sanitize_terminal_command(cmd)?;
+    let reason = redstart_protocol::sanitize_terminal_command(&format!(
+        "Panel: {panel_title} — {action_label}"
+    ))
+    .map(|s| s.chars().take(MAX_SUGGEST_REASON_CHARS).collect::<String>());
+    let work_dir = cwd
+        .and_then(redstart_protocol::sanitize_terminal_command)
+        .map(|s| s.chars().take(MAX_SUGGEST_CWD_CHARS).collect::<String>());
+
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "action".to_owned(),
+        serde_json::Value::String("suggest_terminal_command".to_owned()),
+    );
+    let trimmed_sid = session_id.trim();
+    if !trimmed_sid.is_empty() {
+        params.insert(
+            "sessionId".to_owned(),
+            serde_json::Value::String(trimmed_sid.to_owned()),
+        );
+    }
+    params.insert(
+        "command".to_owned(),
+        serde_json::Value::String(command.clone()),
+    );
+    if let Some(reason) = reason {
+        params.insert("reason".to_owned(), serde_json::Value::String(reason));
+    }
+    if let Some(work_dir) = work_dir {
+        params.insert("cwd".to_owned(), serde_json::Value::String(work_dir));
+    }
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "redstart/phone_action",
+        "params": serde_json::Value::Object(params),
+    })
+    .to_string();
+    Some((command, frame))
+}
+
 fn dispatch_suggest_terminal(
     state: &RouterState,
     stored: &StoredSessionPanel,
@@ -243,17 +319,19 @@ fn dispatch_suggest_terminal(
     cmd: &str,
     cwd: Option<&str>,
 ) -> Response {
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": {
-            "action": "suggest_terminal_command",
-            "command": cmd,
-            "reason": format!("Panel: {} — {}", stored.spec.title, action.label),
-            "cwd": cwd
-        }
-    })
-    .to_string();
+    let Some((clean_cmd, frame)) = build_suggest_terminal_frame(
+        &stored.session_id,
+        &stored.spec.title,
+        &action.label,
+        cmd,
+        cwd,
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "suggested command must contain at least one printable character" })),
+        )
+            .into_response();
+    };
     let _ = state.phone_action_tx.send(frame);
     info!(
         session_id = %stored.session_id,
@@ -266,7 +344,7 @@ fn dispatch_suggest_terminal(
         "mode": "suggest_terminal",
         "panel_id": stored.spec.panel_id,
         "action_id": action.id,
-        "command": cmd
+        "command": clean_cmd
     }))
     .into_response()
 }
@@ -317,7 +395,19 @@ async fn handle_invoke_action(
     };
 
     if let Some(cmd) = action.suggest_command.as_deref() {
-        return dispatch_suggest_terminal(state, &stored, action, cmd, req.cwd.as_deref());
+        let clean_req_cwd = req
+            .cwd
+            .as_deref()
+            .and_then(redstart_protocol::sanitize_terminal_command);
+        let (_, resolved_cwd) = resolve_callback_routing(
+            state,
+            db,
+            session_id,
+            req.agent_id.as_deref(),
+            clean_req_cwd.as_deref(),
+        )
+        .await;
+        return dispatch_suggest_terminal(state, &stored, action, cmd, Some(&resolved_cwd));
     }
 
     if action.kind == PanelActionKind::Pick {
@@ -362,4 +452,37 @@ async fn handle_invoke_action(
         "prompt": prompt
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn suggest_terminal_frame_includes_session_id_and_sanitizes_fields() {
+        let (clean_cmd, frame) = build_suggest_terminal_frame(
+            "sess-panel-7",
+            "Deploy\nBoard",
+            "Inspect\r\nLogs",
+            "journalctl -u redstart\r\n\u{202E}",
+            Some("/srv/app\r\n\x1b[31m"),
+        )
+        .expect("valid suggestion frame");
+        assert_eq!(clean_cmd, "journalctl -u redstart");
+
+        let parsed: Value = serde_json::from_str(&frame).expect("valid json");
+        assert_eq!(parsed["method"], "redstart/phone_action");
+        assert_eq!(parsed["params"]["action"], "suggest_terminal_command");
+        assert_eq!(parsed["params"]["sessionId"], "sess-panel-7");
+        assert_eq!(parsed["params"]["command"], "journalctl -u redstart");
+        assert_eq!(parsed["params"]["cwd"], "/srv/app[31m");
+        let reason = parsed["params"]["reason"].as_str().expect("reason");
+        assert!(!reason.contains('\n') && !reason.contains('\r'));
+
+        assert!(
+            build_suggest_terminal_frame("sess-panel-7", "Title", "Label", "\r\n\x1b", None)
+                .is_none()
+        );
+    }
 }

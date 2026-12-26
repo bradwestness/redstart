@@ -32,6 +32,7 @@ data class PendingPhoneClipboard(
     val text: String,
     val label: String,
     val sensitive: Boolean,
+    val sessionId: String? = null,
 )
 
 data class PendingPhoneFile(
@@ -40,11 +41,12 @@ data class PendingPhoneFile(
     val filename: String,
     val sizeBytes: Long,
     val label: String,
+    val sessionId: String? = null,
 )
 
 sealed class PhoneBridgeEvent {
-    data class OpenUrl(val url: String) : PhoneBridgeEvent()
-    data class Speak(val text: String, val interrupt: Boolean) : PhoneBridgeEvent()
+    data class OpenUrl(val url: String, val sessionId: String? = null) : PhoneBridgeEvent()
+    data class Speak(val text: String, val interrupt: Boolean, val sessionId: String? = null) : PhoneBridgeEvent()
     data class CopyClipboard(val clip: PendingPhoneClipboard) : PhoneBridgeEvent()
     data class ReceiveFile(val file: PendingPhoneFile) : PhoneBridgeEvent()
     data class HumanOpRequested(val op: PendingHumanOpUi) : PhoneBridgeEvent()
@@ -56,70 +58,86 @@ sealed class PhoneBridgeEvent {
 private const val MAX_PREVIEW_CHARS = 320
 
 
-fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? = when (params.optString("action")) {
-    "open_url" -> {
-        val url = params.optString("url").trim()
-        if (url.startsWith("http://") || url.startsWith("https://")) PhoneBridgeEvent.OpenUrl(url) else null
-    }
-    "speak" -> {
-        val text = params.optString("text").trim()
-        if (text.isNotEmpty()) {
-            PhoneBridgeEvent.Speak(text = text, interrupt = params.optBoolean("interrupt", false))
-        } else {
-            null
+fun parsePhoneBridgeEvent(params: JSONObject): PhoneBridgeEvent? {
+    val sid = params.optString("sessionId").trim().ifBlank { null }
+    return when (params.optString("action")) {
+        "open_url" -> {
+            val url = params.optString("url").trim()
+            if (url.startsWith("http://") || url.startsWith("https://")) PhoneBridgeEvent.OpenUrl(url, sid) else null
         }
-    }
-    "copy_clipboard" -> {
-        val text = params.optString("text")
-        if (text.isNotEmpty()) {
-            val label = params.optString("label").trim().ifBlank { "Snippet from workstation" }
-            PhoneBridgeEvent.CopyClipboard(
-                PendingPhoneClipboard(
-                    text = text,
-                    label = label,
-                    sensitive = params.optBoolean("sensitive", false),
-                ),
-            )
-        } else {
-            null
+        "speak" -> {
+            val text = params.optString("text").trim()
+            if (text.isNotEmpty()) {
+                PhoneBridgeEvent.Speak(text = text, interrupt = params.optBoolean("interrupt", false), sessionId = sid)
+            } else {
+                null
+            }
         }
-    }
-    "receive_file" -> {
-        val cwd = params.optString("cwd").trim()
-        val path = params.optString("path").trim()
-        if (cwd.isNotEmpty() && path.isNotEmpty()) {
-            val filename = params.optString("filename").trim()
-                .ifBlank { path.substringAfterLast('/').ifBlank { "download.bin" } }
-            val label = params.optString("label").trim().ifBlank { filename }
-            PhoneBridgeEvent.ReceiveFile(
-                PendingPhoneFile(
-                    cwd = cwd,
-                    path = path,
-                    filename = filename,
-                    sizeBytes = params.optLong("sizeBytes", 0L).coerceAtLeast(0L),
-                    label = label,
-                ),
-            )
-        } else {
-            null
+        "copy_clipboard" -> {
+            val text = params.optString("text")
+            if (text.isNotEmpty()) {
+                val label = params.optString("label").trim().ifBlank { "Snippet from workstation" }
+                PhoneBridgeEvent.CopyClipboard(
+                    PendingPhoneClipboard(
+                        text = text,
+                        label = label,
+                        sensitive = params.optBoolean("sensitive", false),
+                        sessionId = sid,
+                    ),
+                )
+            } else {
+                null
+            }
         }
+        "receive_file" -> {
+            val cwd = params.optString("cwd").trim()
+            val path = params.optString("path").trim()
+            if (cwd.isNotEmpty() && path.isNotEmpty()) {
+                val filename = params.optString("filename").trim()
+                    .ifBlank { path.substringAfterLast('/').ifBlank { "download.bin" } }
+                val label = params.optString("label").trim().ifBlank { filename }
+                PhoneBridgeEvent.ReceiveFile(
+                    PendingPhoneFile(
+                        cwd = cwd,
+                        path = path,
+                        filename = filename,
+                        sizeBytes = params.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+                        label = label,
+                        sessionId = sid,
+                    ),
+                )
+            } else {
+                null
+            }
+        }
+        "request_phone_input", "homelab_op_approval" -> parsePendingHumanOp(params)?.let {
+            PhoneBridgeEvent.HumanOpRequested(it)
+        }
+        "human_op_resolved" -> params.optString("id").trim().takeIf { it.isNotEmpty() }?.let {
+            PhoneBridgeEvent.HumanOpResolved(it)
+        }
+        "mcp_reconnect_needed" -> parseMcpReconnectEvent(params)?.let {
+            PhoneBridgeEvent.McpReconnectNeeded(it)
+        }
+        else -> null
     }
-    "request_phone_input", "homelab_op_approval" -> parsePendingHumanOp(params)?.let {
-        PhoneBridgeEvent.HumanOpRequested(it)
-    }
-    "human_op_resolved" -> params.optString("id").trim().takeIf { it.isNotEmpty() }?.let {
-        PhoneBridgeEvent.HumanOpResolved(it)
-    }
-    "mcp_reconnect_needed" -> parseMcpReconnectEvent(params)?.let {
-        PhoneBridgeEvent.McpReconnectNeeded(it)
-    }
-    else -> null
+}
+
+internal fun shouldHandlePhoneBridgeSession(current: RedstartUiState, targetSessionId: String?): Boolean {
+    val target = targetSessionId?.trim().orEmpty()
+    val active = current.sessionId?.trim().orEmpty()
+    return target.isEmpty() || active.isEmpty() || target == active
 }
 
 fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent): RedstartUiState = when (ev) {
-    is PhoneBridgeEvent.OpenUrl -> current.copy(pendingPhoneUrl = ev.url, hapticEventSeq = current.hapticEventSeq + 1)
-    is PhoneBridgeEvent.Speak -> current.withBanner(ev.text)
-    is PhoneBridgeEvent.CopyClipboard -> current.copy(pendingPhoneClipboard = ev.clip, hapticEventSeq = current.hapticEventSeq + 1)
+    is PhoneBridgeEvent.OpenUrl ->
+        if (!shouldHandlePhoneBridgeSession(current, ev.sessionId)) current
+        else current.copy(pendingPhoneUrl = ev.url, hapticEventSeq = current.hapticEventSeq + 1)
+    is PhoneBridgeEvent.Speak ->
+        if (!shouldHandlePhoneBridgeSession(current, ev.sessionId)) current else current.withBanner(ev.text)
+    is PhoneBridgeEvent.CopyClipboard ->
+        if (!shouldHandlePhoneBridgeSession(current, ev.clip.sessionId)) current
+        else current.copy(pendingPhoneClipboard = ev.clip, hapticEventSeq = current.hapticEventSeq + 1)
     is PhoneBridgeEvent.ReceiveFile -> applyReceiveFilePhoneEvent(current, ev.file)
     is PhoneBridgeEvent.HumanOpRequested -> {
         if (ev.op.id in current.resolvedHumanOpIds || current.pendingHumanOps.any { it.id == ev.op.id }) {
@@ -136,14 +154,16 @@ fun applyPhoneBridgeEventToState(current: RedstartUiState, ev: PhoneBridgeEvent)
         pendingMcpReconnect = ev.req,
         hapticEventSeq = current.hapticEventSeq + 1,
     )
-    is PhoneBridgeEvent.SuggestTerminalCommand -> current.copy(
-        pendingSuggestedCommand = ev.suggestion,
-        hapticEventSeq = current.hapticEventSeq + 1,
-    )
+    is PhoneBridgeEvent.SuggestTerminalCommand ->
+        if (!shouldHandlePhoneBridgeSession(current, ev.suggestion.sessionId)) current
+        else current.copy(
+            pendingSuggestedCommand = ev.suggestion,
+            hapticEventSeq = current.hapticEventSeq + 1,
+        )
 }
 
 internal fun resolveInlineSharedMediaForState(current: RedstartUiState, file: PendingPhoneFile): TimelineItem.SharedMedia? {
-    if (current.sessionId.isNullOrBlank()) return null
+    if (current.sessionId.isNullOrBlank() || !shouldHandlePhoneBridgeSession(current, file.sessionId)) return null
     val mediaTarget = resolveWorkspaceMediaFile(file.path, file.cwd) ?: return null
     val curCwd = normalizeMediaCwdKey(current.cwd)
     if (curCwd.isNotEmpty() && normalizeMediaCwdKey(mediaTarget.fetchCwd) != curCwd) return null
@@ -157,6 +177,7 @@ internal fun resolveInlineSharedMediaForState(current: RedstartUiState, file: Pe
 }
 
 private fun applyReceiveFilePhoneEvent(current: RedstartUiState, file: PendingPhoneFile): RedstartUiState {
+    if (!shouldHandlePhoneBridgeSession(current, file.sessionId)) return current
     val item = resolveInlineSharedMediaForState(current, file)
         ?: return current.copy(pendingPhoneFile = file, hapticEventSeq = current.hapticEventSeq + 1)
     if (hasSharedOrEmbeddedMedia(current.items, item.cwd, item.path, current.cwd)) return current

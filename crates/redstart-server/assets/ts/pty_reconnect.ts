@@ -16,6 +16,7 @@ import {
   type PtyServerHello,
   sanitizeSuggestedCommand,
 } from '@rs/pty_crypto';
+import { shouldHandleWebPhoneAction } from '@rs/shared_media';
 
 export interface PtyResumeCreds {
   sessionId: string;
@@ -191,6 +192,7 @@ export function dispatchPtyPhoneBridgeAction(
   if (params.action !== 'suggest_terminal_command' || typeof params.command !== 'string') {
     return false;
   }
+  if (!shouldHandleWebPhoneAction(params)) return true;
   const clean = sanitizeSuggestedCommand(params.command);
   if (!clean) return true;
   const reason = typeof params.reason === 'string' ? params.reason : undefined;

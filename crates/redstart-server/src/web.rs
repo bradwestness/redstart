@@ -95,11 +95,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 script src=(assets.htmx_js) {}
             }
             body {
-                div class="rs-shell"
-                    data-base-prefix=(base_prefix)
-                    data-default-cwd=(default_cwd)
-                    data-server-version=(crate::SERVER_VERSION)
-                    data-api-version=(redstart_protocol::CURRENT_SERVER_API_VERSION) {
+                div class="rs-shell" data-base-prefix=(base_prefix) data-default-cwd=(default_cwd) data-server-version=(crate::SERVER_VERSION) data-api-version=(redstart_protocol::CURRENT_SERVER_API_VERSION) data-local-mcp-url=[crate::agent_mcp_inject::local_mcp_url()] {
                     // Left Sidebar: Agents, Search, Filters, Sessions
                     aside class="rs-sidebar" {
                         div class="rs-sidebar-resizer" id="rs-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="220" aria-valuemax="520" aria-valuenow="280" tabindex="0" title="Drag to resize sidebar (double-click to reset)" {}

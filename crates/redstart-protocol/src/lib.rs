@@ -30,9 +30,9 @@ pub use elicitation::{
 pub use handshake::{
     CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION, CURRENT_MIN_CLIENT_API_VERSION,
     CURRENT_SERVER_API_VERSION, SERVER_CAPABILITIES, ServerCompatibilityReport,
-    ServerCompatibilityStatus, ServerHandshakeInfo, evaluate_server_compatibility,
-    parse_healthz_handshake, parse_server_handshake, parse_server_handshake_value,
-    stamp_server_handshake_meta, stamp_server_host_identity,
+    ServerCompatibilityStatus, ServerHandshakeInfo, build_viewing_session_notification,
+    evaluate_server_compatibility, parse_healthz_handshake, parse_server_handshake,
+    parse_server_handshake_value, stamp_server_handshake_meta, stamp_server_host_identity,
 };
 pub use pairing::{PairingUri, has_embedded_token_query, has_url_userinfo, is_valid_host_id};
 pub use phase2::{

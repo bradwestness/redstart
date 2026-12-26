@@ -2,7 +2,7 @@
 import { apiGet, apiPost, rpcCall } from '@rs/api';
 import { acceptSnapshotResponseRev, beginSnapshotSession, parseCatalogRev } from '@rs/catalog_rev';
 import { extractConfigOptions } from '@rs/config_popover';
-import { $, CONCISE_MODE_SYSTEM_PROMPT, getBasePrefix, getErrorMessage, isRecord } from '@rs/dom';
+import { $, CONCISE_MODE_SYSTEM_PROMPT, getErrorMessage, isRecord } from '@rs/dom';
 import { isAbortError } from '@rs/effect_slots';
 import { applyInlineAvailableCommands, attachPendingElicitations } from '@rs/elicitation';
 import * as interactive from '@rs/interactive_state';
@@ -18,10 +18,10 @@ import { mountTimelineLoadingShimmer } from '@rs/timeline_scroll';
 import * as telemetry from '@rs/turn_telemetry';
 import type { ConfigOption, PlanStep, SessionRecord, TimelineItem } from '@rs/types';
 import { applyUsageUpdate, renderUsagePill } from '@rs/usage';
+import { type DefaultMcpServer, getDefaultMcp, notifyViewingSession } from '@rs/ws_handshake';
 
 const { appHooks, state } = st;
 
-export type DefaultMcpServer = { type: 'http'; name: string; url: string; headers: never[] };
 type TurnHint = { label?: string | null; agent_id?: string | null };
 
 interface SessionSnapshotResponse {
@@ -89,12 +89,13 @@ function applySessionCwd(nextCwd: string | null | undefined): void {
   appHooks.updateTopbarCwd();
 }
 
-const persistActive = (sid: string): void =>
+const persistActive = (sid: string): void => {
   st.persistClientState({
     active_agent_id: state.activeAgentId,
     active_session_id: sid,
     active_cwd: state.cwd,
   });
+};
 
 function resetSessionView(clearTimeline: boolean): void {
   state.planVisibleOverride = null;
@@ -123,15 +124,7 @@ function showNoticeIfNotDisconnect(prefix: string, err: unknown, fallback: strin
   }
 }
 
-export function getDefaultMcp(): DefaultMcpServer[] {
-  const loc = globalThis.location;
-  const url = loc && (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost')
-    ? `${loc.origin}${getBasePrefix()}/mcp`
-    : 'http://127.0.0.1:9123/mcp';
-  return [{ type: 'http', name: 'redstart-server', url, headers: [] }];
-}
-
-export { extractConfigOptions };
+export { type DefaultMcpServer, extractConfigOptions, getDefaultMcp };
 
 export function attachPendingPermissions(
   items: TimelineItem[],
@@ -159,6 +152,7 @@ export async function selectSession(
   const ws = state.ws;
   const { sessionId: sid, cwd, title } = s;
   state.sessionId = sid;
+  notifyViewingSession(sid);
   beginSnapshotSession(sid);
   tabStatus.clearSessionBrowserNotification(sid);
   applySessionCwd(cwd);
@@ -400,6 +394,7 @@ export async function startNewSession(targetCwd?: string | null): Promise<string
     liveState: 'live_local',
     updated_at: nowSecs,
   }, true);
+  notifyViewingSession(newId);
   persistActive(newId);
   await sessions.refreshSessions(true);
   if (loadGen !== ss.getSessionStoreState().loadGen || state.ws !== ws) return newId;

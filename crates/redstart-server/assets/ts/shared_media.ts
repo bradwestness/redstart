@@ -1,10 +1,19 @@
 /** Raw workspace media resolution, Markdown embed deduplication, and shared-media timeline wiring. */
+import { escapeHtml, lucideSvg } from '@rs/dom';
 import { parseLinkDestination } from '@rs/markdown_links';
 import { dispatchSessionAction } from '@rs/session_store';
 import { scheduleRenderTimeline, state } from '@rs/state';
 import { mediaMimeFromExt, normalizePosixPath } from '@rs/tool_media';
 import type { TimelineItem } from '@rs/types';
 import type { WorkspaceMediaKind, WorkspaceMediaTarget } from '@rs/workspace_media';
+
+export interface PhoneBridgeToastOptions {
+  icon: string;
+  title: string;
+  preview?: string;
+  actionLabel: string;
+  onAction: () => void | Promise<void>;
+}
 
 const SEND_FILE_VALUE_FLAGS: Record<string, true> = {
   '--label': true,
@@ -173,13 +182,64 @@ export function hasSharedOrEmbeddedMedia(
   );
 }
 
+export function formatBridgeBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, Math.round(n || 0))} B`;
+  return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function showPhoneBridgeToast(opts: PhoneBridgeToastOptions): void {
+  const { icon, title, preview, actionLabel, onAction } = opts;
+  if (typeof document === 'undefined' || !document.body) return;
+  document.getElementById('rs-phone-bridge-toast')?.remove();
+  const card = Object.assign(document.createElement('div'), { id: 'rs-phone-bridge-toast' });
+  card.setAttribute('role', 'status');
+  card.style.cssText =
+    'position:fixed;right:1rem;bottom:5.25rem;z-index:950;max-width:min(24rem,calc(100vw - 2rem));background:var(--rs-surface,#181c24);border:1px solid var(--rs-border,#2d3340);border-radius:0.75rem;padding:0.7rem 0.85rem;box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:0.45rem;font-size:0.84rem;';
+  const prevHtml = preview
+    ? `<div class="rs-mono rs-muted" style="font-size:0.76rem;max-height:4.2rem;overflow:hidden;word-break:break-all;white-space:pre-wrap;">${
+      escapeHtml(preview)
+    }</div>`
+    : '';
+  const [ic, closeIc, runIc] = [lucideSvg(icon, 16), lucideSvg('x', 14), lucideSvg(icon, 13)];
+  card.innerHTML =
+    `<div style="display:flex;align-items:center;gap:0.45rem;"><span style="color:var(--rs-accent);display:inline-flex;">${ic}</span><strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${
+      escapeHtml(title)
+    }</strong><button type="button" class="rs-mini-icon-btn" data-dismiss aria-label="Dismiss">${closeIc}</button></div>${prevHtml}<div style="display:flex;justify-content:flex-end;gap:0.45rem;"><button type="button" class="rs-chip active" data-run style="display:inline-flex;align-items:center;gap:0.3rem;">${runIc}<span>${
+      escapeHtml(actionLabel)
+    }</span></button></div>`;
+  const dismiss = card.querySelector<HTMLButtonElement>('[data-dismiss]');
+  if (dismiss) dismiss.onclick = () => card.remove();
+  const run = card.querySelector<HTMLButtonElement>('[data-run]');
+  if (run) run.onclick = () => void Promise.resolve(onAction()).finally(() => card.remove());
+  document.body.appendChild(card);
+}
+
+/** Returns whether this browser tab should surface a session-scoped phone-bridge action. */
+export function shouldHandleWebPhoneAction(
+  params: Record<string, unknown>,
+  opts?: { requireVisible?: boolean },
+): boolean {
+  if (
+    opts?.requireVisible &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'hidden'
+  ) {
+    return false;
+  }
+  const targetSid = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+  return !targetSid || !state.sessionId || targetSid === state.sessionId;
+}
+
 export function appendSharedMediaToTimeline(
   cwd: string,
   path: string,
   filename: string,
   label: string,
+  targetSessionId?: string | null,
 ): boolean {
   if (!state.sessionId) return false;
+  const targetSid = typeof targetSessionId === 'string' ? targetSessionId.trim() : '';
+  if (targetSid && targetSid !== state.sessionId) return false;
   const target = resolveWorkspaceMediaFile(path, cwd);
   if (!target) return false;
   const curCwd = normalizeMediaCwdKey(state.cwd);

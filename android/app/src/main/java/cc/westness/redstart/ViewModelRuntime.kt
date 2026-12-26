@@ -3,8 +3,10 @@ package cc.westness.redstart
 import android.app.Application
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import uniffi.redstart_core.ClientCoreActor
 import uniffi.redstart_core.ConfigOptionInfo
 import uniffi.redstart_core.RedstartClient
@@ -127,5 +129,16 @@ internal class ViewModelRuntime(
     fun cachedConfigOptions(epoch: Long, sessionId: String): List<ConfigOptionInfo>? {
         val entry = cachedSessionConfigOptions[sessionId] ?: return null
         return if (entry.first == epoch) entry.second else null
+    }
+
+    fun notifyViewingSessionIfSupported(expectedEpoch: Long, sessionId: String?) {
+        val sid = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (expectedEpoch != connectionEpoch.get()) return
+        if (state.value.serverHandshake?.hasCapability("client_session_lease") != true) return
+        val activeClient = client ?: return
+        scope.launch(Dispatchers.IO) {
+            if (expectedEpoch != connectionEpoch.get()) return@launch
+            runCatching { activeClient.notifyViewingSession(sid) }
+        }
     }
 }

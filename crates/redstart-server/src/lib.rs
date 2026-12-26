@@ -333,6 +333,7 @@ pub(crate) mod workspace_paths;
 pub mod worktree_teleport_pack;
 pub mod worktree_teleport_receive;
 pub mod worktree_teleport_types;
+pub(crate) mod ws_client_lease;
 
 /// Compiled server version string, honoring an optional `REDSTART_VERSION` CI release override
 /// and falling back to `CARGO_PKG_VERSION`.

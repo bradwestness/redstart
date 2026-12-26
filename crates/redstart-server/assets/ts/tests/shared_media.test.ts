@@ -1,5 +1,6 @@
 import { assert, assertStrictEqual } from './assert.ts';
 import { makeMockDocument, resetAllClientState, withBrowserEnv } from './test_env.ts';
+import { selectSession } from '@rs/history';
 import { appHooks, state } from '@rs/state';
 import { appendSharedMediaToTimeline, resolveWorkspaceMediaFile } from '@rs/shared_media';
 import {
@@ -9,6 +10,8 @@ import {
 } from '@rs/snapshot_merge';
 import { resolveToolMediaTarget } from '@rs/tool_media';
 import { handlePhoneBridgeAction } from '@rs/ui';
+import { prefs } from '@rs/tts';
+import { getDefaultMcp, notifyViewingSession } from '@rs/ws_handshake';
 
 Deno.test('receive_file renders previewable images inline (including spaces/#/%20), ignores prose mentions, and buffers during replay', async () => {
   resetAllClientState();
@@ -144,4 +147,156 @@ Deno.test('resolveToolMediaTarget handles send_file_to_phone flags and ignores e
     '/repo',
   );
   assertStrictEqual(editDiff, null);
+});
+
+Deno.test('session-scoped phone actions ignore unrelated tabs and getDefaultMcp honors data-local-mcp-url', async () => {
+  resetAllClientState();
+  const doc = makeMockDocument({});
+  const shell = doc.createElement('div');
+  shell.dataset.localMcpUrl = 'http://127.0.0.1:9144/mcp';
+  doc.querySelector = (sel: string) => (sel === '.rs-shell' ? shell : null);
+  const spoken: string[] = [];
+  const origVoiceReplies = prefs.voiceReplies;
+  const origSynth = (globalThis as Record<string, unknown>).speechSynthesis;
+  const origUtt = (globalThis as Record<string, unknown>).SpeechSynthesisUtterance;
+  prefs.voiceReplies = true;
+  (globalThis as Record<string, unknown>).speechSynthesis = {
+    speak: (u: { text: string }) => spoken.push(u.text),
+    cancel: () => {},
+  };
+  (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = class {
+    text: string;
+    constructor(t: string) {
+      this.text = t;
+    }
+  };
+  await withBrowserEnv({
+    document: doc,
+    location: { hostname: 'box.tailnet.ts.net', origin: 'https://box.tailnet.ts.net' },
+  }, () => {
+    try {
+      // Non-loopback host uses advertised local MCP port instead of hardcoded :9123.
+      assertStrictEqual(getDefaultMcp()[0]?.url, 'http://127.0.0.1:9144/mcp');
+
+      state.sessionId = 's-tab-a';
+      state.cwd = '/repo';
+      state.items = [];
+
+      // Image from another session must NOT inject into s-tab-a's timeline or pop a toast.
+      assertStrictEqual(
+        handlePhoneBridgeAction({
+          action: 'receive_file',
+          sessionId: 's-tab-b',
+          cwd: '/repo',
+          path: 'shots/other.png',
+          filename: 'other.png',
+          sizeBytes: 100,
+        }),
+        true,
+      );
+      assertStrictEqual(state.items.length, 0);
+      assertStrictEqual(doc.getElementById('rs-phone-bridge-toast'), null);
+
+      // Non-media file from another session must also NOT pop a download toast in s-tab-a.
+      assertStrictEqual(
+        handlePhoneBridgeAction({
+          action: 'receive_file',
+          sessionId: 's-tab-b',
+          cwd: '/repo',
+          path: 'out/app.apk',
+          filename: 'app.apk',
+          sizeBytes: 2048,
+        }),
+        true,
+      );
+      assertStrictEqual(doc.getElementById('rs-phone-bridge-toast'), null);
+
+      // Speak from another session must NOT speak aloud in s-tab-a.
+      assertStrictEqual(
+        handlePhoneBridgeAction({ action: 'speak', sessionId: 's-tab-b', text: 'Done elsewhere' }),
+        true,
+      );
+      assertStrictEqual(spoken.length, 0);
+
+      // suggest_terminal_command from another session must NOT pop a Private Shell toast in s-tab-a.
+      assertStrictEqual(
+        handlePhoneBridgeAction({
+          action: 'suggest_terminal_command',
+          sessionId: 's-tab-b',
+          command: 'gh auth login',
+          cwd: '/repo-b',
+          reason: 'Other session',
+        }),
+        true,
+      );
+      assertStrictEqual(doc.getElementById('rs-phone-bridge-toast'), null);
+
+      // Matching session suggest_terminal_command DOES pop the review toast.
+      assertStrictEqual(
+        handlePhoneBridgeAction({
+          action: 'suggest_terminal_command',
+          sessionId: 's-tab-a',
+          command: 'gh auth status',
+          cwd: '/repo',
+          reason: 'Active session',
+        }),
+        true,
+      );
+      assert(doc.getElementById('rs-phone-bridge-toast') !== null, 'expected suggest toast');
+      doc.getElementById('rs-phone-bridge-toast')?.remove();
+
+      // Matching session speaks when visible, but is suppressed when tab is hidden.
+      (doc as unknown as { visibilityState: string }).visibilityState = 'hidden';
+      handlePhoneBridgeAction({ action: 'speak', sessionId: 's-tab-a', text: 'Hidden tab' });
+      assertStrictEqual(spoken.length, 0);
+
+      (doc as unknown as { visibilityState: string }).visibilityState = 'visible';
+      handlePhoneBridgeAction({ action: 'speak', sessionId: 's-tab-a', text: 'Visible tab' });
+      assertStrictEqual(spoken.length, 1);
+
+      // Viewing-session lease notification is capability-gated.
+      const sent: string[] = [];
+      state.ws = { readyState: 1, send: (s: string) => sent.push(s) } as unknown as WebSocket;
+      (globalThis as unknown as { WebSocket: { OPEN: number } }).WebSocket = { OPEN: 1 };
+      state.serverHandshake = {
+        serverVersion: '0.10.4',
+        apiVersion: 1,
+        minClientApiVersion: 1,
+        capabilities: [],
+        hostOs: 'linux',
+        hostId: 'h1',
+        hostName: 'box',
+        tailnetDnsName: null,
+        legacyUnversioned: false,
+        hardIncompatible: false,
+      };
+      notifyViewingSession('s-tab-a');
+      assertStrictEqual(sent.length, 0);
+
+      state.serverHandshake.capabilities.push('client_session_lease');
+      notifyViewingSession('s-tab-a');
+      assertStrictEqual(sent.length, 1);
+      assert(sent[0]!.includes('"_redstart/viewing_session"'), 'expected viewing_session frame');
+      assert(sent[0]!.includes('"s-tab-a"'), 'expected sessionId payload');
+
+      // Non-persisting selectSession (used during reconnectInPlace) MUST still emit viewing_session.
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ items: [] }), { status: 200 }),
+        )) as typeof fetch;
+      try {
+        void selectSession({ sessionId: 's-reconnected', cwd: '/repo' }, false);
+        assertStrictEqual(sent.length, 2);
+        assert(sent[1]!.includes('"_redstart/viewing_session"'), 'expected reconnect lease frame');
+        assert(sent[1]!.includes('"s-reconnected"'), 'expected reconnected sessionId');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      prefs.voiceReplies = origVoiceReplies;
+      (globalThis as Record<string, unknown>).speechSynthesis = origSynth;
+      (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = origUtt;
+    }
+  });
 });

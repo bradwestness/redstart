@@ -388,6 +388,18 @@ fn resolves_pty_ws_urls_and_sanitizes_suggested_commands() {
             command: "gh auth login --web".to_owned(),
             reason: None,
             cwd: Some("/tmp/demo".to_owned()),
+            session_id: None,
+        }
+    );
+    assert_eq!(
+        core_classify_raw_notification(
+            r#"{"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"suggest_terminal_command","sessionId":"  sess-42  ","command":"cargo test","reason":"Run suite","cwd":"/repo"}}"#,
+        ),
+        CoreRawNotification::SuggestTerminalCommand {
+            command: "cargo test".to_owned(),
+            reason: Some("Run suite".to_owned()),
+            cwd: Some("/repo".to_owned()),
+            session_id: Some("sess-42".to_owned()),
         }
     );
     assert_eq!(

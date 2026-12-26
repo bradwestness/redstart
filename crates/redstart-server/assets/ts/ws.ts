@@ -80,6 +80,7 @@ async function initializeWsHandshake(
   wr.cancelWsAutoReconnect(true);
   wr.setWsHidden('rs-continue-banner', true);
   applyAuthCapabilitiesFromInit(init);
+  if (state.sessionId) hs.notifyViewingSession(state.sessionId);
   wr.setConnStatus(wr.formatAgentInfoLabel(init), true);
   appHooks.scheduleBackgroundServerUpdateCheck();
   return true;

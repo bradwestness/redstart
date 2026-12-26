@@ -432,17 +432,11 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
             );
             let body =
                 truncate_mcp_text(args.get("body").and_then(Value::as_str).unwrap_or(""), 2000);
-            let frame = json!({
-                "jsonrpc": "2.0",
-                "method": "redstart/phone_action",
-                "params": {
-                    "action": "notify",
-                    "title": title,
-                    "body": body
-                }
-            })
-            .to_string();
-            let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+            let receivers = crate::mcp_context_binding::send_correlated_phone_action(
+                ctx,
+                json!({ "action": "notify", "title": title, "body": body }),
+                true,
+            );
             info!(title = %title, receivers, "Dispatched MCP notify_phone action");
             Ok(format!(
                 "Notification dispatched to {receivers} connected phone client(s)."
@@ -462,17 +456,11 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
                 args.get("label").and_then(Value::as_str).unwrap_or(url),
                 200,
             );
-            let frame = json!({
-                "jsonrpc": "2.0",
-                "method": "redstart/phone_action",
-                "params": {
-                    "action": "open_url",
-                    "url": url,
-                    "label": label
-                }
-            })
-            .to_string();
-            let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+            let receivers = crate::mcp_context_binding::send_correlated_phone_action(
+                ctx,
+                json!({ "action": "open_url", "url": url, "label": label }),
+                false,
+            );
             info!(url, receivers, "Dispatched MCP open_url_on_phone action");
             Ok(format!(
                 "Sent URL open request to {receivers} connected phone client(s)."
@@ -595,11 +583,14 @@ async fn call_tool(name: &str, args: &Value, ctx: &McpContext<'_>) -> Result<Str
                     _ => true,
                 })
                 .collect();
-            let active = db
-                .get_client_state()
-                .await
-                .ok()
-                .and_then(|s| s.active_session_id);
+            let active = match crate::mcp_context_binding::correlated_session_id(ctx) {
+                Some(id) => Some(id.to_owned()),
+                None => db
+                    .get_client_state()
+                    .await
+                    .ok()
+                    .and_then(|s| s.active_session_id),
+            };
             serde_json::to_string_pretty(&json!({
                 "active_session_id": active,
                 "sessions": filtered,
@@ -644,6 +635,7 @@ async fn handle_manage_session(args: &Value, ctx: &McpContext<'_>) -> Result<Str
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| crate::mcp_context_binding::correlated_session_id(ctx))
         .map(ToOwned::to_owned);
     let session_id = match explicit_id {
         Some(id) => id,
@@ -831,17 +823,11 @@ async fn handle_expose_preview(args: &Value, ctx: &McpContext<'_>) -> Result<Str
             let preview =
                 start_tailscale_preview(local_port, https_port, ttl_minutes, label).await?;
             if open_on_phone {
-                let frame = json!({
-                    "jsonrpc": "2.0",
-                    "method": "redstart/phone_action",
-                    "params": {
-                        "action": "open_url",
-                        "url": preview.url,
-                        "label": preview.label
-                    }
-                })
-                .to_string();
-                let _ = ctx.phone_action_tx.send(frame);
+                let _ = crate::mcp_context_binding::send_correlated_phone_action(
+                    ctx,
+                    json!({ "action": "open_url", "url": preview.url, "label": preview.label }),
+                    false,
+                );
             }
             serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())
         }

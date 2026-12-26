@@ -47,6 +47,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "pty_multi_tab_osc7501",
     "agent_hub_tree",
     "virtual_display",
+    "client_session_lease",
 ];
 
 const MAX_CAPABILITIES: usize = 64;
@@ -447,6 +448,27 @@ pub fn evaluate_server_compatibility(
         host_id: info.host_id.clone(),
         host_name: info.host_name.clone(),
         tailnet_dns_name: info.tailnet_dns_name.clone(),
+    }
+}
+
+#[must_use]
+pub fn build_viewing_session_notification(session_id: Option<&str>) -> String {
+    let sid = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256);
+    match sid {
+        Some(id) => json!({
+            "jsonrpc": "2.0",
+            "method": "_redstart/viewing_session",
+            "params": { "sessionId": id }
+        })
+        .to_string(),
+        None => json!({
+            "jsonrpc": "2.0",
+            "method": "_redstart/viewing_session",
+            "params": {}
+        })
+        .to_string(),
     }
 }
 

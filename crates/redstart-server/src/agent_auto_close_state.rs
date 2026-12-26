@@ -18,6 +18,21 @@ pub(crate) const MAX_SUPERSEDED_KEEPS: usize = 16;
 #[cfg(not(test))]
 const MAX_SUPERSEDED_KEEPS: usize = 16;
 
+/// Maximum number of simultaneous per-WebSocket active session leases tracked per agent.
+const MAX_WS_SESSION_LEASES: usize = 256;
+
+/// Per-WebSocket active-session lease state tracked inside [`AutoCloseState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WsClientLease {
+    /// Connected WebSocket that has not reported an explicit or implicit session lease yet
+    /// (e.g., an older client opening sessions solely over HTTP `/open` + `/api/state`).
+    Unleased,
+    /// Lease-aware WebSocket that explicitly cleared its active viewing session.
+    Cleared,
+    /// WebSocket actively viewing `session_id`.
+    Leased(String),
+}
+
 #[derive(Default)]
 pub(crate) struct AutoCloseState {
     keep: Option<String>,
@@ -29,6 +44,8 @@ pub(crate) struct AutoCloseState {
     opening_pins: HashMap<String, usize>,
     pending_created: Option<(String, Instant)>,
     superseded_keeps: VecDeque<(String, Instant)>,
+    ws_clients: HashMap<u64, WsClientLease>,
+    untracked_ws_clients: usize,
     next_bg_waiter_id: u64,
     bg_create_waiters: HashMap<String, (u64, Option<String>)>,
     bg_pins: HashMap<String, usize>,
@@ -261,19 +278,175 @@ impl AutoCloseState {
         });
         let pinned =
             self.opening_pins.contains_key(session_id) || self.bg_pins.contains_key(session_id);
-        if pinned || in_grace || (has_connected_clients && self.keep.as_deref() == Some(session_id))
-        {
+        let held_by_client = self.has_ws_lease(session_id)
+            || (has_connected_clients
+                && self.has_unleased_ws()
+                && self.keep.as_deref() == Some(session_id));
+        if pinned || in_grace || held_by_client {
             return false;
         }
         if clear_keep {
+            let replacement = self.any_remaining_ws_lease();
             if self.keep.as_deref() == Some(session_id) {
-                self.keep = None;
+                self.keep.clone_from(&replacement);
             }
             if self.committed_keep.as_deref() == Some(session_id) {
-                self.committed_keep = None;
+                self.committed_keep = replacement;
             }
         }
         true
+    }
+
+    #[must_use]
+    pub(crate) fn has_ws_lease(&self, session_id: &str) -> bool {
+        self.ws_clients
+            .values()
+            .any(|lease| matches!(lease, WsClientLease::Leased(s) if s == session_id))
+    }
+
+    #[must_use]
+    fn has_unleased_ws(&self) -> bool {
+        self.untracked_ws_clients > 0
+            || self
+                .ws_clients
+                .values()
+                .any(|lease| matches!(lease, WsClientLease::Unleased))
+    }
+
+    fn any_remaining_ws_lease(&self) -> Option<String> {
+        self.ws_clients
+            .iter()
+            .filter_map(|(conn_id, lease)| match lease {
+                WsClientLease::Leased(sid) => Some((*conn_id, sid)),
+                WsClientLease::Unleased | WsClientLease::Cleared => None,
+            })
+            .min_by_key(|(conn_id, _)| *conn_id)
+            .map(|(_, sid)| sid.clone())
+    }
+
+    /// Registers a newly connected WebSocket on this agent as unleased.
+    /// Returns `true` if `conn_id` is tracked in `ws_clients`, or `false` if the per-agent
+    /// tracking cap was reached and it fell back to `untracked_ws_clients`.
+    pub(crate) fn register_ws_client(&mut self, conn_id: u64) -> bool {
+        if self.ws_clients.contains_key(&conn_id) {
+            return true;
+        }
+        if self.ws_clients.len() < MAX_WS_SESSION_LEASES {
+            self.ws_clients.insert(conn_id, WsClientLease::Unleased);
+            true
+        } else {
+            self.untracked_ws_clients = self.untracked_ws_clients.saturating_add(1);
+            false
+        }
+    }
+
+    /// Unregisters an overflow WebSocket connection that was not stored in `ws_clients`,
+    /// releasing any orphaned unleased `keep` and returning `true` when an auto-close sweep
+    /// should run.
+    pub(crate) fn unregister_untracked_ws_client(&mut self) -> bool {
+        if self.untracked_ws_clients == 0 {
+            return false;
+        }
+        self.untracked_ws_clients -= 1;
+        self.release_unleased_keep_if_orphaned()
+    }
+
+    fn release_unleased_keep_if_orphaned(&mut self) -> bool {
+        if self.has_unleased_ws() {
+            return false;
+        }
+        let Some(keep_sid) = self.keep.clone() else {
+            return false;
+        };
+        if self.has_ws_lease(&keep_sid)
+            || self.opening_pins.contains_key(&keep_sid)
+            || self.bg_pins.contains_key(&keep_sid)
+        {
+            return false;
+        }
+        self.rotate_keep_to(self.any_remaining_ws_lease(), &keep_sid);
+        self.keep.is_some() && self.start_sweep()
+    }
+
+    fn rotate_keep_to(&mut self, replacement: Option<String>, vacated_sid: &str) {
+        self.keep_seq = self.keep_seq.wrapping_add(1);
+        self.keep.clone_from(&replacement);
+        if self.committed_keep.as_deref() == Some(vacated_sid) {
+            self.committed_keep = replacement;
+        }
+    }
+
+    fn handle_vacated_ws_lease(&mut self, vacated_sid: &str, next_sid: Option<&str>) -> bool {
+        if self.keep.as_deref() == Some(vacated_sid) {
+            if next_sid.is_some() || !self.has_unleased_ws() {
+                let replacement = next_sid
+                    .map(ToOwned::to_owned)
+                    .or_else(|| self.any_remaining_ws_lease());
+                self.rotate_keep_to(replacement, vacated_sid);
+            } else {
+                // An unleased WebSocket is still connected on this agent; keep `vacated_sid`
+                // protected until that client disconnects or advertises a lease.
+                return false;
+            }
+        }
+        self.keep.is_some() && self.start_sweep()
+    }
+
+    /// Unregisters a tracked WebSocket connection on disconnect, releasing its lease and
+    /// returning `true` when an auto-close sweep should run.
+    pub(crate) fn unregister_ws_client(&mut self, conn_id: u64) -> bool {
+        match self.ws_clients.remove(&conn_id) {
+            Some(WsClientLease::Leased(old_sid)) => {
+                if self.has_ws_lease(&old_sid) {
+                    return false;
+                }
+                self.handle_vacated_ws_lease(&old_sid, None)
+            }
+            Some(WsClientLease::Unleased | WsClientLease::Cleared) => {
+                self.release_unleased_keep_if_orphaned()
+            }
+            None => false,
+        }
+    }
+
+    /// Updates or clears the active session lease held by WebSocket connection `conn_id`.
+    /// Returns `true` when vacating a previous unleased session should trigger a single-flight
+    /// auto-close sweep.
+    pub(crate) fn set_ws_lease(&mut self, conn_id: u64, session_id: Option<&str>) -> bool {
+        let next_sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256);
+        let prev = match next_sid {
+            Some(sid) => {
+                if matches!(self.ws_clients.get(&conn_id), Some(WsClientLease::Leased(cur)) if cur == sid)
+                {
+                    return false;
+                }
+                if !self.ws_clients.contains_key(&conn_id)
+                    && self.ws_clients.len() >= MAX_WS_SESSION_LEASES
+                {
+                    return false;
+                }
+                self.ws_clients
+                    .insert(conn_id, WsClientLease::Leased(sid.to_owned()))
+            }
+            None => self
+                .ws_clients
+                .get_mut(&conn_id)
+                .map(|slot| std::mem::replace(slot, WsClientLease::Cleared)),
+        };
+
+        let was_unleased = matches!(prev, Some(WsClientLease::Unleased));
+        let prev_sid = match prev {
+            Some(WsClientLease::Leased(old)) => Some(old),
+            _ => None,
+        };
+        let vacated = prev_sid.filter(|old| !self.has_ws_lease(old));
+        let Some(vacated_sid) = vacated else {
+            return was_unleased && self.release_unleased_keep_if_orphaned();
+        };
+
+        self.handle_vacated_ws_lease(&vacated_sid, next_sid)
     }
 
     pub(crate) fn request_resweep_current(&mut self) -> bool {
@@ -309,6 +482,7 @@ impl AutoCloseState {
     #[must_use]
     pub(crate) fn is_protected(&self, session_id: &str) -> bool {
         self.keep.as_deref() == Some(session_id)
+            || self.has_ws_lease(session_id)
             || self.opening_pins.contains_key(session_id)
             || self.bg_pins.contains_key(session_id)
     }
