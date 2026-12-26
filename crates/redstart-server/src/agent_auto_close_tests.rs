@@ -427,3 +427,44 @@ fn concurrent_failing_opens_for_same_session_restore_committed_keep() {
     );
     assert!(coord.snapshot_for_pass().is_none());
 }
+
+#[test]
+fn multi_client_ws_leases_protect_concurrent_sessions_and_unblock_unviewed_hibernation() {
+    let mut state = AutoCloseState::default();
+    let t0 = Instant::now();
+
+    // Client 1 opens and leases s-1; Client 2 opens and leases s-2.
+    assert!(!state.set_ws_lease(1, Some("s-1")));
+    assert!(!state.set_ws_lease(2, Some("s-2")));
+    assert!(state.request_sweep_at("s-2", None, t0));
+    state.clear_running();
+
+    // Both leased sessions stay protected despite keep being "s-2".
+    assert!(state.is_protected("s-1"));
+    assert!(state.is_protected("s-2"));
+    assert!(!state.is_protected("s-3"));
+
+    // Parked durable run s-3 can hibernate even though clients are connected on s-1 & s-2!
+    assert!(state.try_authorize_hibernation_at("s-3", true, true, t0));
+    // Parked run s-1 CANNOT hibernate because Client 1 is actively viewing it.
+    assert!(!state.try_authorize_hibernation_at("s-1", true, true, t0));
+
+    // Client 2 disconnects: keep rotates from vacated s-2 to remaining lease s-1 and starts sweep.
+    assert!(state.set_ws_lease(2, None));
+    assert!(!state.is_protected("s-2"));
+    assert!(state.is_protected("s-1"));
+    assert_eq!(
+        state.snapshot_for_pass().map(|(k, _, _)| k),
+        Some("s-1".to_owned())
+    );
+    state.clear_running();
+
+    // Client 1 switches from s-1 to s-4: s-1 becomes unprotected and keep rotates to s-4.
+    assert!(state.set_ws_lease(1, Some("s-4")));
+    assert!(!state.is_protected("s-1"));
+    assert!(state.is_protected("s-4"));
+    assert_eq!(
+        state.snapshot_for_pass().map(|(k, _, _)| k),
+        Some("s-4".to_owned())
+    );
+}

@@ -1149,30 +1149,6 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     hardened_constant_time_eq(a, b)
 }
 
-struct ClientCounterGuard {
-    counter: Arc<AtomicUsize>,
-}
-
-impl ClientCounterGuard {
-    fn new(counter: Arc<AtomicUsize>) -> (Self, usize) {
-        let active = counter.fetch_add(1, Ordering::Relaxed) + 1;
-        (Self { counter }, active)
-    }
-}
-
-impl Drop for ClientCounterGuard {
-    fn drop(&mut self) {
-        let remaining = self
-            .counter
-            .fetch_sub(1, Ordering::Relaxed)
-            .saturating_sub(1);
-        info!(
-            connected_clients = remaining,
-            "ACP WebSocket client disconnected (agent remains running)"
-        );
-    }
-}
-
 async fn replay_missed_events(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     agent: &AgentHandle,
@@ -1218,7 +1194,8 @@ async fn handle_socket(
     replay_after: Option<u64>,
     mut phone_events: crate::pty_registry::WsPhoneEventStream,
 ) {
-    let (_counter_guard, active) = ClientCounterGuard::new(connected_clients);
+    let (ws_guard, active) =
+        crate::ws_client_lease::WsClientGuard::new(agent.clone(), connected_clients);
     info!(
         connected_clients = active,
         ?replay_after,
@@ -1255,6 +1232,11 @@ async fn handle_socket(
                             if ws_tx.send(Message::Text(err_resp.into())).await.is_err() {
                                 break;
                             }
+                            continue;
+                        }
+                        if ws_guard.observe_inbound(&line)
+                            == crate::ws_client_lease::WsLeaseAction::Consumed
+                        {
                             continue;
                         }
                         if let Some(pong) = try_handle_ping(&line) {

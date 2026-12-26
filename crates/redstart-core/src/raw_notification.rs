@@ -57,6 +57,7 @@ pub enum CoreRawNotification {
         command: String,
         reason: Option<String>,
         cwd: Option<String>,
+        session_id: Option<String>,
     },
     PanelsChanged {
         session_id: String,
@@ -273,10 +274,12 @@ fn classify_suggest_terminal_command(
         .and_then(|raw| redstart_protocol::sanitize_terminal_command(&raw));
     let cwd = opt_str_non_blank(params, "cwd")
         .and_then(|raw| redstart_protocol::sanitize_terminal_command(&raw));
+    let session_id = opt_str_non_blank(params, "sessionId").map(|s| s.trim().to_owned());
     CoreRawNotification::SuggestTerminalCommand {
         command,
         reason,
         cwd,
+        session_id,
     }
 }
 

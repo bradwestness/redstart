@@ -1,5 +1,5 @@
 /** Server handshake negotiation, capability checks, and compatibility banner handling. */
-import { $, getShellEl, isRecord } from '@rs/dom';
+import { $, getBasePrefix, getShellEl, isRecord } from '@rs/dom';
 import { appHooks, state } from '@rs/state';
 import type { AgentDescriptor, SavedClientState, ServerHandshake } from '@rs/types';
 
@@ -176,6 +176,36 @@ export function hasServerCapability(cap: string): boolean {
       Array.isArray(state.serverHandshake.capabilities) &&
       state.serverHandshake.capabilities.includes(cap),
   );
+}
+
+export type DefaultMcpServer = { type: 'http'; name: string; url: string; headers: never[] };
+
+/** Returns the default loopback `redstart-server` MCP descriptor advertised by this host. */
+export function getDefaultMcp(): DefaultMcpServer[] {
+  const shellMcp = getShellEl()?.dataset.localMcpUrl?.trim() || '';
+  if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(shellMcp)) {
+    return [{ type: 'http', name: 'redstart-server', url: shellMcp, headers: [] }];
+  }
+  const loc = globalThis.location;
+  const url = loc && (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost')
+    ? `${loc.origin}${getBasePrefix()}/mcp`
+    : 'http://127.0.0.1:9123/mcp';
+  return [{ type: 'http', name: 'redstart-server', url, headers: [] }];
+}
+
+/** Sends a lightweight host-local viewing-session lease hint when supported by the server. */
+export function notifyViewingSession(sessionId: string | null | undefined): void {
+  if (!hasServerCapability('client_session_lease')) return;
+  const ws = state.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  try {
+    ws.send(JSON.stringify({
+      jsonrpc: '2.0',
+      method: '_redstart/viewing_session',
+      params: sid ? { sessionId: sid } : {},
+    }));
+  } catch { /* ignore transient send errors */ }
 }
 
 export function applyServerHandshakeFromInit(init: unknown): ServerHandshake {

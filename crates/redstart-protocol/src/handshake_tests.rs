@@ -149,4 +149,27 @@ fn parses_authenticated_healthz_and_sanitizes_control_chars_and_bounds() {
     assert!(SERVER_CAPABILITIES.contains(&"durable_runs"));
     assert!(SERVER_CAPABILITIES.contains(&"durable_waits"));
     assert!(SERVER_CAPABILITIES.contains(&"durable_dags"));
+    assert!(SERVER_CAPABILITIES.contains(&"client_session_lease"));
+}
+
+#[test]
+fn builds_viewing_session_lease_notifications() {
+    let leased: Value =
+        serde_json::from_str(&build_viewing_session_notification(Some(" s-42 "))).expect("json");
+    assert_eq!(leased["method"], "_redstart/viewing_session");
+    assert_eq!(leased["params"]["sessionId"], "s-42");
+
+    let cleared: Value =
+        serde_json::from_str(&build_viewing_session_notification(None)).expect("json");
+    assert_eq!(cleared["method"], "_redstart/viewing_session");
+    assert!(cleared["params"]["sessionId"].is_null());
+
+    let blank: Value =
+        serde_json::from_str(&build_viewing_session_notification(Some("   "))).expect("json");
+    assert!(blank["params"]["sessionId"].is_null());
+
+    let overlong = "x".repeat(257);
+    let dropped: Value =
+        serde_json::from_str(&build_viewing_session_notification(Some(&overlong))).expect("json");
+    assert!(dropped["params"]["sessionId"].is_null());
 }

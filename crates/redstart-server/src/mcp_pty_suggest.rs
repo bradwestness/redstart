@@ -74,14 +74,8 @@ pub fn handle_suggest_terminal_command(
     if let Some(c) = &cwd {
         params.insert("cwd".to_owned(), Value::String(c.clone()));
     }
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": Value::Object(params),
-    })
-    .to_string();
-
-    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+    let receivers =
+        crate::mcp_context_binding::send_correlated_phone_action(ctx, Value::Object(params), false);
     info!(
         receivers,
         has_reason = reason.is_some(),
@@ -154,5 +148,29 @@ mod tests {
         let err = handle_suggest_terminal_command(&json!({"command": "\r\n\x1b\t"}), &ctx)
             .expect_err("must reject");
         assert!(err.contains("printable"));
+    }
+
+    #[tokio::test]
+    async fn stamps_correlated_session_id_onto_suggest_terminal_command() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let mut ctx = test_ctx(&tx);
+        ctx.correlation = Some(crate::mcp_context_tokens::McpCorrelationContext {
+            run_id: String::new(),
+            session_id: "sess-corr-99".to_owned(),
+            agent_id: "codex".to_owned(),
+            cwd: "/repo-b".to_owned(),
+        });
+
+        let res = handle_suggest_terminal_command(
+            &json!({ "command": "gh auth status", "cwd": "/repo-b" }),
+            &ctx,
+        )
+        .expect("ok");
+        assert!(res.contains("1 connected client"));
+
+        let payload: Value = serde_json::from_str(&rx.recv().await.expect("rx")).expect("json");
+        assert_eq!(payload["params"]["action"], "suggest_terminal_command");
+        assert_eq!(payload["params"]["sessionId"], "sess-corr-99");
+        assert!(payload["params"].get("agentId").is_none());
     }
 }

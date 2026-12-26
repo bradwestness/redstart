@@ -9,6 +9,7 @@ use crate::agent_quota::collect_agent_quotas;
 use crate::homelab::is_safe_service_name;
 use crate::homelab_telemetry::{collect_gpu_processes, collect_tailnet_peers};
 use crate::mcp::McpContext;
+use crate::mcp_context_binding::send_correlated_phone_action;
 use crate::workspace_cmd::run_command_stdout_bounded;
 use crate::workspace_download::{
     MAX_DOWNLOAD_BYTES, open_regular_file_hardened, path_strip_prefix_compat,
@@ -228,20 +229,18 @@ async fn handle_send_file_to_phone(
         taildrop_note = format!(" Sent via Taildrop to `{target}`.");
     }
 
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": {
+    let receivers = send_correlated_phone_action(
+        ctx,
+        json!({
             "action": "receive_file",
             "cwd": display_cwd,
             "path": rel_path,
             "filename": filename,
             "sizeBytes": size_bytes,
             "label": label,
-        }
-    })
-    .to_string();
-    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+        }),
+        false,
+    );
     info!(filename = %filename, size_bytes, receivers, "Dispatched MCP send_file_to_phone action");
     Ok(format!(
         "Dispatched download prompt for `{filename}` ({size_bytes} bytes) to {receivers} connected client(s).{taildrop_note}"
@@ -262,17 +261,11 @@ fn handle_speak_on_phone(args: &Value, ctx: &McpContext<'_>) -> Result<String, S
         .get("interrupt")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": {
-            "action": "speak",
-            "text": text,
-            "interrupt": interrupt,
-        }
-    })
-    .to_string();
-    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+    let receivers = send_correlated_phone_action(
+        ctx,
+        json!({ "action": "speak", "text": text, "interrupt": interrupt }),
+        false,
+    );
     info!(
         chars = text.len(),
         interrupt, receivers, "Dispatched MCP speak_on_phone action"
@@ -301,18 +294,16 @@ fn handle_copy_to_phone_clipboard(args: &Value, ctx: &McpContext<'_>) -> Result<
         .get("sensitive")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let frame = json!({
-        "jsonrpc": "2.0",
-        "method": "redstart/phone_action",
-        "params": {
+    let receivers = send_correlated_phone_action(
+        ctx,
+        json!({
             "action": "copy_clipboard",
             "text": text,
             "label": label,
             "sensitive": sensitive,
-        }
-    })
-    .to_string();
-    let receivers = ctx.phone_action_tx.send(frame).unwrap_or(0);
+        }),
+        false,
+    );
     info!(label = %label, sensitive, receivers, "Dispatched MCP copy_to_phone_clipboard action");
     Ok(format!(
         "Dispatched one-tap copy prompt (`{label}`) to {receivers} connected client(s)."

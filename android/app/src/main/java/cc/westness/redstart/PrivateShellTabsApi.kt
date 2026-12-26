@@ -134,6 +134,7 @@ data class PendingSuggestedTerminalCommand(
     val command: String,
     val reason: String? = null,
     val cwd: String? = null,
+    val sessionId: String? = null,
 )
 
 data class PendingPtyAttentionUi(

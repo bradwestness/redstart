@@ -61,8 +61,8 @@ use redstart_protocol::{
     build_logout_request, build_new_session_request_with_system_prompt, build_ping_request,
     build_prompt_request_with_queue_mode_and_cwd, build_resume_session_request,
     build_session_lifecycle_request, build_set_config_option_request, build_set_mode_request,
-    build_set_model_request, format_rpc_error, has_embedded_token_query, has_url_userinfo,
-    parse_session_list,
+    build_set_model_request, build_viewing_session_notification, format_rpc_error,
+    has_embedded_token_query, has_url_userinfo, parse_session_list,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -935,6 +935,16 @@ impl RedstartClient {
     /// Interrupts the currently running turn in `session_id` via `session/cancel`.
     pub async fn cancel_turn(&self, session_id: String) -> Result<(), RedstartError> {
         self.send_raw(build_cancel_notification(&session_id)).await
+    }
+
+    /// Sends a host-local `_redstart/viewing_session` lease notification advertising the
+    /// session currently viewed by this client (or clearing the lease when `None`).
+    pub async fn notify_viewing_session(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<(), RedstartError> {
+        self.send_raw(build_viewing_session_notification(session_id.as_deref()))
+            .await
     }
 
     /// Replies to an agent `session/request_permission` prompt (`None` = cancel/deny).

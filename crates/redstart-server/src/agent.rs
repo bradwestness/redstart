@@ -56,7 +56,7 @@ pub struct AgentHandle {
     stdout_tx: broadcast::Sender<OutboundFrame>,
     shutdown_tx: watch::Sender<bool>,
     restart_tx: watch::Sender<u64>,
-    sessions: AgentSessionActor,
+    pub(crate) sessions: AgentSessionActor,
     canonical: CanonicalSessionTracker,
     preempt: SessionPreemptTracker,
     indexer_tx: IndexerSlot,
@@ -855,7 +855,7 @@ impl AgentHandle {
                 .auto_close()
                 .finish_session_open(guard, should_sweep, can_sweep, db)
         {
-            self.spawn_auto_close_sweep(running);
+            self.spawn_auto_close_sweep_guard(running);
         }
     }
 
@@ -864,7 +864,7 @@ impl AgentHandle {
             return;
         }
         if let Some(running) = self.sessions.auto_close().request_resweep_current() {
-            self.spawn_auto_close_sweep(running);
+            self.spawn_auto_close_sweep_guard(running);
         }
     }
 
@@ -882,11 +882,11 @@ impl AgentHandle {
             .auto_close()
             .request_sweep(keep_session_id, db)
         {
-            self.spawn_auto_close_sweep(running);
+            self.spawn_auto_close_sweep_guard(running);
         }
     }
 
-    fn spawn_auto_close_sweep(&self, running: AutoCloseRunningGuard) {
+    pub(crate) fn spawn_auto_close_sweep_guard(&self, running: AutoCloseRunningGuard) {
         let agent = self.clone();
         tokio::spawn(async move {
             agent.run_auto_close_sweep(running).await;

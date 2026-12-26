@@ -49,6 +49,8 @@ for raw in sys.stdin:
     elif m == "authenticate":
         assert msg["params"]["methodId"] == "oauth-personal"
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"authenticated":True}}), flush=True)
+    elif m == "_redstart/viewing_session":
+        raise SystemExit("host must consume _redstart/viewing_session locally")
     elif m == "auth/logout":
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{}}), flush=True)
 "#;
@@ -115,7 +117,17 @@ async fn phase3_subagents_and_auth_lifecycle_end_to_end() {
         true
     );
 
+    let caps = init_val["result"]["_meta"]["redstart"]["capabilities"]
+        .as_array()
+        .expect("capabilities");
+    assert!(caps.iter().any(|v| v == "client_session_lease"));
+
     let sid = client.new_session("/tmp".to_owned()).await.expect("new");
+    client
+        .notify_viewing_session(Some(sid.clone()))
+        .await
+        .expect("notify viewing session");
+    client.send_ping().await.expect("ping after lease");
     client
         .send_prompt(sid.clone(), "audit".to_owned())
         .await
@@ -156,6 +168,11 @@ async fn phase3_subagents_and_auth_lifecycle_end_to_end() {
             if methods.iter().any(|m| m.id == "oauth-personal")
     )));
 
+    client
+        .notify_viewing_session(None)
+        .await
+        .expect("clear viewing session");
+    client.send_ping().await.expect("ping after clear");
     client.disconnect().await;
     agent.shutdown();
 }

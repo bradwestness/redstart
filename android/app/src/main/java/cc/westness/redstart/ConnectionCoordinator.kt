@@ -149,6 +149,7 @@ internal class ConnectionCoordinator(
                 serverHostId = serverHostId,
             )
         }
+        rt.notifyViewingSessionIfSupported(expectedEpoch, sessionId)
         if (syncRemoteState && url.isNotBlank() && !sessionId.isNullOrBlank()) {
             rt.scope.launch(Dispatchers.IO) {
                 if (expectedEpoch != rt.connectionEpoch.get()) return@launch

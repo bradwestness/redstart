@@ -7,13 +7,47 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::agent_frame_security::rpc_ids_equal;
 use crate::agent_mcp_inject::{local_mcp_ctx_url, local_mcp_url};
+use crate::mcp::McpContext;
 use crate::mcp_context_tokens::{McpContextTokenStore, McpCorrelationContext};
 
 const MAX_TRACKED_CLOSED_SESSIONS: usize = 256;
+
+/// Returns the trimmed caller session ID bound via `/mcp/ctx/<token>`, if present.
+#[must_use]
+pub(crate) fn correlated_session_id<'a>(ctx: &'a McpContext<'_>) -> Option<&'a str> {
+    ctx.correlation
+        .as_ref()
+        .map(|c| c.session_id.trim())
+        .filter(|s| !s.is_empty())
+}
+
+/// Broadcasts a `redstart/phone_action` event stamped with the calling session's correlation
+/// metadata (`sessionId`, and optionally `agentId`) when available.
+pub(crate) fn send_correlated_phone_action(
+    ctx: &McpContext<'_>,
+    mut params: Value,
+    include_agent_id: bool,
+) -> usize {
+    if let (Some(corr), Some(obj)) = (ctx.correlation.as_ref(), params.as_object_mut()) {
+        let sid = corr.session_id.trim();
+        if !sid.is_empty() {
+            obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
+        }
+        if include_agent_id {
+            let aid = corr.agent_id.trim();
+            if !aid.is_empty() {
+                obj.insert("agentId".to_owned(), Value::String(aid.to_owned()));
+            }
+        }
+    }
+    let frame = json!({ "jsonrpc": "2.0", "method": "redstart/phone_action", "params": params })
+        .to_string();
+    ctx.phone_action_tx.send(frame).unwrap_or(0)
+}
 
 /// Staged correlation token produced during Phase 2 inbound rewriting for `session/load`,
 /// `session/new`, or `session/fork`, awaiting authoritative `AgentSessionWorld` commit order.
