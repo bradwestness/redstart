@@ -297,6 +297,50 @@ async fn fleet_quota_enforces_fleet_read_aggregates_peers_and_excludes_sandboxes
     peer_handle.abort();
 }
 
+#[tokio::test]
+async fn fetch_peer_update_check_bypasses_remote_update_cache_with_force_query() {
+    let saw_force = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_force_srv = Arc::clone(&saw_force);
+    let peer_app = Router::new().route(
+        "/api/server/update/check",
+        get(move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+            let flag = Arc::clone(&saw_force_srv);
+            async move {
+                flag.store(q.get("force").map(String::as_str) == Some("1"), std::sync::atomic::Ordering::SeqCst);
+                axum::Json(json!({"eligible":true,"current_version":"0.10.4","latest_version":"0.11.0","update_available":true,"asset_available":true}))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, peer_app).await;
+    });
+    let peer = redstart_server::fleet_store::FleetPeerRecord {
+        id: "p1".into(),
+        name: "mac".into(),
+        web_url: format!("http://{addr}"),
+        ws_url: format!("ws://{addr}/acp"),
+        host_id: Some("h1".into()),
+        tailnet_dns_name: None,
+        token: None,
+        mac_address: None,
+        wol_broadcast: None,
+        enabled: true,
+        created_at: 0,
+        updated_at: 0,
+        source: redstart_server::fleet_store::PeerSource::Manual,
+        role: None,
+        tailscale_tags: vec![],
+    };
+    let res = redstart_server::fleet_client::fetch_peer_update_check(&peer, None)
+        .await
+        .expect("check");
+    handle.abort();
+    assert!(saw_force.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(res.update_available);
+}
+
 #[cfg(unix)]
 struct TempDirGuard(std::path::PathBuf);
 

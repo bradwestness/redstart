@@ -10,7 +10,8 @@ use crate::fleet_client::{
 };
 use crate::fleet_store::{FleetPeerRecord, update_peer_observed_identity};
 use crate::host_identity::HostIdentity;
-use crate::self_update::{UpdateChannel, UpdateSource, check_for_update};
+use crate::self_update::{UpdateChannel, UpdateSource};
+use crate::self_update_cache::check_for_update_cached;
 use crate::server::RouterState;
 use crate::workspace::collect_host_stats;
 
@@ -186,7 +187,14 @@ async fn collect_self_health(
     let host_stats = collect_host_stats(&cwd, running_agents.clone()).await;
 
     let (latest_version, update_available, can_self_update) = if check_updates {
-        match check_for_update(&UpdateSource::default(), Some(UpdateChannel::Stable), None).await {
+        match check_for_update_cached(
+            &UpdateSource::default(),
+            Some(UpdateChannel::Stable),
+            None,
+            true,
+        )
+        .await
+        {
             Ok(chk) => (
                 chk.latest_version,
                 chk.update_available,

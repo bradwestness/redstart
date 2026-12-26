@@ -120,7 +120,7 @@ internal object FleetMergeHelpers {
         val online = probe is ServerHealthProbe.Reachable
         val ver = (probe as? ServerHealthProbe.Reachable)?.serverVersion
         val upd = if (online && checkUpdates) {
-            (runCatching { ServerSelfUpdateApi.checkForUpdate(host.baseUrl, host.token) }.getOrNull()
+            (runCatching { ServerSelfUpdateApi.checkForUpdate(host.baseUrl, host.token, force = true) }.getOrNull()
                 as? ServerUpdateCheckOutcome.Checked)?.result
         } else {
             null
