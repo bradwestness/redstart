@@ -22,6 +22,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,6 +41,7 @@ jobs:
           fail_safe_all() {
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -59,6 +61,7 @@ jobs:
 
           RUST="false"
           ANDROID="false"
+          IOS="false"
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
@@ -71,13 +74,19 @@ jobs:
                 ANDROID="true"
                 ;;
             esac
+            case "$file" in
+              ios/*|crates/redstart-core/*|crates/redstart-protocol/*|Cargo.toml|Cargo.lock|.cargo/*|scripts/build-ios-core.sh|scripts/check-file-sizes.sh|scripts/file-size-baseline.txt|.github/workflows/ci.yml)
+                IOS="true"
+                ;;
+            esac
           done <<< "$CHANGED"
 
           echo "Changed files:"
           echo "$CHANGED"
-          echo "Detected: rust=${RUST}, android=${ANDROID}"
+          echo "Detected: rust=${RUST}, android=${ANDROID}, ios=${IOS}"
           echo "rust=${RUST}" >> "$GITHUB_OUTPUT"
           echo "android=${ANDROID}" >> "$GITHUB_OUTPUT"
+          echo "ios=${IOS}" >> "$GITHUB_OUTPUT"
 
   rust:
     runs-on: ubuntu-latest
@@ -158,3 +167,54 @@ jobs:
         with:
           name: redstart-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  ios-sim:
+    runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/check-file-sizes.sh
+      - name: Select newest Xcode 16+ toolchain
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-sim
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build RedstartCore XCFramework and Swift UniFFI bindings
+        run: ./scripts/build-ios-core.sh --sim-only --debug
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml
+      - name: Build and test Redstart iOS on Simulator
+        run: |
+          set -euo pipefail
+          SIM_UDID="$(python3 -c '
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          print(candidates[0][2])
+          ')"
+          echo "Testing on iPhone Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project ios/Redstart.xcodeproj \
+            -scheme Redstart \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath ios/DerivedData \
+            CODE_SIGNING_ALLOWED=NO

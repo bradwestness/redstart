@@ -59,3 +59,38 @@ fn shared_client_uses_bundled_webpki_roots_not_the_android_platform_verifier() {
         .expect("client builds from preconfigured bundled-root TLS config");
     let _ = shared_http_client();
 }
+
+#[test]
+fn rejects_bearer_token_over_non_loopback_plaintext_ws() {
+    let err = core_http_post_json_checked(
+        "ws://10.0.0.5:9123/acp",
+        Some("secret-token".to_owned()),
+        "/api/state",
+        "{}",
+        500,
+    )
+    .expect_err("must reject bearer token over non-loopback ws://");
+    assert!(
+        matches!(err, RedstartError::RequestFailed { ref reason } if reason.contains("unencrypted ws://")),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        core_http_get_json(
+            "ws://10.0.0.5:9123/acp",
+            Some("secret-token".to_owned()),
+            "/api/state",
+            "",
+            500,
+        )
+        .is_none(),
+        "GET must refuse bearer token over non-loopback ws://"
+    );
+    assert!(
+        !core_http_delete(
+            "WS://localhost.evil.com:9123/acp",
+            Some("secret-token".to_owned()),
+            "/api/state",
+        ),
+        "DELETE must refuse bearer token over non-loopback ws:// including localhost.evil.com"
+    );
+}

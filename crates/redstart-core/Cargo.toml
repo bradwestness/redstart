@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "UniFFI-exported Rust ACP WebSocket client core for the Redstart Android app"
+description = "UniFFI-exported Rust ACP WebSocket client core for Redstart mobile apps (Android & iOS)"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 name = "redstart_core"
 
 [[bin]]

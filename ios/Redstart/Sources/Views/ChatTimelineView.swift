@@ -1,0 +1,247 @@
+import SwiftUI
+
+struct ChatTimelineView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var store: RedstartAppStore
+
+    private var palette: RedstartPalette { .forScheme(colorScheme) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            reconnectBannerView
+            errorNoticeView
+
+            if !store.planSteps.isEmpty {
+                PlanProgressBar(steps: store.planSteps, palette: palette)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if store.isLoadingSession && store.timeline.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Loading session…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 48)
+                        } else if store.timeline.isEmpty {
+                            emptySessionPlaceholder
+                        } else {
+                            ForEach(store.timeline) { item in
+                                timelineRow(item)
+                                    .id(item.id)
+                            }
+                        }
+
+                        ForEach(store.pendingPermissions) { perm in
+                            PermissionApprovalCard(permission: perm, palette: palette) { optionId, answers in
+                                store.respondToPermission(perm, optionId: optionId, answers: answers)
+                            }
+                        }
+
+                        ForEach(store.pendingElicitations) { elic in
+                            ElicitationPromptCard(elicitation: elic, palette: palette) { action, contentJson in
+                                store.respondToElicitation(elic, action: action, contentJson: contentJson)
+                            }
+                        }
+
+                        if store.isGenerating {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Working…")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.vertical, 4)
+                        }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("timeline-bottom")
+                    }
+                    .frame(maxWidth: 820)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+                .background(palette.canvas)
+                .onChange(of: store.timeline.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo("timeline-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.timeline.last?.text.count) { _, _ in
+                    proxy.scrollTo("timeline-bottom", anchor: .bottom)
+                }
+            }
+
+            ComposerDockView(store: store)
+        }
+        .background(palette.canvas)
+        .navigationTitle(store.activeSessionTitle.isEmpty ? (store.activeHost?.name ?? "Redstart") : store.activeSessionTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let pct = store.usageState.contextPercent {
+                    Text("\(pct)%")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.tonalFill, in: Capsule())
+                        .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                }
+                Button {
+                    store.showNewSessionSheet = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("New Session")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var reconnectBannerView: some View {
+        switch store.reconnectBanner {
+        case .hidden:
+            EmptyView()
+        case .reconnecting(_, let message), .disconnected(let message):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.mini)
+                Text(message)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.warnText)
+                Spacer()
+                Button("Reconnect") {
+                    store.reconnectNow()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.warnText.opacity(0.12))
+        }
+    }
+
+    @ViewBuilder
+    private var errorNoticeView: some View {
+        if let err = store.errorNotice, !err.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(palette.errText)
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(palette.errText)
+                    .lineLimit(2)
+                Spacer()
+                Button {
+                    store.errorNotice = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.errText.opacity(0.10))
+        }
+    }
+
+    private var emptySessionPlaceholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 32))
+                .foregroundStyle(palette.primary)
+            Text(store.agentName.isEmpty ? "Ready to collaborate" : "Connected to \(store.agentName)")
+                .font(.headline)
+                .foregroundStyle(palette.primaryText)
+            Text("Send a message below or pick a session from the sidebar.")
+                .font(.subheadline)
+                .foregroundStyle(palette.secondaryText)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 72)
+    }
+
+    @ViewBuilder
+    private func timelineRow(_ item: TimelineItem) -> some View {
+        switch item.kind {
+        case .userMessage:
+            HStack {
+                Spacer(minLength: 44)
+                Text(item.text)
+                    .font(RedstartTypography.userBubbleFont(size: store.chatTextSize))
+                    .foregroundStyle(palette.primaryText)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(palette.tonalFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        case .assistantMessage:
+            MarkdownBlocksView(
+                rawMarkdown: item.text,
+                isStreaming: item.isStreaming,
+                fontFamily: store.chatFontFamily,
+                textSize: store.chatTextSize,
+                palette: palette
+            )
+        case .thought:
+            ThoughtDisclosureRow(text: item.text, isStreaming: item.isStreaming, palette: palette)
+        case .toolCall(_, let title, let kind, let status, let detail):
+            ToolCallCard(
+                title: title,
+                kind: kind,
+                status: status,
+                detail: detail,
+                textSize: store.chatTextSize,
+                palette: palette
+            )
+        case .systemNotice:
+            Text(item.text)
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 4)
+        }
+    }
+}
+
+private struct ThoughtDisclosureRow: View {
+    let text: String
+    let isStreaming: Bool
+    let palette: RedstartPalette
+
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+        } label: {
+            Label(
+                isStreaming ? "Thinking…" : "Thought",
+                systemImage: "brain.head.profile"
+            )
+            .font(.caption.weight(.medium))
+            .foregroundStyle(palette.secondaryText)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(palette.chromeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(palette.hairline, lineWidth: 1)
+        )
+    }
+}

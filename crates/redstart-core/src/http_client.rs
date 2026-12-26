@@ -211,7 +211,19 @@ pub(crate) async fn request_bytes_async(
     max_bytes: Option<usize>,
     stop_on_non_404: bool,
 ) -> Result<Vec<u8>, HttpRequestError> {
-    let candidates = candidate_http_endpoints(&ws_url, &endpoint);
+    let trimmed_ws = ws_url.trim();
+    let has_token = token.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let is_plaintext_ws = trimmed_ws
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"ws://"));
+    if has_token && is_plaintext_ws && !crate::transport::is_loopback_ws_url(trimmed_ws) {
+        return Err(HttpRequestError::Request(
+            "refusing to send bearer token over unencrypted ws:// to a non-loopback host; use wss://"
+                .to_owned(),
+        ));
+    }
+    let candidates = candidate_http_endpoints(trimmed_ws, &endpoint);
     if candidates.is_empty() {
         return Err(HttpRequestError::Request("invalid server URL".to_owned()));
     }

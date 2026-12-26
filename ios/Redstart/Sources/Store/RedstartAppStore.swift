@@ -1,0 +1,363 @@
+import Foundation
+import Observation
+import RedstartCore
+
+/// Root `@Observable` state coordinator for the Redstart iOS/iPadOS client.
+@MainActor
+@Observable
+final class RedstartAppStore {
+    // MARK: - Persisted hosts & preferences
+    let profileStore: HostProfileStore
+    var savedHosts: [SavedHostProfile] = []
+    var activeHostId: String?
+    var themePreference: ThemePreference = .system {
+        didSet { profileStore.themePreference = themePreference }
+    }
+    var chatFontFamily: ChatFontFamily = .serif {
+        didSet { profileStore.chatFontFamily = chatFontFamily }
+    }
+    var chatTextSize: ChatTextSize = .medium {
+        didSet { profileStore.chatTextSize = chatTextSize }
+    }
+
+    // MARK: - Live connection & handshake
+    var connectionState: ConnectionState = .disconnected
+    var reconnectBanner: ReconnectBannerState = .hidden
+    var serverHandshake: ServerHandshakeEventInfo?
+    var agentName: String = ""
+    var activeAgentId: String?
+    var activeSessionId: String?
+    var activeCwd: String = "."
+    var activeSessionTitle: String = ""
+
+    // MARK: - Unified sidebar & search state
+    var unifiedSessions: [CoreUnifiedSession] = []
+    var unifiedHosts: [CoreFleetSessionHost] = []
+    var unifiedAgents: [CoreFleetSessionAgent] = []
+    var hasMultipleHosts: Bool = false
+    var sidebarTab: CoreUnifiedFilterTab = .recent
+    var filterHostId: String?
+    var filterAgentId: String?
+    var includeArchived: Bool = false
+    var searchQuery: String = ""
+    var searchSnippets: [String: String] = [:]
+    var remoteSearchHits: [CoreFleetSearchHit] = []
+    var isRefreshingSessions: Bool = false
+
+    // MARK: - Active session timeline & interactive state
+    var timeline: [TimelineItem] = []
+    var isGenerating: Bool = false
+    var isLoadingSession: Bool = false
+    var planSteps: [PlanStep] = []
+    var configOptions: [ConfigOptionInfo] = []
+    var slashCommands: [SlashCommandInfo] = []
+    var pendingPermissions: [PendingPermission] = []
+    var pendingElicitations: [PendingElicitation] = []
+    var queuedPrompts: [CoreQueuedFollowUp] = []
+    var usageState = SessionUsageState()
+    var composerText: String = ""
+    var activityBanner: String?
+    var errorNotice: String?
+
+    // MARK: - Presentation flags
+    var showHostSetupSheet: Bool = false
+    var showNewSessionSheet: Bool = false
+    var showQRScannerSheet: Bool = false
+    var pendingPairingConfirmation: PendingPairingRequest?
+
+    // MARK: - Internal runtime handles
+    @ObservationIgnored var client: RedstartClient?
+    @ObservationIgnored var eventBridge: RedstartEventBridge?
+    @ObservationIgnored var connectTask: Task<Void, Never>?
+    @ObservationIgnored var eventTask: Task<Void, Never>?
+    @ObservationIgnored var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored var bannerGraceTask: Task<Void, Never>?
+    @ObservationIgnored var searchTask: Task<Void, Never>?
+    @ObservationIgnored var connectedHostId: String?
+    @ObservationIgnored var connectedHostKey: String?
+    @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
+    @ObservationIgnored var connectionEpoch: UInt64 = 0
+    @ObservationIgnored var sessionSelectGen: UInt64 = 0
+    @ObservationIgnored var refreshSessionsGen: UInt64 = 0
+    @ObservationIgnored var reconnectScheduledEpoch: UInt64?
+    @ObservationIgnored var reconnectAttempt: Int = 0
+    @ObservationIgnored var manualDisconnect: Bool = false
+    @ObservationIgnored var isCreatingSession: Bool = false
+
+    init(profileStore: HostProfileStore = HostProfileStore()) {
+        self.profileStore = profileStore
+        self.savedHosts = profileStore.loadHosts()
+        self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
+        self.themePreference = profileStore.themePreference
+        self.chatFontFamily = profileStore.chatFontFamily
+        self.chatTextSize = profileStore.chatTextSize
+    }
+
+    var activeHost: SavedHostProfile? {
+        guard let activeHostId else { return savedHosts.first }
+        return savedHosts.first { $0.id == activeHostId } ?? savedHosts.first
+    }
+
+    var activeToken: String? {
+        guard let host = activeHost else { return nil }
+        return profileStore.safeToken(for: host)
+    }
+
+    var isConnected: Bool {
+        if case .connected = connectionState { return true }
+        return false
+    }
+
+    var supportsClientSessionLease: Bool {
+        serverHandshake?.capabilities.contains("client_session_lease") == true
+    }
+
+    var hasPresentedSheet: Bool {
+        showHostSetupSheet || showNewSessionSheet || showQRScannerSheet
+    }
+
+    // MARK: - Connection Lifecycle & Auto-Reconnect
+
+    func prepareConnectionState(
+        to host: SavedHostProfile,
+        resolvedAgent: String?,
+        preferredSessionId: String?,
+        isAutoReconnect: Bool
+    ) {
+        let hostKey = HostUrlResolver.canonicalHostKey(host.baseUrl)
+        let switchingHost = (connectedHostId != host.id) || (connectedHostKey != hostKey)
+        let switchingAgent = (!switchingHost && resolvedAgent != activeAgentId)
+        activeHostId = host.id
+        profileStore.activeHostId = host.id
+        connectedHostId = host.id
+        connectedHostKey = hostKey
+        activeAgentId = resolvedAgent
+        activeCwd = host.defaultCwd.isEmpty ? "." : host.defaultCwd
+        manualDisconnect = false
+        if !isAutoReconnect {
+            reconnectAttempt = 0
+            reconnectBanner = .hidden
+            errorNotice = nil
+        }
+        if switchingHost {
+            resetHostScopedState(nextSessionId: preferredSessionId ?? host.lastSessionId)
+        } else if switchingAgent || (preferredSessionId != nil && preferredSessionId != activeSessionId) {
+            resetSessionScopedState()
+            activeSessionId = preferredSessionId ?? (switchingAgent ? nil : activeSessionId)
+        }
+    }
+
+    func connect(
+        to host: SavedHostProfile,
+        agentId: String? = nil,
+        preferredSessionId: String? = nil,
+        isAutoReconnect: Bool = false
+    ) {
+        let resolvedAgent = agentId ?? host.lastAgentId
+        let wsUrl = HostUrlResolver.webSocketUrl(baseUrl: host.baseUrl, agentId: resolvedAgent)
+        guard !wsUrl.isEmpty else {
+            errorNotice = HostUpsertError.invalidUrl.localizedDescription
+            return
+        }
+
+        prepareConnectionState(
+            to: host,
+            resolvedAgent: resolvedAgent,
+            preferredSessionId: preferredSessionId,
+            isAutoReconnect: isAutoReconnect
+        )
+
+        teardownConnectionTasks(preserveBannerGrace: isAutoReconnect)
+        connectionEpoch &+= 1
+        let myEpoch = connectionEpoch
+        let initialSelectGen = sessionSelectGen
+        connectionState = .connecting
+
+        let token = profileStore.safeToken(for: host)
+        let bridge = RedstartEventBridge()
+        let newClient = RedstartClient(url: wsUrl, token: token, listener: bridge)
+        self.eventBridge = bridge
+        self.client = newClient
+
+        eventTask = Task { [weak self] in
+            for await event in bridge.stream {
+                guard let self, self.connectionEpoch == myEpoch else { break }
+                self.handleEvent(event, epoch: myEpoch)
+            }
+        }
+
+        connectTask = Task { [weak self] in
+            guard let self else {
+                await newClient.disconnect()
+                return
+            }
+            do {
+                try await newClient.connect()
+                guard self.connectionEpoch == myEpoch else {
+                    await newClient.disconnect()
+                    return
+                }
+                _ = try await newClient.initialize()
+                guard self.connectionEpoch == myEpoch else {
+                    await newClient.disconnect()
+                    return
+                }
+                self.reconnectAttempt = 0
+                self.reconnectScheduledEpoch = nil
+                self.bannerGraceTask?.cancel()
+                self.bannerGraceTask = nil
+                self.reconnectBanner = .hidden
+                await self.refreshUnifiedSessions()
+                guard self.connectionEpoch == myEpoch else { return }
+                await self.restoreOrOpenInitialSession(
+                    preferredId: preferredSessionId ?? self.activeSessionId,
+                    epoch: myEpoch,
+                    selectGen: initialSelectGen
+                )
+            } catch {
+                await newClient.disconnect()
+                guard self.connectionEpoch == myEpoch else { return }
+                let reason = RedstartErrorFormatter.describe(error)
+                self.connectionState = .error(message: reason)
+                self.scheduleReconnect(reason: reason, epoch: myEpoch)
+            }
+        }
+    }
+
+    func reconnectNow() {
+        guard let host = activeHost else { return }
+        reconnectAttempt = 0
+        connect(
+            to: host,
+            agentId: activeAgentId,
+            preferredSessionId: activeSessionId,
+            isAutoReconnect: false
+        )
+    }
+
+    func handleSceneBecameActive() {
+        guard activeHost != nil, !manualDisconnect else { return }
+        if case .connecting = connectionState { return }
+        if !isConnected {
+            reconnectNow()
+        } else if let sid = activeSessionId {
+            Task { [weak self] in
+                await self?.silentRefreshActiveSession(sessionId: sid)
+            }
+        }
+    }
+
+    func disconnect(manual: Bool) {
+        manualDisconnect = manual
+        connectionEpoch &+= 1
+        teardownConnectionTasks(preserveBannerGrace: false)
+        connectionState = .disconnected
+        if manual {
+            reconnectBanner = .hidden
+        }
+    }
+
+    func resetSessionScopedState() {
+        timeline = []
+        planSteps = []
+        pendingPermissions = []
+        pendingElicitations = []
+        queuedPrompts = []
+        usageState = SessionUsageState()
+        isGenerating = false
+        activeSessionTitle = ""
+    }
+
+    func resetHostScopedState(nextSessionId: String?) {
+        resetSessionScopedState()
+        configOptions = []
+        slashCommands = []
+        unifiedSessions = []
+        unifiedHosts = []
+        unifiedAgents = []
+        hasMultipleHosts = false
+        filterHostId = nil
+        filterAgentId = nil
+        searchSnippets = [:]
+        remoteSearchHits = []
+        serverHandshake = nil
+        agentName = ""
+        isLoadingSession = false
+        activeSessionId = nextSessionId
+    }
+
+    private func teardownConnectionTasks(preserveBannerGrace: Bool) {
+        sessionSelectGen &+= 1
+        reconnectScheduledEpoch = nil
+        isCreatingSession = false
+        isLoadingSession = false
+        connectTask?.cancel()
+        connectTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        searchTask?.cancel()
+        searchTask = nil
+        if !preserveBannerGrace {
+            bannerGraceTask?.cancel()
+            bannerGraceTask = nil
+        }
+        eventTask?.cancel()
+        eventTask = nil
+        eventBridge?.finish()
+        eventBridge = nil
+        if let oldClient = client {
+            client = nil
+            Task.detached {
+                await oldClient.disconnect()
+            }
+        }
+    }
+
+    func scheduleReconnect(reason: String, epoch: UInt64) {
+        guard !manualDisconnect,
+              let host = activeHost,
+              epoch == connectionEpoch,
+              reconnectScheduledEpoch != epoch
+        else {
+            return
+        }
+        reconnectScheduledEpoch = epoch
+        reconnectAttempt += 1
+        let delaysMs: [UInt64] = [500, 1_000, 2_000, 4_000, 8_000]
+        let delayMs = delaysMs[min(reconnectAttempt - 1, delaysMs.count - 1)]
+
+        if bannerGraceTask == nil && reconnectBanner == .hidden {
+            let attemptSnapshot = reconnectAttempt
+            bannerGraceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, !Task.isCancelled, !self.manualDisconnect, !self.isConnected else {
+                    return
+                }
+                self.reconnectBanner = .reconnecting(
+                    attempt: max(attemptSnapshot, self.reconnectAttempt),
+                    message: "Connection lost — reconnecting…"
+                )
+            }
+        } else if case .reconnecting = reconnectBanner {
+            reconnectBanner = .reconnecting(
+                attempt: reconnectAttempt,
+                message: "Reconnecting (attempt \(reconnectAttempt))…"
+            )
+        }
+
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            guard let self, !Task.isCancelled, self.connectionEpoch == epoch, !self.manualDisconnect else {
+                return
+            }
+            self.connect(
+                to: host,
+                agentId: self.activeAgentId,
+                preferredSessionId: self.activeSessionId,
+                isAutoReconnect: true
+            )
+        }
+        _ = reason
+    }
+}
