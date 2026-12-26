@@ -20,6 +20,7 @@ import { resetPushPrefsStateForTests } from '@rs/push_prefs';
 import { resetPwaStateForTests } from '@rs/pwa';
 import { resetServerUpdateForTest } from '@rs/server_update';
 import { resetSessionsUiForTest } from '@rs/sessions';
+import { resetSidebarSearchForTest } from '@rs/sidebar_search';
 import { type AppHooks, appHooks, resetState } from '@rs/state';
 import { resetSvgCachesForTest } from '@rs/svg_cards';
 import { resetSvgExportStateForTest } from '@rs/svg_export';
@@ -54,6 +55,7 @@ export function resetAllClientState(envOverride: EnvConfigOverride | null = null
   resetSvgExportStateForTest();
   resetTabStatusForTest();
   resetSessionsUiForTest();
+  resetSidebarSearchForTest();
   resetConfigPopoverForTest();
   resetMentionsForTest();
   resetFleetForTest();

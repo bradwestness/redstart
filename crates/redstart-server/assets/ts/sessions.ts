@@ -18,6 +18,7 @@ import { clearSessionNeedsInput, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline, setLiveActivity } from '@rs/timeline';
 import { syncExternalCliBanner } from '@rs/external_cli_banner';
 import * as badges from '@rs/session_badges';
+import { syncSidebarSearchOnFilterChange } from '@rs/sidebar_search';
 import * as unifiedMenu from '@rs/unified_menu';
 import * as wt from '@rs/worktrees';
 import type * as T from '@rs/types';
@@ -110,6 +111,7 @@ export function setSessionFilter(filterName: string): void {
   $('rs-filter-chips')?.querySelectorAll<HTMLElement>('.rs-chip[data-filter]').forEach((c) => {
     c.classList.toggle('active', c.dataset.filter === normalized);
   });
+  syncSidebarSearchOnFilterChange();
   renderSessions();
 }
 let delegatedSessionLists = new WeakSet<HTMLElement>();

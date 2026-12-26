@@ -123,16 +123,14 @@ mod tests {
             label: agent_id.to_owned(),
             status: status.to_owned(),
             source: "cli:agy".to_owned(),
-            plan_type: None,
             description: Some(desc.to_owned()),
-            groups: Vec::new(),
             error: if status == "error" {
                 Some("timeout".to_owned())
             } else {
                 None
             },
             fetched_at: 1_796_600_000,
-            cached: false,
+            ..AgentQuotaEntry::default()
         }
     }
 

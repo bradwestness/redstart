@@ -167,8 +167,19 @@ internal suspend fun openUsableSessionSnapshot(
     SessionHostApi.openSession(wsUrl, token, sessionId, agentId, cwd, mcpServers)
 }?.takeIf { it.loadedFromAgent || it.items.isNotEmpty() }
 
+/**
+ * Returns `false` when the active server advertises server-side SQLite FTS5 search
+ * (`session_snapshot` or `fleet`), avoiding redundant legacy `loadSessionFull` background replay
+ * loops against modern hosts while keeping local indexing active for older servers.
+ */
+internal fun shouldScheduleBackgroundSessionIndexing(state: RedstartUiState): Boolean {
+    val handshake = state.serverHandshake ?: return true
+    return !handshake.hasCapability("session_snapshot") && !handshake.hasCapability("fleet")
+}
+
 internal fun ViewModelRuntime.scheduleIdleBackgroundIndexing(expectedEpoch: Long = connectionEpoch.get()) {
     if (expectedEpoch != connectionEpoch.get()) return
+    if (!shouldScheduleBackgroundSessionIndexing(state.value)) return
     bgIndexer.schedule(
         expectedEpoch = expectedEpoch,
         currentEpoch = connectionEpoch::get,

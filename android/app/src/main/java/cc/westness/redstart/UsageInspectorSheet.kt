@@ -88,7 +88,7 @@ internal fun UsageInspectorBottomSheet(
     usage: SessionUsageUi,
     activeAgentId: String? = null,
     hasMultipleAgents: Boolean = false,
-    onFetchQuota: (suspend (String?, Boolean) -> AgentQuotaSnapshotUi?)? = null,
+    onFetchQuota: (suspend (String?, Boolean, String?) -> AgentQuotaSnapshotUi?)? = null,
     onExportTranscript: (() -> Unit)? = null,
     onCompactContext: (() -> Unit)? = null,
     onDismiss: () -> Unit,

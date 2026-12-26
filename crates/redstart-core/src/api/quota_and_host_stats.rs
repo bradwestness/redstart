@@ -14,6 +14,7 @@ use crate::http_client::{
 use crate::workspace_api_parse::{opt_bool, opt_i32, opt_i64, opt_str_or, opt_trimmed};
 
 const QUOTA_READ_TIMEOUT_MS: u64 = 10_000;
+const FLEET_QUOTA_READ_TIMEOUT_MS: u64 = 20_000;
 const MAX_QUOTA_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_QUOTA_AGENTS: usize = 64;
 const MAX_QUOTA_GROUPS: usize = 32;
@@ -57,6 +58,8 @@ pub struct CoreAgentQuotaEntry {
     pub error: Option<String>,
     pub fetched_at: i64,
     pub cached: bool,
+    pub host_id: Option<String>,
+    pub host_name: Option<String>,
 }
 
 /// Response from `GET /api/agents/quota`.
@@ -64,6 +67,7 @@ pub struct CoreAgentQuotaEntry {
 pub struct CoreAgentQuotaSnapshot {
     pub fetched_at: i64,
     pub agents: Vec<CoreAgentQuotaEntry>,
+    pub host_count: u32,
 }
 
 /// GPU telemetry entry inside `/host/stats`.
@@ -189,6 +193,8 @@ fn parse_quota_entry(obj: &Value) -> Option<CoreAgentQuotaEntry> {
         error: opt_trimmed(obj, "error"),
         fetched_at: opt_i64(obj, "fetched_at", 0),
         cached: opt_bool(obj, "cached", false),
+        host_id: opt_trimmed(obj, "host_id"),
+        host_name: opt_trimmed(obj, "host_name"),
     })
 }
 
@@ -210,10 +216,23 @@ pub fn core_parse_agent_quota(raw_json: &str) -> Option<CoreAgentQuotaSnapshot> 
                 .filter_map(parse_quota_entry)
                 .collect()
         });
+    let host_count = u32::try_from(opt_i64(&root, "host_count", 1).max(1)).unwrap_or(1);
     Some(CoreAgentQuotaSnapshot {
         fetched_at: opt_i64(&root, "fetched_at", 0),
         agents,
+        host_count,
     })
+}
+
+fn quota_read_timeout_ms(scope: Option<&str>) -> u64 {
+    if scope
+        .map(str::trim)
+        .is_some_and(|s| s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("fleet"))
+    {
+        FLEET_QUOTA_READ_TIMEOUT_MS
+    } else {
+        QUOTA_READ_TIMEOUT_MS
+    }
 }
 
 /// Fetches agent quota data via `GET /api/agents/quota` with optional cooperative cancellation.
@@ -225,9 +244,14 @@ pub fn core_fetch_agent_quota(
     token: Option<String>,
     agent_id: Option<String>,
     force_refresh: bool,
+    scope: Option<String>,
     cancel_token: Option<Arc<CoreCancelToken>>,
 ) -> Option<CoreAgentQuotaSnapshot> {
+    let read_timeout_ms = quota_read_timeout_ms(scope.as_deref());
     let mut query_parts = Vec::new();
+    if let Some(sc) = scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        query_parts.push(format!("scope={}", percent_encode(sc)));
+    }
     if let Some(aid) = agent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         query_parts.push(format!("agent={}", percent_encode(aid)));
     }
@@ -248,7 +272,7 @@ pub fn core_fetch_agent_quota(
             };
             let mut req = shared_http_client()
                 .get(&full_url)
-                .timeout(Duration::from_millis(QUOTA_READ_TIMEOUT_MS))
+                .timeout(Duration::from_millis(read_timeout_ms))
                 .header(ACCEPT, "application/json");
             if let Some(tok) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 req = req.bearer_auth(tok);
@@ -401,4 +425,28 @@ pub fn core_fetch_host_stats(
         MAX_JSON_RESPONSE_BYTES,
     )?;
     core_parse_host_stats(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fleet_scope_uses_extended_quota_read_timeout() {
+        assert_eq!(quota_read_timeout_ms(None), QUOTA_READ_TIMEOUT_MS);
+        assert_eq!(quota_read_timeout_ms(Some("local")), QUOTA_READ_TIMEOUT_MS);
+        assert_eq!(quota_read_timeout_ms(Some("")), QUOTA_READ_TIMEOUT_MS);
+        assert_eq!(
+            quota_read_timeout_ms(Some("all")),
+            FLEET_QUOTA_READ_TIMEOUT_MS
+        );
+        assert_eq!(
+            quota_read_timeout_ms(Some(" ALL ")),
+            FLEET_QUOTA_READ_TIMEOUT_MS
+        );
+        assert_eq!(
+            quota_read_timeout_ms(Some("fleet")),
+            FLEET_QUOTA_READ_TIMEOUT_MS
+        );
+    }
 }

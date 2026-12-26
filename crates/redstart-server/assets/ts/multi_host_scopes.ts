@@ -1,29 +1,9 @@
 /** Multi-host scope toggles for Notifications, Scheduled Tasks, Sidebar Search, and host jumps. */
-import { apiGet } from '@rs/api';
 import { setAttentionPopoverOpen } from '@rs/attention';
-import { $, escapeHtml, getBasePrefix, getShellEl } from '@rs/dom';
+import { $, getBasePrefix, getShellEl } from '@rs/dom';
 import { hasRemoteOnlyAttention, refreshFleetAttentionBadge } from '@rs/fleet_attention_badge';
+import { initSidebarCrossHostSearch } from '@rs/sidebar_search';
 import { appHooks, state } from '@rs/state';
-import { formatUnifiedSessionTitle } from '@rs/unified_menu_logic';
-
-interface FleetSearchHitJson {
-  host_id: string;
-  host_name: string;
-  host_web_url: string;
-  is_self: boolean;
-  session_id: string;
-  agent_id?: string | null;
-  session_title?: string | null;
-  cwd?: string | null;
-  snippet: string;
-  from_local_index?: boolean;
-}
-
-interface FleetSearchJson {
-  query?: string;
-  hits?: FleetSearchHitJson[];
-  searched_hosts?: number;
-}
 
 interface HtmxLike {
   ajax: (
@@ -281,152 +261,6 @@ function initSchedulesScopeToggle(): void {
   document.body?.addEventListener('rs:schedules-reset-scope', () => setScope('local'));
 }
 
-function initSidebarCrossHostSearch(): void {
-  const btn = $<HTMLButtonElement>('rs-search-all-hosts-btn');
-  const inp = $<HTMLInputElement>('rs-search-input');
-  const remoteList = $('rs-remote-search-list');
-  if (!inp || !remoteList) return;
-
-  // When the legacy toggle button is absent (Stage 3 unified menu), cross-host search is always on.
-  let allHosts = !btn;
-  let searchSeq = 0;
-  let timer: number | undefined;
-
-  const clearRemote = (): void => {
-    remoteList.hidden = true;
-    remoteList.innerHTML = '';
-  };
-
-  let lastHits: FleetSearchHitJson[] = [];
-  let lastHostCount = 1;
-  let lastQuery = '';
-
-  const readActiveChipFilter = (containerId: string, attr: string): string | null => {
-    const active = $(containerId)?.querySelector<HTMLElement>('.active');
-    const val = (active?.getAttribute(attr) || '').trim();
-    return val || null;
-  };
-
-  const renderHits = (hits: FleetSearchHitJson[], hostCount: number): void => {
-    const hostFilter = readActiveChipFilter('rs-filter-host-chips', 'data-host-id');
-    const agentFilter = readActiveChipFilter('rs-filter-agent-chips', 'data-agent-id');
-    const selfHostId = ($('rs-filter-host-chips')?.querySelector<HTMLElement>('[data-is-self="1"]')
-      ?.getAttribute('data-host-id') || '').trim();
-    if (hostFilter && selfHostId && hostFilter === selfHostId) {
-      clearRemote();
-      return;
-    }
-    const remoteOnly = hits.filter((h) => {
-      if (h.is_self) return false;
-      if (hostFilter && h.host_id !== hostFilter) return false;
-      if (agentFilter && (h.agent_id || '').trim() !== agentFilter) return false;
-      return true;
-    });
-    if (!remoteOnly.length) {
-      if (!btn && (hostCount <= 1 || hostFilter || agentFilter)) {
-        clearRemote();
-        return;
-      }
-      remoteList.innerHTML =
-        `<div class="rs-remote-search-divider">Other hosts (${hostCount} searched)</div>` +
-        `<div class="rs-muted" style="padding:0.35rem 0.55rem;font-size:0.78rem;">No matches on other hosts.</div>`;
-      remoteList.hidden = false;
-      return;
-    }
-    const rows = remoteOnly.map((hit) => {
-      const title = escapeHtml(
-        formatUnifiedSessionTitle(hit.session_title, hit.cwd, hit.session_id),
-      );
-      const badge = escapeHtml(hit.from_local_index ? `${hit.host_name} · Cached` : hit.host_name);
-      const snip = escapeHtml(hit.snippet || '');
-      const agentId = (hit.agent_id || '').trim();
-      const jumpUrl = escapeHtml(buildRemoteJumpUrl(hit.host_web_url, hit.session_id, agentId));
-      return (
-        `<button type="button" class="rs-remote-search-row" data-fleet-jump="1"` +
-        ` data-fleet-is-self="0" data-fleet-url="${jumpUrl}"` +
-        ` data-fleet-session="${escapeHtml(hit.session_id)}"` +
-        ` data-fleet-agent="${escapeHtml(agentId)}">` +
-        `<div style="display:flex;align-items:center;gap:0.35rem;min-width:0;">` +
-        `<span class="rs-host-pill rs-mono">${badge}</span>` +
-        `<span class="rs-session-title" style="flex:1;min-width:0;">${title}</span>` +
-        `</div>` +
-        (snip ? `<div class="rs-session-snippet">${snip}</div>` : '') +
-        `</button>`
-      );
-    }).join('');
-    remoteList.innerHTML = `<div class="rs-remote-search-divider">Other hosts</div>${rows}`;
-    remoteList.hidden = false;
-  };
-
-  const isRemoteSearchTabAllowed = (): boolean =>
-    Boolean(btn) || state.filter === 'recent' || state.filter === 'all';
-
-  const runSearch = (): void => {
-    const q = inp.value.trim();
-    if (!allHosts || !isRemoteSearchTabAllowed() || q.length < 2) {
-      searchSeq += 1;
-      lastQuery = '';
-      lastHits = [];
-      clearRemote();
-      return;
-    }
-    if (q === lastQuery && lastHits.length > 0) {
-      renderHits(lastHits, lastHostCount);
-      return;
-    }
-    const mySeq = ++searchSeq;
-    void apiGet<FleetSearchJson>(`/api/fleet/search?q=${encodeURIComponent(q)}&limit=12`)
-      .then((res) => {
-        if (mySeq !== searchSeq || !allHosts || !isRemoteSearchTabAllowed()) return;
-        lastQuery = q;
-        lastHits = Array.isArray(res?.hits) ? res.hits : [];
-        lastHostCount = res?.searched_hosts ?? 1;
-        renderHits(lastHits, lastHostCount);
-      })
-      .catch(() => {
-        if (mySeq === searchSeq) clearRemote();
-      });
-  };
-
-  btn?.addEventListener('click', () => {
-    allHosts = !allHosts;
-    btn.classList.toggle('active', allHosts);
-    btn.setAttribute('aria-pressed', allHosts ? 'true' : 'false');
-    clearTimeout(timer);
-    runSearch();
-  });
-
-  inp.addEventListener('input', () => {
-    clearTimeout(timer);
-    if (!allHosts || !isRemoteSearchTabAllowed() || inp.value.trim().length < 2) {
-      searchSeq += 1;
-      lastQuery = '';
-      lastHits = [];
-      clearRemote();
-      return;
-    }
-    timer = setTimeout(runSearch, 220);
-  });
-
-  document.addEventListener('click', (ev: MouseEvent) => {
-    const raw = ev.target;
-    if (
-      !raw || typeof raw !== 'object' || !('closest' in raw) || typeof raw.closest !== 'function'
-    ) {
-      return;
-    }
-    const hit = raw.closest('[data-filter]') ||
-      raw.closest('#rs-filter-host-chips') ||
-      raw.closest('#rs-filter-agent-chips') ||
-      raw.closest('#rs-filter-reset-btn');
-    if (!hit) return;
-    queueMicrotask(() => {
-      clearTimeout(timer);
-      runSearch();
-    });
-  }, { capture: true });
-}
-
 function bindGlobalHostJumpDelegation(): void {
   document.addEventListener('click', (ev: MouseEvent) => {
     const target = typeof Element !== 'undefined' && ev.target instanceof Element
@@ -460,6 +294,6 @@ function bindGlobalHostJumpDelegation(): void {
 export function initMultiHostScopes(): void {
   initAttentionScopeToggle();
   initSchedulesScopeToggle();
-  initSidebarCrossHostSearch();
+  initSidebarCrossHostSearch(buildRemoteJumpUrl);
   bindGlobalHostJumpDelegation();
 }

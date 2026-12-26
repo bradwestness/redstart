@@ -42,12 +42,10 @@ pub(crate) fn omp_status_entry(
         label: spec.label.clone(),
         status: status.to_owned(),
         source: "acp:omp".to_owned(),
-        plan_type: None,
         description,
-        groups: Vec::new(),
         error,
         fetched_at: now_unix_secs(),
-        cached: false,
+        ..AgentQuotaEntry::default()
     }
 }
 

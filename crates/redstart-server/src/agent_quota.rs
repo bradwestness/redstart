@@ -2,7 +2,6 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
-use serde::Serialize;
 use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Semaphore;
@@ -12,6 +11,9 @@ use crate::agent_quota_cache::{
 };
 use crate::agent_quota_codex::{codex_sessions_dir, probe_codex_from_dir};
 use crate::agent_quota_omp::{omp_not_running_entry, probe_omp};
+pub use crate::fleet_quota::{
+    AgentQuotaBucket, AgentQuotaEntry, AgentQuotaGroup, AgentQuotaResponse,
+};
 use crate::registry::{AgentRegistry, AgentSpec};
 use crate::workspace_cmd::run_command_stdout_bounded;
 
@@ -21,57 +23,6 @@ const MAX_QUOTA_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_PROBES: usize = 4;
 
 static PROBE_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_PROBES);
-
-/// A single rolling or fixed quota window bucket (e.g. 5-hour or weekly limit).
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentQuotaBucket {
-    pub id: String,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub window: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remaining_fraction: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub used_fraction: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reset_time: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
-/// Logical model group sharing one or more quota buckets.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentQuotaGroup {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub buckets: Vec<AgentQuotaBucket>,
-}
-
-/// Normalized account quota snapshot for a single configured/discovered ACP agent.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentQuotaEntry {
-    pub agent_id: String,
-    pub label: String,
-    pub status: String,
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plan_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub groups: Vec<AgentQuotaGroup>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub fetched_at: u64,
-    pub cached: bool,
-}
-
-/// Response payload for `GET /api/agents/quota` and the `agent_quota` MCP tool.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct AgentQuotaResponse {
-    pub fetched_at: u64,
-    pub agents: Vec<AgentQuotaEntry>,
-}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -239,12 +190,10 @@ fn status_entry(
         label: spec.label.clone(),
         status: status.to_owned(),
         source: source.to_owned(),
-        plan_type: None,
         description,
-        groups: Vec::new(),
         error,
         fetched_at: now_unix_secs(),
-        cached: false,
+        ..AgentQuotaEntry::default()
     }
 }
 
@@ -260,12 +209,10 @@ async fn probe_agy(spec: &AgentSpec) -> AgentQuotaEntry {
                 label: spec.label.clone(),
                 status: "ok".to_owned(),
                 source: "cli:agy".to_owned(),
-                plan_type: None,
                 description,
                 groups,
-                error: None,
                 fetched_at: now,
-                cached: false,
+                ..AgentQuotaEntry::default()
             },
             Err(err) => status_entry(spec, "error", "cli:agy", None, Some(err)),
         },
@@ -429,6 +376,7 @@ pub async fn collect_agent_quotas(
     AgentQuotaResponse {
         fetched_at: now_unix_secs(),
         agents,
+        host_count: 1,
     }
 }
 

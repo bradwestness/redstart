@@ -111,6 +111,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "session_store",
     "shared_media",
     "sessions",
+    "sidebar_search",
     "smart_launch",
     "snapshot_merge",
     "state",

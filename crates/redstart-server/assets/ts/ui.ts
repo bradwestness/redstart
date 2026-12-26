@@ -10,7 +10,7 @@ import {
 import { initChangesPill } from '@rs/changes_pill';
 import { bindComposerEvents } from '@rs/composer';
 import * as cfgPop from '@rs/config_popover';
-import { $, getShellEl, isRecord, lucideSvg } from '@rs/dom';
+import { $, getShellEl, lucideSvg } from '@rs/dom';
 import {
   bindDynamicPanelsEvents,
   handlePanelsChangedAction,
@@ -38,7 +38,8 @@ import { bindPrivateShell, handlePtyPhoneBridgeAction } from '@rs/pty_terminal';
 import { bindVirtualDisplay, handleVdisplayPhoneAction } from '@rs/vdisplay';
 import { bindScheduleEvents } from '@rs/schedules';
 import { syncServerSelfUpdateUi } from '@rs/server_update';
-import { renderSessions, setSessionFilter } from '@rs/sessions';
+import { setSessionFilter } from '@rs/sessions';
+import { bindLocalSidebarSearch } from '@rs/sidebar_search';
 import { appHooks, showTransientNotice, state } from '@rs/state';
 import { refreshAllSvgCardsForTheme } from '@rs/svg_cards';
 import { bindTabStatusEvents } from '@rs/tab_status';
@@ -345,32 +346,7 @@ export function bindShellControls(shell: HTMLElement): () => void {
     'rs-inspector-tabs',
     (b) => b.dataset.tab && inspector.switchInspectorTab(b.dataset.tab),
   );
-  let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  const searchInp = $<HTMLInputElement>('rs-search-input');
-  if (searchInp) {
-    searchInp.oninput = () => {
-      state.searchQuery = searchInp.value;
-      if (searchTimer !== null) clearTimeout(searchTimer);
-      if (state.searchQuery.trim().length < 2) {
-        state.searchSnippets = {};
-        return renderSessions();
-      }
-      searchTimer = setTimeout(async () => {
-        const q = state.searchQuery;
-        try {
-          const hits = await api.apiGet<unknown>(`/api/search?q=${encodeURIComponent(q)}`);
-          if (state.searchQuery !== q) return;
-          state.searchSnippets = {};
-          for (const h of Array.isArray(hits) ? hits : []) {
-            if (isRecord(h) && typeof h.session_id === 'string' && typeof h.snippet === 'string') {
-              state.searchSnippets[h.session_id] = h.snippet;
-            }
-          }
-        } catch { /* ignore */ }
-        if (state.searchQuery === q) renderSessions();
-      }, 150);
-    };
-  }
+  const disposeSidebarSearch = bindLocalSidebarSearch();
   const tl = $('rs-timeline');
   bindTimelineScrollTracking(plan.updateJumpLatestBtn);
   onClick('rs-jump-latest-btn', () => {
@@ -384,6 +360,7 @@ export function bindShellControls(shell: HTMLElement): () => void {
     tl?.scrollTo({ top: tl.scrollHeight, behavior: 'smooth' });
   });
   return () => {
+    disposeSidebarSearch();
     if (activePanelResizers === panelResizers) activePanelResizers = null;
     panelResizers.dispose();
     if (viewportResizeListener === onViewportResize) {

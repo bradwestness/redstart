@@ -138,23 +138,29 @@ private fun contextRingTint(pct: Int?, isActive: Boolean): Color = when {
 internal fun AccountQuotaPanel(
     activeAgentId: String?,
     hasMultipleAgents: Boolean,
-    onFetchQuota: suspend (String?, Boolean) -> AgentQuotaSnapshotUi?,
+    onFetchQuota: suspend (String?, Boolean, String?) -> AgentQuotaSnapshotUi?,
 ) {
     val hostKey = LocalWorkspaceMediaContext.current?.wsUrl?.let(ServerUrlResolver::canonicalHostBaseUrl).orEmpty()
     val latestFetchQuota by rememberUpdatedState(onFetchQuota)
     var showAllAgents by remember(hostKey, activeAgentId) { mutableStateOf(false) }
+    var showAllHosts by remember(hostKey, activeAgentId) { mutableStateOf(false) }
     var refreshNonce by remember(hostKey, activeAgentId) { mutableIntStateOf(0) }
     var forceRefresh by remember(hostKey, activeAgentId) { mutableStateOf(false) }
     var quotaSnapshot by remember(hostKey, activeAgentId) { mutableStateOf<AgentQuotaSnapshotUi?>(null) }
+    var knownHostCount by remember(hostKey, activeAgentId) { mutableIntStateOf(1) }
     var quotaLoading by remember(hostKey, activeAgentId) { mutableStateOf(true) }
     var quotaFailed by remember(hostKey, activeAgentId) { mutableStateOf(false) }
 
-    LaunchedEffect(hostKey, activeAgentId, showAllAgents, refreshNonce) {
+    LaunchedEffect(hostKey, activeAgentId, showAllAgents, showAllHosts, refreshNonce) {
         val isManualRefresh = forceRefresh
         quotaLoading = true
         quotaFailed = false
         val targetAgent = if (showAllAgents) null else activeAgentId
-        val fetched = latestFetchQuota(targetAgent, isManualRefresh)
+        val scope = if (showAllHosts) "all" else null
+        val fetched = latestFetchQuota(targetAgent, isManualRefresh, scope)
+        if (fetched != null) {
+            knownHostCount = fetched.hostCount.coerceAtLeast(1)
+        }
         if (fetched != null || !isManualRefresh) {
             quotaSnapshot = fetched
         }
@@ -172,6 +178,12 @@ internal fun AccountQuotaPanel(
             forceRefresh = false
             showAllAgents = !showAllAgents
         },
+        showAllHosts = showAllHosts,
+        canToggleAllHosts = showAllHosts || knownHostCount > 1,
+        onToggleAllHosts = {
+            forceRefresh = false
+            showAllHosts = !showAllHosts
+        },
         onRefresh = {
             if (!quotaLoading) {
                 forceRefresh = true
@@ -182,6 +194,7 @@ internal fun AccountQuotaPanel(
 }
 
 @Composable
+@Suppress("LongParameterList")
 internal fun AccountQuotaSection(
     snapshot: AgentQuotaSnapshotUi?,
     isLoading: Boolean,
@@ -189,6 +202,9 @@ internal fun AccountQuotaSection(
     showAllAgents: Boolean = false,
     canToggleAllAgents: Boolean = false,
     onToggleAllAgents: (() -> Unit)? = null,
+    showAllHosts: Boolean = false,
+    canToggleAllHosts: Boolean = false,
+    onToggleAllHosts: (() -> Unit)? = null,
     onRefresh: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,9 +222,18 @@ internal fun AccountQuotaSection(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (canToggleAllHosts && onToggleAllHosts != null) {
+                    QuotaToggleChip(
+                        active = showAllHosts,
+                        label = if (showAllHosts) "This host" else "All hosts",
+                        enabled = !isLoading,
+                        onClick = onToggleAllHosts,
+                    )
+                }
                 if (canToggleAllAgents && onToggleAllAgents != null) {
-                    QuotaScopeToggleChip(
-                        showAllAgents = showAllAgents,
+                    QuotaToggleChip(
+                        active = showAllAgents,
+                        label = if (showAllAgents) "Current" else "All agents",
                         enabled = !isLoading,
                         onClick = onToggleAllAgents,
                     )
@@ -256,22 +281,23 @@ internal fun AccountQuotaSection(
 }
 
 @Composable
-private fun QuotaScopeToggleChip(
-    showAllAgents: Boolean,
+private fun QuotaToggleChip(
+    active: Boolean,
+    label: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val bg = if (showAllAgents) {
+    val bg = if (active) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     }
-    val border = if (showAllAgents) {
+    val border = if (active) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-    val tint = if (showAllAgents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = bg,
@@ -281,7 +307,7 @@ private fun QuotaScopeToggleChip(
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Text(
-            text = if (showAllAgents) "Current" else "All agents",
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             color = tint,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -294,6 +320,7 @@ private fun AgentQuotaEntryCard(
     entry: AgentQuotaEntryUi,
     showAgentHeader: Boolean,
 ) {
+    val hasHost = !entry.hostName.isNullOrBlank()
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -304,8 +331,8 @@ private fun AgentQuotaEntryCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (showAgentHeader || !entry.planType.isNullOrBlank()) {
-                AgentQuotaEntryHeader(entry = entry, showAgentHeader = showAgentHeader)
+            if (showAgentHeader || !entry.planType.isNullOrBlank() || hasHost) {
+                AgentQuotaEntryHeader(entry = entry, showAgentHeader = showAgentHeader || hasHost)
             }
             AgentQuotaEntryBody(entry = entry)
         }
@@ -322,10 +349,28 @@ private fun AgentQuotaEntryHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (showAgentHeader) entry.label else "",
-            style = MaterialTheme.typography.labelLarge,
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showAgentHeader) {
+                Text(text = entry.label, style = MaterialTheme.typography.labelLarge)
+            }
+            entry.hostName?.takeIf { it.isNotBlank() }?.let { host ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        text = "@$host",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
         entry.planType?.let { plan ->
             Surface(
                 shape = RoundedCornerShape(999.dp),

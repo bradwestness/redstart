@@ -79,6 +79,7 @@ internal class BackgroundSessionIndexer(
         if (expectedEpoch != currentEpoch()) return null
         val s = stateProvider()
         if (!s.isConnected || s.isGenerating || s.isListening) return null
+        if (!shouldScheduleBackgroundSessionIndexing(s)) return null
         val reqHostId = s.activeHostId
         val activeClient = clientProvider() ?: return null
         if (expectedEpoch != currentEpoch() || stateProvider().activeHostId != reqHostId) return null
