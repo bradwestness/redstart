@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 - **Fleet-Wide Agent Hub & Fleet-Aware Topbar Attention Badges (`redstart-protocol`, `redstart-core`, `redstart-server`, Web UI & Android):**
   - Extended Agent Hub snapshots with host metadata (`host_name`, `host_web_url`, `host_ws_url`, `host_count`, `reachable_hosts`) and single-hop fleet aggregation (`scope=all`, `fleet_agent_hub` capability) that merges sibling hosts, reconciles remote DAG children into actionable nodes (Jump/Switch, Steer, Fork, Cancel, Resume Early, Rewind & Retry), and forwards remote actions single-hop via `POST /api/agent-hub/{fork,steer,cancel,run-action}` ([agent_hub/mod.rs](crates/redstart-protocol/src/agent_hub/mod.rs), [fleet_agent_hub.rs](crates/redstart-server/src/fleet_agent_hub.rs), [agent_hub_routes.rs](crates/redstart-server/src/agent_hub_routes.rs), [web_agent_hub_partial.rs](crates/redstart-server/src/web_agent_hub_partial.rs), [agent_hub.ts](crates/redstart-server/assets/ts/agent_hub.ts), [AgentHubSheet.kt](android/app/src/main/java/cc/westness/redstart/AgentHubSheet.kt)).
