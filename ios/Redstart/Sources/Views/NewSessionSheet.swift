@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NewSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
 
     @State private var targets: CoreLaunchTargetsSnapshot?
@@ -11,6 +12,9 @@ struct NewSessionSheet: View {
     @State private var selectedAgentId: String?
     @State private var cwdInput: String = "."
     @State private var isLaunching = false
+    @State private var launchError: String?
+
+    private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     private var selectedHost: CoreLaunchHost? {
         guard let hosts = targets?.hosts else { return nil }
@@ -23,11 +27,24 @@ struct NewSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let launchError, !launchError.isEmpty {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(palette.errText)
+                            Text(launchError)
+                                .font(.caption)
+                                .foregroundStyle(palette.errText)
+                        }
+                    }
+                }
+
                 if let targets, targets.hosts.count > 1 {
                     Section("Host") {
                         Picker("Host", selection: Binding(
                             get: { selectedHost?.hostId ?? "" },
                             set: { nextId in
+                                launchError = nil
                                 selectedHostId = nextId
                                 syncDefaultsForHost()
                             }
@@ -44,7 +61,10 @@ struct NewSessionSheet: View {
                     Section("Agent") {
                         Picker("Agent", selection: Binding(
                             get: { selectedAgentId ?? agents.first?.id ?? "" },
-                            set: { selectedAgentId = $0 }
+                            set: {
+                                launchError = nil
+                                selectedAgentId = $0
+                            }
                         )) {
                             ForEach(agents, id: \.id) { agent in
                                 Text(agent.name).tag(agent.id)
@@ -107,13 +127,17 @@ struct NewSessionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") {
+                        launchError = nil
                         isLaunching = true
+                        let host = selectedHost
                         Task {
-                            await store.launchNewSession(
-                                hostId: selectedHost?.hostId,
+                            let errorMessage = await store.launchNewSession(
+                                hostId: host?.hostId,
+                                isSelfHost: host?.isSelf ?? true,
                                 agentId: selectedAgentId,
                                 cwd: cwdInput
                             )
+                            launchError = errorMessage
                             isLaunching = false
                         }
                     }

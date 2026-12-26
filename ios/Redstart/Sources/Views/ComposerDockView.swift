@@ -122,8 +122,10 @@ struct ComposerDockView: View {
                 if !store.slashCommands.isEmpty {
                     Menu {
                         ForEach(store.slashCommands, id: \.name) { cmd in
-                            Button("/\(cmd.name) — \(cmd.description)") {
-                                store.composerText = "/\(cmd.name) "
+                            let displayName = TimelineMutationReducer.normalizedSlashCommandName(cmd.name) ?? cmd.name
+                            let label = cmd.description.isEmpty ? displayName : "\(displayName) — \(cmd.description)"
+                            Button(label) {
+                                store.composerText = "\(displayName) "
                             }
                         }
                     } label: {

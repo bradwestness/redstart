@@ -169,12 +169,18 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
   ios-sim:
-    runs-on: macos-latest
+    runs-on: macos-14
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     steps:
       - uses: actions/checkout@v7
       - run: ./scripts/check-file-sizes.sh
+      - name: Select newest Xcode 16+ toolchain
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios-sim

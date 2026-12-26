@@ -23,16 +23,46 @@ struct RootNavigationView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .sheet(isPresented: $store.showHostSetupSheet) {
+        .sheet(isPresented: $store.showHostSetupSheet, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) {
             HostSetupSheet(store: store)
         }
-        .sheet(isPresented: $store.showNewSessionSheet) {
+        .sheet(isPresented: $store.showNewSessionSheet, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) {
             NewSessionSheet(store: store)
         }
-        .sheet(isPresented: $store.showQRScannerSheet) {
+        .sheet(isPresented: $store.showQRScannerSheet, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) {
             QRCodeScannerSheet { scanned in
-                _ = store.applyPairingUriString(scanned)
+                _ = store.applyPairingUriString(scanned, dismissSheets: false)
             }
+        }
+        .alert(
+            "Connect to Server?",
+            isPresented: Binding(
+                get: { store.pendingPairingConfirmation != nil },
+                set: { presented in
+                    if !presented {
+                        store.dismissPendingPairing()
+                    }
+                }
+            ),
+            presenting: store.pendingPairingConfirmation
+        ) { _ in
+            Button("Connect") {
+                store.confirmPendingPairing()
+            }
+            Button("Cancel", role: .cancel) {
+                store.dismissPendingPairing()
+            }
+        } message: { req in
+            Text(
+                "Host: \(req.name)\n\(req.url)\nWorkspace: \(req.cwd)"
+                    + (req.isUnencrypted ? "\nWarning: unencrypted ws:// connection." : "")
+            )
         }
         .task {
             store.bootstrapIfNeeded()

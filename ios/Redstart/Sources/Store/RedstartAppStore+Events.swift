@@ -7,6 +7,12 @@ extension RedstartAppStore {
     func handleEvent(_ event: RedstartEvent, epoch: UInt64) {
         switch event {
         case .connectionChanged(let state):
+            if case .disconnected = state,
+               case .error = connectionState,
+               reconnectScheduledEpoch == epoch {
+                // Preserve the preceding `.error` message and avoid duplicate reconnect scheduling.
+                return
+            }
             connectionState = state
             if case .disconnected = state, !manualDisconnect {
                 scheduleReconnect(reason: "Connection closed", epoch: epoch)
@@ -52,7 +58,7 @@ extension RedstartAppStore {
             planSteps = steps
         case .availableCommands(let sid, let commands):
             guard sid == activeSessionId || activeSessionId == nil else { return }
-            slashCommands = commands
+            slashCommands = TimelineMutationReducer.normalizeSlashCommands(commands)
         case .configOptionsUpdated(let sid, let options):
             guard sid == nil || sid == activeSessionId else { return }
             configOptions = options
@@ -144,23 +150,53 @@ extension RedstartAppStore {
     // MARK: - Composer, Turns, Config & Interactive Responses
 
     func sendPrompt(queueMode: String? = nil) {
-        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalComposer = composerText
+        let text = originalComposer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let activeClient = client else { return }
+
+        let needsNewSession = (activeSessionId?.isEmpty ?? true)
+        if needsNewSession {
+            guard !isCreatingSession else { return }
+            isCreatingSession = true
+            // Advance `sessionSelectGen` synchronously so any in-flight `restoreOrOpenInitialSession`
+            // or stale `openSession` cannot clobber the new session or active turn state.
+            sessionSelectGen &+= 1
+        }
+
+        let myEpoch = connectionEpoch
+        let mySelectGen = sessionSelectGen
+        let cwdSnapshot = activeCwd
+        let initialSessionId = activeSessionId
         composerText = ""
         errorNotice = nil
 
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                if needsNewSession && self.connectionEpoch == myEpoch {
+                    self.isCreatingSession = false
+                }
+            }
+            var targetSessionId: String? = initialSessionId
             do {
-                let targetSessionId: String
-                if let existing = self.activeSessionId, !existing.isEmpty {
+                if let existing = initialSessionId, !existing.isEmpty {
                     targetSessionId = existing
                 } else {
-                    let created = try await activeClient.newSession(cwd: self.activeCwd)
+                    let created = try await activeClient.newSession(cwd: cwdSnapshot)
+                    guard self.connectionEpoch == myEpoch, self.sessionSelectGen == mySelectGen else {
+                        return
+                    }
                     self.activeSessionId = created
                     self.activeSessionTitle = "New Session"
                     self.persistActiveSessionLease(sessionId: created)
                     targetSessionId = created
+                }
+
+                guard let sid = targetSessionId,
+                      self.connectionEpoch == myEpoch,
+                      self.activeSessionId == sid
+                else {
+                    return
                 }
 
                 if queueMode == nil && !self.isGenerating {
@@ -168,42 +204,63 @@ extension RedstartAppStore {
                     self.isGenerating = true
                 }
                 _ = try await activeClient.sendPromptWithQueueModeAndCwd(
-                    sessionId: targetSessionId,
+                    sessionId: sid,
                     prompt: text,
                     images: [],
                     audio: [],
                     resources: [],
                     queueMode: queueMode,
-                    cwd: self.activeCwd
+                    cwd: cwdSnapshot
                 )
             } catch {
-                self.isGenerating = false
-                self.errorNotice = error.localizedDescription
+                guard self.connectionEpoch == myEpoch else { return }
+                let stillSameSession = (targetSessionId == nil && self.sessionSelectGen == mySelectGen)
+                    || (targetSessionId != nil && self.activeSessionId == targetSessionId)
+                guard stillSameSession else { return }
+                if queueMode == nil {
+                    self.isGenerating = false
+                }
+                if self.composerText.isEmpty {
+                    self.composerText = originalComposer
+                }
+                self.errorNotice = RedstartErrorFormatter.describe(error)
             }
         }
     }
 
     func cancelActiveTurn() {
         guard let activeClient = client, let sid = activeSessionId else { return }
+        let myEpoch = connectionEpoch
         Task { [weak self] in
             do {
                 try await activeClient.cancelTurn(sessionId: sid)
             } catch {
-                self?.errorNotice = error.localizedDescription
+                guard let self, self.connectionEpoch == myEpoch else { return }
+                self.errorNotice = RedstartErrorFormatter.describe(error)
             }
         }
     }
 
     func setConfigOption(configId: String, value: String) {
         guard let activeClient = client, let sid = activeSessionId else { return }
+        let myEpoch = connectionEpoch
+        let mySelectGen = sessionSelectGen
         Task { [weak self] in
             do {
                 try await activeClient.setConfigOption(sessionId: sid, configId: configId, value: value)
-                if let idx = self?.configOptions.firstIndex(where: { $0.id == configId }) {
-                    self?.configOptions[idx].currentValue = value
+                guard let self,
+                      self.connectionEpoch == myEpoch,
+                      self.sessionSelectGen == mySelectGen,
+                      self.activeSessionId == sid
+                else {
+                    return
+                }
+                if let idx = self.configOptions.firstIndex(where: { $0.id == configId }) {
+                    self.configOptions[idx].currentValue = value
                 }
             } catch {
-                self?.errorNotice = error.localizedDescription
+                guard let self, self.connectionEpoch == myEpoch, self.activeSessionId == sid else { return }
+                self.errorNotice = RedstartErrorFormatter.describe(error)
             }
         }
     }
@@ -214,6 +271,9 @@ extension RedstartAppStore {
         answers: [String: String] = [:]
     ) {
         guard let activeClient = client else { return }
+        let myEpoch = connectionEpoch
+        let mySelectGen = sessionSelectGen
+        let originalIndex = pendingPermissions.firstIndex { $0.id == permission.id }
         pendingPermissions.removeAll { $0.id == permission.id }
         Task { [weak self] in
             do {
@@ -230,7 +290,14 @@ extension RedstartAppStore {
                     )
                 }
             } catch {
-                self?.errorNotice = error.localizedDescription
+                guard let self else { return }
+                self.rollbackPermissionOnFailure(
+                    permission,
+                    originalIndex: originalIndex,
+                    epoch: myEpoch,
+                    selectGen: mySelectGen,
+                    errorMessage: RedstartErrorFormatter.describe(error)
+                )
             }
         }
     }
@@ -241,6 +308,9 @@ extension RedstartAppStore {
         contentJson: String? = nil
     ) {
         guard let activeClient = client else { return }
+        let myEpoch = connectionEpoch
+        let mySelectGen = sessionSelectGen
+        let originalIndex = pendingElicitations.firstIndex { $0.id == elicitation.id }
         pendingElicitations.removeAll { $0.id == elicitation.id }
         Task { [weak self] in
             do {
@@ -250,9 +320,56 @@ extension RedstartAppStore {
                     contentJson: contentJson
                 )
             } catch {
-                self?.errorNotice = error.localizedDescription
+                guard let self else { return }
+                self.rollbackElicitationOnFailure(
+                    elicitation,
+                    originalIndex: originalIndex,
+                    epoch: myEpoch,
+                    selectGen: mySelectGen,
+                    errorMessage: RedstartErrorFormatter.describe(error)
+                )
             }
         }
+    }
+
+    func rollbackPermissionOnFailure(
+        _ permission: PendingPermission,
+        originalIndex: Int?,
+        epoch: UInt64,
+        selectGen: UInt64,
+        errorMessage: String
+    ) {
+        guard connectionEpoch == epoch,
+              sessionSelectGen == selectGen,
+              activeSessionId == permission.sessionId
+        else {
+            return
+        }
+        if !pendingPermissions.contains(where: { $0.id == permission.id }) {
+            let idx = min(originalIndex ?? pendingPermissions.count, pendingPermissions.count)
+            pendingPermissions.insert(permission, at: idx)
+        }
+        errorNotice = errorMessage
+    }
+
+    func rollbackElicitationOnFailure(
+        _ elicitation: PendingElicitation,
+        originalIndex: Int?,
+        epoch: UInt64,
+        selectGen: UInt64,
+        errorMessage: String
+    ) {
+        guard connectionEpoch == epoch,
+              sessionSelectGen == selectGen,
+              activeSessionId == elicitation.sessionId
+        else {
+            return
+        }
+        if !pendingElicitations.contains(where: { $0.id == elicitation.id }) {
+            let idx = min(originalIndex ?? pendingElicitations.count, pendingElicitations.count)
+            pendingElicitations.insert(elicitation, at: idx)
+        }
+        errorNotice = errorMessage
     }
 
     func deleteQueuedPrompt(id: String) {

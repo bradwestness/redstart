@@ -12,7 +12,9 @@ struct HostSetupSheet: View {
     @State private var cwdInput: String = "."
     @State private var pairingInput: String = ""
     @State private var pairingError: String?
+    @State private var editorError: String?
     @State private var showScanner = false
+    @State private var closeAfterScannerDismiss = false
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
@@ -34,12 +36,17 @@ struct HostSetupSheet: View {
                 }
             }
         }
-        .sheet(isPresented: $showScanner) {
+        .sheet(isPresented: $showScanner, onDismiss: {
+            if closeAfterScannerDismiss {
+                closeAfterScannerDismiss = false
+                dismiss()
+            }
+        }) {
             QRCodeScannerSheet { scanned in
-                if !store.applyPairingUriString(scanned) {
+                if !store.applyPairingUriString(scanned, dismissSheets: false) {
                     pairingError = "QR code is not a valid redstart://connect pairing URI."
                 } else {
-                    dismiss()
+                    closeAfterScannerDismiss = true
                 }
             }
         }
@@ -106,7 +113,7 @@ struct HostSetupSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("Pair") {
-                    if store.applyPairingUriString(pairingInput) {
+                    if store.applyPairingUriString(pairingInput, dismissSheets: false) {
                         pairingInput = ""
                         pairingError = nil
                         dismiss()
@@ -148,7 +155,7 @@ struct HostSetupSheet: View {
                 Button(editingHostId == nil ? "Save & Connect" : "Update & Connect") {
                     let trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmedUrl.isEmpty else { return }
-                    store.saveHost(
+                    if let err = store.saveHost(
                         id: editingHostId,
                         name: nameInput,
                         rawUrl: trimmedUrl,
@@ -156,18 +163,29 @@ struct HostSetupSheet: View {
                         keepExistingTokenIfEmpty: editingHostId != nil,
                         defaultCwd: cwdInput,
                         connectImmediately: true
-                    )
-                    clearEditor()
-                    dismiss()
+                    ) {
+                        editorError = err
+                    } else {
+                        editorError = nil
+                        clearEditor()
+                        dismiss()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if editingHostId != nil {
                     Button("Cancel Edit") {
+                        editorError = nil
                         clearEditor()
                     }
                 }
+            }
+
+            if let editorError {
+                Text(editorError)
+                    .font(.caption)
+                    .foregroundStyle(palette.errText)
             }
         }
     }
@@ -193,6 +211,7 @@ struct HostSetupSheet: View {
     }
 
     private func loadForEditing(_ host: SavedHostProfile) {
+        editorError = nil
         editingHostId = host.id
         nameInput = host.name
         urlInput = host.baseUrl

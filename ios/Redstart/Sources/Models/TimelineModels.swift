@@ -155,6 +155,29 @@ enum TimelineMutationReducer {
         }
     }
 
+    /// Normalizes a slash command name to have a single leading `"/"` (or `nil` if blank).
+    static func normalizedSlashCommandName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let stripped = trimmed.drop(while: { $0 == "/" })
+        guard !stripped.isEmpty else { return nil }
+        return "/\(stripped)"
+    }
+
+    /// Normalizes and deduplicates slash commands coming from either live ACP events (raw names)
+    /// or session snapshots (already `/`-prefixed).
+    static func normalizeSlashCommands(_ raw: [SlashCommandInfo]) -> [SlashCommandInfo] {
+        var seen = Set<String>()
+        return raw.compactMap { cmd in
+            guard let name = normalizedSlashCommandName(cmd.name),
+                  seen.insert(name).inserted
+            else {
+                return nil
+            }
+            return SlashCommandInfo(name: name, description: cmd.description)
+        }
+    }
+
     /// Converts a server `CoreSessionSnapshot` into renderable `TimelineItem`s.
     static func mapSnapshotItems(_ rawItems: [CoreSnapshotItem]) -> [TimelineItem] {
         var result: [TimelineItem] = []

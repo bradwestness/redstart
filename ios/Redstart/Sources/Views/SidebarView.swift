@@ -174,14 +174,17 @@ struct SidebarView: View {
                             }
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                let saved = store.profileStore.upsertHost(
+                                guard let saved = store.profileStore.upsertHost(
                                     serverHostId: hit.hostId,
                                     name: hit.hostName,
                                     rawUrl: hit.hostWsUrl,
                                     token: nil,
                                     keepExistingTokenIfEmpty: true,
                                     defaultCwd: hit.cwd
-                                )
+                                ) else {
+                                    store.errorNotice = "Invalid remote host URL."
+                                    return
+                                }
                                 store.reloadHostsFromStore(selectId: saved.id)
                                 store.connect(
                                     to: saved,

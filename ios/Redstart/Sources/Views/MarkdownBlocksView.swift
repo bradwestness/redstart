@@ -99,6 +99,27 @@ struct MarkdownBlocksView: View {
     }
 }
 
+/// Sanitizes inline Markdown `AttributedString` links so untrusted agent output can only open
+/// safe web URLs (`http`/`https`), stripping deep-link schemes like `redstart://` or `javascript:`.
+enum MarkdownLinkSanitizer {
+    static func sanitizedAttributedMarkdown(_ markdown: String) -> AttributedString? {
+        let opts = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        guard var attributed = try? AttributedString(markdown: markdown, options: opts) else {
+            return nil
+        }
+        let unsafeRanges: [Range<AttributedString.Index>] = attributed.runs[\.link].compactMap { link, range in
+            guard let url = link else { return nil }
+            return isSafeWebLinkUrl(url: url.absoluteString) ? nil : range
+        }
+        for range in unsafeRanges {
+            attributed[range].link = nil
+        }
+        return attributed
+    }
+}
+
 private struct MarkdownProseText: View {
     let markdown: String
     let fontFamily: ChatFontFamily
@@ -106,11 +127,8 @@ private struct MarkdownProseText: View {
     let palette: RedstartPalette
 
     var body: some View {
-        let opts = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace
-        )
         Group {
-            if let attributed = try? AttributedString(markdown: markdown, options: opts) {
+            if let attributed = MarkdownLinkSanitizer.sanitizedAttributedMarkdown(markdown) {
                 Text(attributed)
             } else {
                 Text(markdown)

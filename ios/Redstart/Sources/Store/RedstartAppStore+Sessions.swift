@@ -2,156 +2,10 @@ import Foundation
 import RedstartCore
 
 extension RedstartAppStore {
-    // MARK: - Unified Sidebar Filtering & Sorting
-
-    var visibleUnifiedSessions: [CoreUnifiedSession] {
-        let inputs = unifiedSessions.map { s in
-            CoreUnifiedMenuSessionInput(
-                hostId: s.hostId,
-                hostName: s.hostName,
-                isSelf: s.isSelf,
-                agentId: s.agentId,
-                agentLabel: s.agentLabel,
-                sessionId: s.sessionId,
-                title: s.title,
-                cwd: s.cwd,
-                updatedAt: s.updatedAt,
-                pinned: s.pinned,
-                archived: s.archived,
-                hasActiveTurn: s.activeTurnLabel != nil,
-                liveState: s.liveState
-            )
-        }
-        let filters = CoreUnifiedFilterState(
-            tab: sidebarTab,
-            hostId: filterHostId,
-            agentId: filterAgentId,
-            includeArchived: includeArchived,
-            activeSessionId: activeSessionId,
-            activeAgentId: activeAgentId,
-            recentLimit: 5
-        )
-        let indices = coreFilterAndSortUnifiedSessions(
-            sessions: inputs,
-            filters: filters,
-            query: searchQuery,
-            searchSnippetSessionIds: Array(searchSnippets.keys)
-        )
-        return indices.compactMap { idx in
-            let i = Int(idx)
-            return unifiedSessions.indices.contains(i) ? unifiedSessions[i] : nil
-        }
-    }
-
-    var emptySidebarMessage: String {
-        coreUnifiedEmptyListMessage(searchQuery: searchQuery, tab: sidebarTab)
-    }
-
-    // MARK: - Unified Session Refresh & Search
-
-    func refreshUnifiedSessions() async {
-        guard let host = activeHost else { return }
-        let wsUrl = host.baseUrl
-        let token = activeToken
-        let includeArch = includeArchived
-        let agentId = activeAgentId
-        let hostNameFallback = host.name
-        let hostIdFallback = serverHandshake?.hostId ?? host.id
-
-        isRefreshingSessions = true
-        defer { isRefreshingSessions = false }
-
-        let fleetSnap: CoreFleetSessionsSnapshot? = await Task.detached {
-            coreFetchFleetSessions(wsUrl: wsUrl, token: token, includeArchived: includeArch)
-        }.value
-
-        if let fleetSnap {
-            unifiedSessions = fleetSnap.sessions
-            unifiedHosts = fleetSnap.hosts
-            unifiedAgents = fleetSnap.agents
-            hasMultipleHosts = fleetSnap.hasMultipleHosts
-            return
-        }
-
-        // Legacy fallback when the host doesn't expose `/api/fleet/sessions`.
-        let catalog: CoreSessionCatalog? = await Task.detached {
-            coreFetchSessionCatalog(wsUrl: wsUrl, token: token, agentId: agentId)
-        }.value
-
-        if let catalog {
-            unifiedSessions = catalog.sessions.map { entry in
-                CoreUnifiedSession(
-                    hostId: hostIdFallback,
-                    hostName: hostNameFallback,
-                    hostWebUrl: wsUrl,
-                    hostWsUrl: wsUrl,
-                    isSelf: true,
-                    agentId: catalog.agentId,
-                    agentLabel: catalog.agentId,
-                    sessionId: entry.id,
-                    title: entry.title,
-                    cwd: entry.cwd,
-                    updatedAt: entry.updatedAt,
-                    pinned: entry.pinned,
-                    archived: entry.archived,
-                    activeTurnLabel: entry.activeTurn?.label,
-                    liveState: entry.liveState
-                )
-            }
-            hasMultipleHosts = false
-        }
-    }
-
-    func updateSearchQuery(_ query: String) {
-        searchQuery = query
-        searchTask?.cancel()
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2, let host = activeHost else {
-            searchSnippets = [:]
-            remoteSearchHits = []
-            return
-        }
-        let wsUrl = host.baseUrl
-        let token = activeToken
-        searchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard let self, !Task.isCancelled else { return }
-            let fleetRes = await Task.detached {
-                coreSearchFleet(wsUrl: wsUrl, token: token, query: trimmed)
-            }.value
-            guard !Task.isCancelled, self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else {
-                return
-            }
-            if let fleetRes {
-                var snippets: [String: String] = [:]
-                var remote: [CoreFleetSearchHit] = []
-                for hit in fleetRes.hits {
-                    if hit.isSelf {
-                        snippets[hit.sessionId] = hit.snippet
-                    } else {
-                        remote.append(hit)
-                    }
-                }
-                self.searchSnippets = snippets
-                self.remoteSearchHits = remote
-            } else {
-                let localHits = await Task.detached {
-                    coreSearchServerSessions(wsUrl: wsUrl, token: token, query: trimmed)
-                }.value ?? []
-                guard !Task.isCancelled else { return }
-                self.searchSnippets = Dictionary(
-                    localHits.map { ($0.key, $0.value) },
-                    uniquingKeysWith: { first, _ in first }
-                )
-                self.remoteSearchHits = []
-            }
-        }
-    }
-
     // MARK: - Session Selection, Snapshot Hydration & Mutations
 
-    func restoreOrOpenInitialSession(preferredId: String?, epoch: UInt64) async {
-        guard epoch == connectionEpoch else { return }
+    func restoreOrOpenInitialSession(preferredId: String?, epoch: UInt64, selectGen: UInt64) async {
+        guard epoch == connectionEpoch, selectGen == sessionSelectGen, !isCreatingSession else { return }
         if let preferredId, !preferredId.isEmpty {
             let match = unifiedSessions.first { $0.sessionId == preferredId && $0.isSelf }
             await openSession(
@@ -175,14 +29,17 @@ extension RedstartAppStore {
 
     func selectUnifiedSession(_ session: CoreUnifiedSession) {
         if !session.isSelf {
-            let saved = profileStore.upsertHost(
+            guard let saved = profileStore.upsertHost(
                 serverHostId: session.hostId,
                 name: session.hostName,
                 rawUrl: session.hostWsUrl,
                 token: nil,
                 keepExistingTokenIfEmpty: true,
                 defaultCwd: session.cwd
-            )
+            ) else {
+                errorNotice = "Invalid remote host URL."
+                return
+            }
             reloadHostsFromStore(selectId: saved.id)
             connect(to: saved, agentId: session.agentId, preferredSessionId: session.sessionId)
             return
@@ -207,18 +64,19 @@ extension RedstartAppStore {
 
     func openSession(sessionId: String, agentId: String?, cwd: String, title: String?) async {
         guard let host = activeHost else { return }
+        let myEpoch = connectionEpoch
+        let hostId = host.id
         sessionSelectGen &+= 1
         let myGen = sessionSelectGen
         let wsUrl = host.baseUrl
         let token = activeToken
         let targetAgent = agentId ?? activeAgentId
 
+        resetSessionScopedState()
         activeSessionId = sessionId
         activeCwd = cwd
         activeSessionTitle = coreUnifiedFormatDisplayTitle(title: title, cwd: cwd, sessionId: sessionId)
         isLoadingSession = true
-        pendingPermissions = []
-        pendingElicitations = []
         persistActiveSessionLease(sessionId: sessionId)
 
         let snap: CoreSessionSnapshot? = await Task.detached {
@@ -232,7 +90,9 @@ extension RedstartAppStore {
             )
         }.value
 
-        guard myGen == sessionSelectGen else { return }
+        guard myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId else {
+            return
+        }
         isLoadingSession = false
 
         if let snap {
@@ -240,18 +100,24 @@ extension RedstartAppStore {
         } else if let activeClient = client {
             timeline = []
             _ = try? await activeClient.loadSession(sessionId: sessionId, cwd: cwd)
+            guard myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId else {
+                return
+            }
         }
 
         let queue = await Task.detached {
             coreFetchPromptQueue(wsUrl: wsUrl, token: token, sessionId: sessionId)
         }.value
-        if myGen == sessionSelectGen, let queue {
+        if myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId, let queue {
             queuedPrompts = queue
         }
     }
 
     func silentRefreshActiveSession(sessionId: String) async {
         guard let host = activeHost, activeSessionId == sessionId else { return }
+        let myEpoch = connectionEpoch
+        let myGen = sessionSelectGen
+        let hostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
         let targetAgent = activeAgentId
@@ -263,18 +129,33 @@ extension RedstartAppStore {
                 agentId: targetAgent
             )
         }.value
-        guard activeSessionId == sessionId, let snap else { return }
+        guard myEpoch == connectionEpoch,
+              myGen == sessionSelectGen,
+              activeHostId == hostId,
+              activeSessionId == sessionId,
+              let snap
+        else {
+            return
+        }
         applySessionSnapshot(snap)
     }
 
-    private func applySessionSnapshot(_ snap: CoreSessionSnapshot) {
+    func applySessionSnapshot(_ snap: CoreSessionSnapshot) {
         timeline = TimelineMutationReducer.mapSnapshotItems(snap.items)
         planSteps = snap.plan
+        pendingPermissions = InteractiveSnapshotParser.parsePendingPermissions(
+            snap.pendingPermissionsJson,
+            sessionId: snap.sessionId
+        )
+        pendingElicitations = InteractiveSnapshotParser.parsePendingElicitations(
+            snap.pendingElicitationsJson,
+            sessionId: snap.sessionId
+        )
         if !snap.configOptions.isEmpty {
             configOptions = snap.configOptions
         }
         if !snap.availableCommands.isEmpty {
-            slashCommands = snap.availableCommands
+            slashCommands = TimelineMutationReducer.normalizeSlashCommands(snap.availableCommands)
         }
         isGenerating = (snap.activeTurn != nil)
         if let usage = snap.usage {
@@ -285,11 +166,15 @@ extension RedstartAppStore {
                 costCurrency: usage.costCurrency,
                 rateLimitUtilization: usage.rateLimitUtilization
             )
+        } else {
+            usageState = SessionUsageState()
         }
     }
 
     func togglePin(_ session: CoreUnifiedSession) {
         guard let host = activeHost, session.isSelf else { return }
+        let myEpoch = connectionEpoch
+        let hostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
         let nextPinned = !session.pinned
@@ -304,14 +189,15 @@ extension RedstartAppStore {
                     title: nil
                 )
             }.value
-            if ok {
-                await self?.refreshUnifiedSessions()
-            }
+            guard let self, ok, self.connectionEpoch == myEpoch, self.activeHostId == hostId else { return }
+            await self.refreshUnifiedSessions()
         }
     }
 
     func toggleArchive(_ session: CoreUnifiedSession) {
         guard let host = activeHost, session.isSelf else { return }
+        let myEpoch = connectionEpoch
+        let hostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
         let nextArchived = !session.archived
@@ -326,18 +212,28 @@ extension RedstartAppStore {
                     title: nil
                 )
             }.value
-            if ok {
-                await self?.refreshUnifiedSessions()
-            }
+            guard let self, ok, self.connectionEpoch == myEpoch, self.activeHostId == hostId else { return }
+            await self.refreshUnifiedSessions()
         }
     }
 
-    func launchNewSession(hostId: String?, agentId: String?, cwd: String) async {
-        guard let host = activeHost else { return }
+    /// Launches a new session on the local or a remote fleet host.
+    /// Returns a user-facing error or status message if the sheet should remain open, or `nil` on success.
+    @discardableResult
+    func launchNewSession(
+        hostId: String?,
+        isSelfHost: Bool = true,
+        agentId: String?,
+        cwd: String
+    ) async -> String? {
+        guard let host = activeHost else { return "No active host configured." }
+        let myEpoch = connectionEpoch
+        let originHostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
         let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveCwd = trimmedCwd.isEmpty ? host.defaultCwd : trimmedCwd
+        errorNotice = nil
 
         do {
             let result = try await Task.detached {
@@ -350,45 +246,83 @@ extension RedstartAppStore {
                 )
             }.value
 
-            showNewSessionSheet = false
+            guard connectionEpoch == myEpoch, activeHostId == originHostId else { return nil }
+            if result.waking {
+                let hostLabel = result.hostName.isEmpty ? "remote host" : result.hostName
+                return "Sent Wake-on-LAN to \(hostLabel). Retry once online."
+            }
             if !result.isSelf {
-                let targetHost = profileStore.upsertHost(
+                guard let targetHost = profileStore.upsertHost(
                     serverHostId: result.hostId,
                     name: result.hostName,
                     rawUrl: result.hostWsUrl,
                     token: nil,
                     keepExistingTokenIfEmpty: true,
                     defaultCwd: result.cwd
-                )
+                ) else {
+                    return "Invalid remote host URL."
+                }
+                showNewSessionSheet = false
                 reloadHostsFromStore(selectId: targetHost.id)
                 connect(to: targetHost, agentId: result.agentId, preferredSessionId: result.sessionId)
-            } else if let sid = result.sessionId, !sid.isEmpty {
-                if !result.agentId.isEmpty && result.agentId != activeAgentId {
-                    connect(to: host, agentId: result.agentId, preferredSessionId: sid)
-                } else {
-                    await refreshUnifiedSessions()
-                    await openSession(sessionId: sid, agentId: result.agentId, cwd: result.cwd, title: nil)
-                }
+                return nil
             }
+            guard let sid = result.sessionId, !sid.isEmpty else {
+                return "Server did not return a session ID."
+            }
+            showNewSessionSheet = false
+            if !result.agentId.isEmpty && result.agentId != activeAgentId {
+                connect(to: host, agentId: result.agentId, preferredSessionId: sid)
+            } else {
+                sessionSelectGen &+= 1
+                let launchGen = sessionSelectGen
+                await refreshUnifiedSessions()
+                guard connectionEpoch == myEpoch,
+                      activeHostId == originHostId,
+                      sessionSelectGen == launchGen
+                else {
+                    return nil
+                }
+                await openSession(sessionId: sid, agentId: result.agentId, cwd: result.cwd, title: nil)
+            }
+            return nil
         } catch {
-            // Fall back to direct WebSocket `session/new` for local single-host servers.
-            if let activeClient = client {
+            guard connectionEpoch == myEpoch, activeHostId == originHostId else { return nil }
+            let canFallback = SessionLaunchPolicy.shouldFallbackToLocalNewSession(
+                isSelfHost: isSelfHost,
+                requestedHostId: hostId,
+                currentServerHostId: serverHandshake?.hostId ?? host.serverHostId,
+                requestedAgentId: agentId,
+                activeAgentId: activeAgentId,
+                error: error
+            )
+            if canFallback, let activeClient = client {
                 do {
                     let created = try await activeClient.newSession(cwd: effectiveCwd)
+                    guard connectionEpoch == myEpoch, activeHostId == originHostId else { return nil }
                     showNewSessionSheet = false
-                    activeCwd = effectiveCwd
-                    activeSessionId = created
-                    activeSessionTitle = "New Session"
-                    timeline = []
-                    planSteps = []
-                    persistActiveSessionLease(sessionId: created)
+                    commitCreatedLocalSession(sessionId: created, cwd: effectiveCwd)
                     await refreshUnifiedSessions()
+                    return nil
                 } catch {
-                    errorNotice = error.localizedDescription
+                    guard connectionEpoch == myEpoch, activeHostId == originHostId else { return nil }
+                    let message = RedstartErrorFormatter.describe(error)
+                    errorNotice = message
+                    return message
                 }
-            } else {
-                errorNotice = error.localizedDescription
             }
+            let message = RedstartErrorFormatter.describe(error)
+            errorNotice = message
+            return message
         }
+    }
+
+    func commitCreatedLocalSession(sessionId: String, cwd: String) {
+        sessionSelectGen &+= 1
+        resetSessionScopedState()
+        activeCwd = cwd
+        activeSessionId = sessionId
+        activeSessionTitle = "New Session"
+        persistActiveSessionLease(sessionId: sessionId)
     }
 }

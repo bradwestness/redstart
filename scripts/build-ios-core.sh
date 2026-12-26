@@ -50,11 +50,18 @@ command -v xcodebuild >/dev/null 2>&1 || { echo "error: xcodebuild not found (in
 
 cd "$ROOT_DIR"
 
-TARGETS=("aarch64-apple-ios-sim")
+HOST_ARCH="$(uname -m)"
+if [[ "$HOST_ARCH" == "x86_64" ]]; then
+  PRIMARY_SIM_TARGET="x86_64-apple-ios"
+else
+  PRIMARY_SIM_TARGET="aarch64-apple-ios-sim"
+fi
+
+TARGETS=("$PRIMARY_SIM_TARGET")
 if (( SIM_ONLY == 0 )); then
   TARGETS+=("aarch64-apple-ios")
 fi
-if (( INCLUDE_X86_SIM == 1 )); then
+if (( INCLUDE_X86_SIM == 1 )) && [[ "$PRIMARY_SIM_TARGET" != "x86_64-apple-ios" ]]; then
   TARGETS+=("x86_64-apple-ios")
 fi
 
@@ -74,7 +81,7 @@ echo "==> Generating Swift UniFFI bindings"
 rm -rf "$STAGE_DIR" "$XCFRAMEWORK_OUT"
 mkdir -p "$STAGE_DIR/bindings" "$STAGE_DIR/headers" "$SWIFT_OUT"
 
-BINDGEN_LIB="$ROOT_DIR/target/aarch64-apple-ios-sim/$PROFILE/libredstart_core.a"
+BINDGEN_LIB="$ROOT_DIR/target/$PRIMARY_SIM_TARGET/$PROFILE/libredstart_core.a"
 cargo run -p redstart-core --bin uniffi-bindgen -- generate \
   --library "$BINDGEN_LIB" \
   --language swift \
@@ -84,8 +91,8 @@ cp "$STAGE_DIR/bindings/redstart_core.swift" "$SWIFT_OUT/redstart_core.swift"
 cp "$STAGE_DIR/bindings/redstart_coreFFI.h" "$STAGE_DIR/headers/redstart_coreFFI.h"
 cp "$STAGE_DIR/bindings/redstart_coreFFI.modulemap" "$STAGE_DIR/headers/module.modulemap"
 
-SIM_LIB="$ROOT_DIR/target/aarch64-apple-ios-sim/$PROFILE/libredstart_core.a"
-if (( INCLUDE_X86_SIM == 1 )); then
+SIM_LIB="$ROOT_DIR/target/$PRIMARY_SIM_TARGET/$PROFILE/libredstart_core.a"
+if (( INCLUDE_X86_SIM == 1 )) && [[ "$PRIMARY_SIM_TARGET" != "x86_64-apple-ios" ]]; then
   mkdir -p "$STAGE_DIR/sim-universal"
   lipo -create \
     "$ROOT_DIR/target/aarch64-apple-ios-sim/$PROFILE/libredstart_core.a" \

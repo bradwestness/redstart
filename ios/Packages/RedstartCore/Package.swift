@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(
             name: "RedstartCore",
+            type: .dynamic,
             targets: ["RedstartCore"]
         ),
     ],

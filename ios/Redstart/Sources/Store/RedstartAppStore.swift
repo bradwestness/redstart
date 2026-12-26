@@ -63,18 +63,26 @@ final class RedstartAppStore {
     var showHostSetupSheet: Bool = false
     var showNewSessionSheet: Bool = false
     var showQRScannerSheet: Bool = false
+    var pendingPairingConfirmation: PendingPairingRequest?
 
     // MARK: - Internal runtime handles
     @ObservationIgnored var client: RedstartClient?
     @ObservationIgnored var eventBridge: RedstartEventBridge?
+    @ObservationIgnored var connectTask: Task<Void, Never>?
     @ObservationIgnored var eventTask: Task<Void, Never>?
     @ObservationIgnored var reconnectTask: Task<Void, Never>?
     @ObservationIgnored var bannerGraceTask: Task<Void, Never>?
     @ObservationIgnored var searchTask: Task<Void, Never>?
+    @ObservationIgnored var connectedHostId: String?
+    @ObservationIgnored var connectedHostKey: String?
+    @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
     @ObservationIgnored var connectionEpoch: UInt64 = 0
     @ObservationIgnored var sessionSelectGen: UInt64 = 0
+    @ObservationIgnored var refreshSessionsGen: UInt64 = 0
+    @ObservationIgnored var reconnectScheduledEpoch: UInt64?
     @ObservationIgnored var reconnectAttempt: Int = 0
     @ObservationIgnored var manualDisconnect: Bool = false
+    @ObservationIgnored var isCreatingSession: Bool = false
 
     init(profileStore: HostProfileStore = HostProfileStore()) {
         self.profileStore = profileStore
@@ -92,7 +100,7 @@ final class RedstartAppStore {
 
     var activeToken: String? {
         guard let host = activeHost else { return nil }
-        return profileStore.token(forHostId: host.id)
+        return profileStore.safeToken(for: host)
     }
 
     var isConnected: Bool {
@@ -104,90 +112,26 @@ final class RedstartAppStore {
         serverHandshake?.capabilities.contains("client_session_lease") == true
     }
 
-    // MARK: - Startup & Deep Links
-
-    func bootstrapIfNeeded() {
-        guard client == nil, let host = activeHost else { return }
-        connect(to: host, agentId: host.lastAgentId, preferredSessionId: host.lastSessionId)
-    }
-
-    @discardableResult
-    func handleIncomingUrl(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "redstart" else { return false }
-        return applyPairingUriString(url.absoluteString)
-    }
-
-    @discardableResult
-    func applyPairingUriString(_ raw: String) -> Bool {
-        guard let host = profileStore.applyPairingUri(raw) else {
-            errorNotice = "Invalid Redstart pairing URI."
-            return false
-        }
-        reloadHostsFromStore(selectId: host.id)
-        showHostSetupSheet = false
-        showQRScannerSheet = false
-        connect(to: host, agentId: host.lastAgentId, preferredSessionId: host.lastSessionId)
-        return true
-    }
-
-    func reloadHostsFromStore(selectId: String? = nil) {
-        savedHosts = profileStore.loadHosts()
-        if let selectId, savedHosts.contains(where: { $0.id == selectId }) {
-            activeHostId = selectId
-            profileStore.activeHostId = selectId
-        } else if activeHost == nil {
-            activeHostId = savedHosts.first?.id
-            profileStore.activeHostId = activeHostId
-        }
-    }
-
-    func saveHost(
-        id: String? = nil,
-        name: String,
-        rawUrl: String,
-        token: String,
-        keepExistingTokenIfEmpty: Bool,
-        defaultCwd: String,
-        connectImmediately: Bool = true
-    ) {
-        let saved = profileStore.upsertHost(
-            id: id,
-            name: name,
-            rawUrl: rawUrl,
-            token: token,
-            keepExistingTokenIfEmpty: keepExistingTokenIfEmpty,
-            defaultCwd: defaultCwd
-        )
-        reloadHostsFromStore(selectId: saved.id)
-        if connectImmediately {
-            connect(to: saved, agentId: saved.lastAgentId, preferredSessionId: saved.lastSessionId)
-        }
-    }
-
-    func deleteHost(id: String) {
-        let deletingActive = (activeHostId == id)
-        profileStore.deleteHost(id: id)
-        reloadHostsFromStore()
-        if deletingActive {
-            disconnect(manual: true)
-            if let next = activeHost {
-                connect(to: next, agentId: next.lastAgentId, preferredSessionId: next.lastSessionId)
-            }
-        }
+    var hasPresentedSheet: Bool {
+        showHostSetupSheet || showNewSessionSheet || showQRScannerSheet
     }
 
     // MARK: - Connection Lifecycle & Auto-Reconnect
 
-    func connect(
+    func prepareConnectionState(
         to host: SavedHostProfile,
-        agentId: String? = nil,
-        preferredSessionId: String? = nil,
-        isAutoReconnect: Bool = false
+        resolvedAgent: String?,
+        preferredSessionId: String?,
+        isAutoReconnect: Bool
     ) {
-        let switchingHost = (activeHostId != host.id)
+        let hostKey = HostUrlResolver.canonicalHostKey(host.baseUrl)
+        let switchingHost = (connectedHostId != host.id) || (connectedHostKey != hostKey)
+        let switchingAgent = (!switchingHost && resolvedAgent != activeAgentId)
         activeHostId = host.id
         profileStore.activeHostId = host.id
-        activeAgentId = agentId ?? host.lastAgentId
+        connectedHostId = host.id
+        connectedHostKey = hostKey
+        activeAgentId = resolvedAgent
         activeCwd = host.defaultCwd.isEmpty ? "." : host.defaultCwd
         manualDisconnect = false
         if !isAutoReconnect {
@@ -196,26 +140,40 @@ final class RedstartAppStore {
             errorNotice = nil
         }
         if switchingHost {
-            timeline = []
-            planSteps = []
-            pendingPermissions = []
-            pendingElicitations = []
-            queuedPrompts = []
-            configOptions = []
-            slashCommands = []
-            unifiedSessions = []
-            activeSessionId = preferredSessionId ?? host.lastSessionId
-        } else if let preferredSessionId {
-            activeSessionId = preferredSessionId
+            resetHostScopedState(nextSessionId: preferredSessionId ?? host.lastSessionId)
+        } else if switchingAgent || (preferredSessionId != nil && preferredSessionId != activeSessionId) {
+            resetSessionScopedState()
+            activeSessionId = preferredSessionId ?? (switchingAgent ? nil : activeSessionId)
+        }
+    }
+
+    func connect(
+        to host: SavedHostProfile,
+        agentId: String? = nil,
+        preferredSessionId: String? = nil,
+        isAutoReconnect: Bool = false
+    ) {
+        let resolvedAgent = agentId ?? host.lastAgentId
+        let wsUrl = HostUrlResolver.webSocketUrl(baseUrl: host.baseUrl, agentId: resolvedAgent)
+        guard !wsUrl.isEmpty else {
+            errorNotice = HostUpsertError.invalidUrl.localizedDescription
+            return
         }
 
-        teardownConnectionTasks()
+        prepareConnectionState(
+            to: host,
+            resolvedAgent: resolvedAgent,
+            preferredSessionId: preferredSessionId,
+            isAutoReconnect: isAutoReconnect
+        )
+
+        teardownConnectionTasks(preserveBannerGrace: isAutoReconnect)
         connectionEpoch &+= 1
         let myEpoch = connectionEpoch
+        let initialSelectGen = sessionSelectGen
         connectionState = .connecting
 
-        let wsUrl = HostUrlResolver.webSocketUrl(baseUrl: host.baseUrl, agentId: activeAgentId)
-        let token = profileStore.token(forHostId: host.id)
+        let token = profileStore.safeToken(for: host)
         let bridge = RedstartEventBridge()
         let newClient = RedstartClient(url: wsUrl, token: token, listener: bridge)
         self.eventBridge = bridge
@@ -228,26 +186,40 @@ final class RedstartAppStore {
             }
         }
 
-        Task { [weak self] in
-            guard let self else { return }
+        connectTask = Task { [weak self] in
+            guard let self else {
+                await newClient.disconnect()
+                return
+            }
             do {
                 try await newClient.connect()
-                guard self.connectionEpoch == myEpoch else { return }
+                guard self.connectionEpoch == myEpoch else {
+                    await newClient.disconnect()
+                    return
+                }
                 _ = try await newClient.initialize()
-                guard self.connectionEpoch == myEpoch else { return }
+                guard self.connectionEpoch == myEpoch else {
+                    await newClient.disconnect()
+                    return
+                }
                 self.reconnectAttempt = 0
+                self.reconnectScheduledEpoch = nil
                 self.bannerGraceTask?.cancel()
+                self.bannerGraceTask = nil
                 self.reconnectBanner = .hidden
                 await self.refreshUnifiedSessions()
                 guard self.connectionEpoch == myEpoch else { return }
                 await self.restoreOrOpenInitialSession(
                     preferredId: preferredSessionId ?? self.activeSessionId,
-                    epoch: myEpoch
+                    epoch: myEpoch,
+                    selectGen: initialSelectGen
                 )
             } catch {
+                await newClient.disconnect()
                 guard self.connectionEpoch == myEpoch else { return }
-                self.connectionState = .error(message: error.localizedDescription)
-                self.scheduleReconnect(reason: error.localizedDescription, epoch: myEpoch)
+                let reason = RedstartErrorFormatter.describe(error)
+                self.connectionState = .error(message: reason)
+                self.scheduleReconnect(reason: reason, epoch: myEpoch)
             }
         }
     }
@@ -264,7 +236,8 @@ final class RedstartAppStore {
     }
 
     func handleSceneBecameActive() {
-        guard let host = activeHost, !manualDisconnect else { return }
+        guard activeHost != nil, !manualDisconnect else { return }
+        if case .connecting = connectionState { return }
         if !isConnected {
             reconnectNow()
         } else if let sid = activeSessionId {
@@ -277,18 +250,57 @@ final class RedstartAppStore {
     func disconnect(manual: Bool) {
         manualDisconnect = manual
         connectionEpoch &+= 1
-        teardownConnectionTasks()
+        teardownConnectionTasks(preserveBannerGrace: false)
         connectionState = .disconnected
         if manual {
             reconnectBanner = .hidden
         }
     }
 
-    private func teardownConnectionTasks() {
+    func resetSessionScopedState() {
+        timeline = []
+        planSteps = []
+        pendingPermissions = []
+        pendingElicitations = []
+        queuedPrompts = []
+        usageState = SessionUsageState()
+        isGenerating = false
+        activeSessionTitle = ""
+    }
+
+    func resetHostScopedState(nextSessionId: String?) {
+        resetSessionScopedState()
+        configOptions = []
+        slashCommands = []
+        unifiedSessions = []
+        unifiedHosts = []
+        unifiedAgents = []
+        hasMultipleHosts = false
+        filterHostId = nil
+        filterAgentId = nil
+        searchSnippets = [:]
+        remoteSearchHits = []
+        serverHandshake = nil
+        agentName = ""
+        isLoadingSession = false
+        activeSessionId = nextSessionId
+    }
+
+    private func teardownConnectionTasks(preserveBannerGrace: Bool) {
+        sessionSelectGen &+= 1
+        reconnectScheduledEpoch = nil
+        isCreatingSession = false
+        isLoadingSession = false
+        connectTask?.cancel()
+        connectTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
-        bannerGraceTask?.cancel()
-        bannerGraceTask = nil
+        searchTask?.cancel()
+        searchTask = nil
+        if !preserveBannerGrace {
+            bannerGraceTask?.cancel()
+            bannerGraceTask = nil
+        }
         eventTask?.cancel()
         eventTask = nil
         eventBridge?.finish()
@@ -302,7 +314,14 @@ final class RedstartAppStore {
     }
 
     func scheduleReconnect(reason: String, epoch: UInt64) {
-        guard !manualDisconnect, let host = activeHost, epoch == connectionEpoch else { return }
+        guard !manualDisconnect,
+              let host = activeHost,
+              epoch == connectionEpoch,
+              reconnectScheduledEpoch != epoch
+        else {
+            return
+        }
+        reconnectScheduledEpoch = epoch
         reconnectAttempt += 1
         let delaysMs: [UInt64] = [500, 1_000, 2_000, 4_000, 8_000]
         let delayMs = delaysMs[min(reconnectAttempt - 1, delaysMs.count - 1)]
@@ -311,11 +330,11 @@ final class RedstartAppStore {
             let attemptSnapshot = reconnectAttempt
             bannerGraceTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard let self, !Task.isCancelled, self.connectionEpoch == epoch, !self.isConnected else {
+                guard let self, !Task.isCancelled, !self.manualDisconnect, !self.isConnected else {
                     return
                 }
                 self.reconnectBanner = .reconnecting(
-                    attempt: attemptSnapshot,
+                    attempt: max(attemptSnapshot, self.reconnectAttempt),
                     message: "Connection lost — reconnecting…"
                 )
             }
@@ -329,7 +348,9 @@ final class RedstartAppStore {
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
-            guard let self, !Task.isCancelled, self.connectionEpoch == epoch else { return }
+            guard let self, !Task.isCancelled, self.connectionEpoch == epoch, !self.manualDisconnect else {
+                return
+            }
             self.connect(
                 to: host,
                 agentId: self.activeAgentId,

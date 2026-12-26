@@ -87,6 +87,164 @@ final class TimelineReducerTests: XCTestCase {
         XCTAssertEqual(mapped[2].text, "Hi there!")
     }
 
+    func testInteractiveSnapshotParserHydratesPermissionsAndElicitations() {
+        let permJson = """
+        {
+          "id": "perm-str-1",
+          "params": {
+            "toolCall": {
+              "title": "Confirm deployment",
+              "rawInput": {
+                "questions": [
+                  {
+                    "question": "Pick targets",
+                    "multiSelect": true,
+                    "options": [{"label": "Staging"}, {"label": "Prod"}]
+                  }
+                ]
+              }
+            },
+            "options": [
+              {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}
+            ]
+          }
+        }
+        """
+        let perms = InteractiveSnapshotParser.parsePendingPermissions([permJson], sessionId: "sess-1")
+        XCTAssertEqual(perms.count, 1)
+        XCTAssertEqual(perms[0].requestIdJson, "\"perm-str-1\"")
+        XCTAssertEqual(perms[0].title, "Confirm deployment")
+        XCTAssertEqual(perms[0].options.first?.optionId, "allow_once")
+        XCTAssertEqual(perms[0].questions.count, 1)
+        XCTAssertTrue(perms[0].questions[0].multiSelect)
+        XCTAssertEqual(perms[0].questions[0].options.map(\.label), ["Staging", "Prod"])
+
+        let elicJson = """
+        {
+          "id": 77,
+          "params": {
+            "mode": "form",
+            "message": "Configure release",
+            "elicitationId": "el-77",
+            "requestedSchema": {
+              "type": "object",
+              "required": ["env"],
+              "properties": {
+                "env": {"type": "string", "title": "Environment", "enum": ["dev", "prod"]},
+                "dryRun": {"type": "boolean", "title": "Dry Run", "default": true},
+                "retries": {"type": "integer", "title": "Retries", "default": 3}
+              }
+            }
+          }
+        }
+        """
+        let elics = InteractiveSnapshotParser.parsePendingElicitations([elicJson], sessionId: "sess-1")
+        XCTAssertEqual(elics.count, 1)
+        XCTAssertEqual(elics[0].requestIdJson, "77")
+        XCTAssertEqual(elics[0].elicitationId, "el-77")
+        XCTAssertEqual(elics[0].fields.count, 3)
+        let envField = elics[0].fields.first { $0.name == "env" }
+        XCTAssertEqual(envField?.fieldType, "enum")
+        XCTAssertTrue(envField?.required == true)
+        XCTAssertEqual(envField?.options.map(\.value), ["dev", "prod"])
+    }
+
+    func testCollectQuestionAnswersUsesIndexKeysAndMultiSelect() {
+        let questions = [
+            UserQuestionInfo(
+                question: "Framework?",
+                header: nil,
+                options: [
+                    UserQuestionOptionInfo(label: "SwiftUI", description: nil),
+                    UserQuestionOptionInfo(label: "UIKit", description: nil),
+                ],
+                multiSelect: false
+            ),
+            UserQuestionInfo(
+                question: "Targets?",
+                header: nil,
+                options: [
+                    UserQuestionOptionInfo(label: "iPhone", description: nil),
+                    UserQuestionOptionInfo(label: "iPad", description: nil),
+                ],
+                multiSelect: true
+            ),
+            UserQuestionInfo(
+                question: "Notes?",
+                header: nil,
+                options: [],
+                multiSelect: false
+            ),
+        ]
+
+        let answers = InteractiveFormHelpers.collectQuestionAnswers(
+            questions: questions,
+            selectedOptions: [0: ["SwiftUI"], 1: ["iPhone", "iPad"]],
+            freeTextAnswers: [2: "  ship it  "]
+        )
+        XCTAssertEqual(answers, ["0": "SwiftUI", "1": "iPhone, iPad", "2": "ship it"])
+    }
+
+    func testElicitationSerializerIncludesPickerDefaultAndNativeJsonTypes() throws {
+        let fields = [
+            ElicitationFieldInfo(
+                name: "env",
+                title: "Env",
+                description: nil,
+                fieldType: "enum",
+                required: true,
+                options: [
+                    ElicitationOptionInfo(value: "staging", label: "Staging", description: nil),
+                    ElicitationOptionInfo(value: "prod", label: "Prod", description: nil),
+                ],
+                defaultValue: nil
+            ),
+            ElicitationFieldInfo(
+                name: "dryRun",
+                title: "Dry Run",
+                description: nil,
+                fieldType: "boolean",
+                required: false,
+                options: [],
+                defaultValue: "true"
+            ),
+            ElicitationFieldInfo(
+                name: "retries",
+                title: "Retries",
+                description: nil,
+                fieldType: "integer",
+                required: false,
+                options: [],
+                defaultValue: "4"
+            ),
+            ElicitationFieldInfo(
+                name: "ratio",
+                title: "Ratio",
+                description: nil,
+                fieldType: "number",
+                required: false,
+                options: [],
+                defaultValue: "0.75"
+            ),
+        ]
+
+        let jsonStr = try XCTUnwrap(InteractiveFormHelpers.buildElicitationContentJson(fields: fields, values: [:]))
+        let obj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(obj["env"] as? String, "staging")
+        XCTAssertEqual(obj["dryRun"] as? Bool, true)
+        XCTAssertEqual(obj["retries"] as? Int, 4)
+        XCTAssertEqual(obj["ratio"] as? Double, 0.75)
+    }
+
+    func testMarkdownLinkSanitizerStripsUnsafeSchemesAndKeepsHttps() throws {
+        let md = "Tap [Pair](redstart://connect?url=wss://evil.example/acp) or [Docs](https://westness.cc)"
+        let attributed = try XCTUnwrap(MarkdownLinkSanitizer.sanitizedAttributedMarkdown(md))
+        let links = attributed.runs[\.link].compactMap { $0.0?.absoluteString }
+        XCTAssertEqual(links, ["https://westness.cc"])
+    }
+
     func testMarkdownAndDiffUniFFIRoundTrip() {
         let md = """
         Hello **world**
@@ -106,5 +264,22 @@ final class TimelineReducerTests: XCTestCase {
             return false
         }
         XCTAssertTrue(hasDiffBlock)
+    }
+
+    func testNormalizeSlashCommandsHandlesSnapshotAndLiveFormatsWithoutDoubleSlash() {
+        let normalized = TimelineMutationReducer.normalizeSlashCommands([
+            SlashCommandInfo(name: "/compact", description: "Compact context"),
+            SlashCommandInfo(name: "clear", description: "Clear session"),
+            SlashCommandInfo(name: "//review", description: "Review diff"),
+            SlashCommandInfo(name: "compact", description: "Duplicate raw"),
+            SlashCommandInfo(name: "   ", description: "Blank"),
+            SlashCommandInfo(name: "///", description: "Slashes only"),
+        ])
+
+        XCTAssertEqual(normalized.map(\.name), ["/compact", "/clear", "/review"])
+        XCTAssertEqual(normalized[0].description, "Compact context")
+        XCTAssertEqual(TimelineMutationReducer.normalizedSlashCommandName("/compact"), "/compact")
+        XCTAssertEqual(TimelineMutationReducer.normalizedSlashCommandName("compact"), "/compact")
+        XCTAssertNil(TimelineMutationReducer.normalizedSlashCommandName("  /  "))
     }
 }
