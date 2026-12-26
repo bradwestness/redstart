@@ -316,33 +316,16 @@ internal fun RedstartStatusBanners(
             onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
         )
     }
-    val showReconnectBanner = !state.isConnected &&
+    val showReconnectCandidate = !state.isConnected &&
         state.url.isNotBlank() &&
         !state.showConnectionEditor &&
         !showTailscaleCard &&
         state.serverHandshake?.isHardIncompatible() != true
-    if (showReconnectBanner) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = state.connectionState,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = vm::reconnectNow) { Text("Continue here") }
-            }
-        }
-    }
+    ReconnectStatusBanner(
+        visibleCandidate = showReconnectCandidate,
+        connectionState = state.connectionState,
+        onReconnect = vm::reconnectNow,
+    )
     if (!state.isHandsFreeMode && state.attentionInbox.items.isNotEmpty()) {
         AttentionStripBanner(
             inbox = state.attentionInbox,

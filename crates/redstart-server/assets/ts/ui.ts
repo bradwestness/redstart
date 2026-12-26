@@ -50,7 +50,7 @@ import { initUnifiedMenu } from '@rs/unified_menu';
 import { bindUsagePopoverControls } from '@rs/usage';
 import { bindViewerEvents, downloadWorkspaceFile } from '@rs/viewer';
 import { bindVoicePagehide } from '@rs/voice';
-import { boot, didOtherDeviceSwitchSession } from '@rs/ws';
+import { boot, triggerReconnectNow } from '@rs/ws';
 import { handleNewSessionFormSubmit, initWorktreesUi, isWorktreeCreateBusy } from '@rs/worktrees';
 import { initSessionHandoffUi } from '@rs/session_handoff';
 import { consumeHandoffDraftFromUrl, initWorktreeTeleportUi } from '@rs/worktree_teleport';
@@ -418,26 +418,19 @@ export function bindShellControls(shell: HTMLElement): () => void {
   };
 }
 
-async function handleVisibilityChange(): Promise<void> {
+function handleVisibilityChange(): void {
   if (document.visibilityState !== 'visible') return;
   const banner = $('rs-continue-banner');
-  const show = (msg: string): void => {
-    const m = $('rs-continue-msg');
-    if (m) m.textContent = msg;
-    if (banner) banner.hidden = false;
-  };
   if (isHardIncompatibleServer()) return void (banner && (banner.hidden = true));
   if (state.ws?.readyState !== WebSocket.OPEN) {
-    return show('Redstart was paused while in the background.');
+    if (state.ws?.readyState !== WebSocket.CONNECTING) triggerReconnectNow();
+    return;
   }
-  try {
-    const latest = await api.apiGet<unknown>('/api/state');
-    if (didOtherDeviceSwitchSession(latest)) show('Another device switched sessions.');
-    void plan.syncActiveTurns();
-    void syncPendingFleetOps();
-    if (state.sessionId) markSessionReadAndRefresh(state.sessionId);
-    else refreshAttentionInbox();
-  } catch { /* ignore */ }
+  void plan.syncActiveTurns();
+  void appHooks.refreshCurrentSessionSnapshotSilently();
+  void syncPendingFleetOps();
+  if (state.sessionId) markSessionReadAndRefresh(state.sessionId);
+  else refreshAttentionInbox();
 }
 
 export function initWebUi(): void {
@@ -455,11 +448,14 @@ export function initWebUi(): void {
   }
   onClick('rs-continue-btn', () => {
     if (isHardIncompatibleServer()) return globalThis.location.reload();
-    const b = $('rs-continue-banner');
-    if (b) b.hidden = true;
-    void boot();
+    triggerReconnectNow();
   });
-  document.addEventListener('visibilitychange', () => void handleVisibilityChange());
+  document.addEventListener('visibilitychange', () => handleVisibilityChange());
+  globalThis.addEventListener?.('online', () => {
+    if (document.visibilityState !== 'hidden' && state.ws?.readyState !== WebSocket.OPEN) {
+      triggerReconnectNow();
+    }
+  });
   api.bindHtmxAuthHeaders();
   plan.bindPlanEvents();
   bindTabStatusEvents();

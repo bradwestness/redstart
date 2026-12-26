@@ -81,6 +81,7 @@
     "@rs/mentions": "./assets/ts/mentions.ts",
     "@rs/commands": "./assets/ts/commands.ts",
     "@rs/ws_handshake": "./assets/ts/ws_handshake.ts",
+    "@rs/ws_reconnect": "./assets/ts/ws_reconnect.ts",
     "@rs/server_update": "./assets/ts/server_update.ts",
     "@rs/ws_messages": "./assets/ts/ws_messages.ts",
     "@rs/ws": "./assets/ts/ws.ts",

@@ -7,7 +7,7 @@ import { clearSessionActiveTurn } from '@rs/plan';
 import { refreshSessions, upsertLocalSession } from '@rs/sessions';
 import { openPrivateShell } from '@rs/pty_terminal';
 import { openHandoffDialog } from '@rs/session_handoff';
-import { appHooks, normalizeConfigOption, state } from '@rs/state';
+import { appHooks, normalizeConfigOption, showTransientNotice, state } from '@rs/state';
 import { syncTabStatus } from '@rs/tab_status';
 import { setLiveActivity } from '@rs/timeline';
 import type {
@@ -40,9 +40,6 @@ export interface ParsedLocalSlashCommand {
   action: LocalSlashAction;
   arg: string;
   head: string;
-}
-interface ContinueBannerElement extends HTMLElement {
-  _rsHideTimer?: ReturnType<typeof setTimeout>;
 }
 
 export const LOCAL_SLASH_COMMANDS: readonly LocalSlashCommandDef[] = [
@@ -121,18 +118,7 @@ export function parseLocalSlashCommand(rawText: string): ParsedLocalSlashCommand
 }
 
 export function showLocalCommandNote(msg: string): void {
-  const banner = $<ContinueBannerElement>('rs-continue-banner');
-  const msgEl = $('rs-continue-msg');
-  const btn = $('rs-continue-btn');
-  if (!banner || !msgEl) return;
-  msgEl.textContent = msg;
-  if (btn) btn.hidden = true;
-  banner.hidden = false;
-  if (banner._rsHideTimer !== undefined) clearTimeout(banner._rsHideTimer);
-  banner._rsHideTimer = setTimeout(() => {
-    if (btn) btn.hidden = false;
-    if (state.ws?.readyState === WebSocket.OPEN) banner.hidden = true;
-  }, 3200);
+  showTransientNotice(msg, 3500);
 }
 
 export function openInspectorTabFromCommand(tab: string): void {

@@ -162,16 +162,20 @@ internal class PromptTurnCoordinator(
         rt.state.update { it.withBanner("Resuming session…").copy(composerDraft = "") }
         if (!rt.pendingConnectActions.isConnectInFlight() && rt.connectJob?.isActive != true) {
             rt.reconnectCoordinator.cancel(resetAttempts = true)
-            rt.bus.connectInternal(
-                HostConnectParams(
-                    url = currentState.url,
-                    cwd = currentState.cwd,
-                    token = currentState.token,
-                    hostName = currentState.hostName,
-                    preferredSessionId = currentState.sessionId,
-                ),
-            )
+            rt.bus.connectInternal(buildStagedPromptReconnectParams(currentState))
         }
+    }
+
+    internal companion object {
+        fun buildStagedPromptReconnectParams(currentState: RedstartUiState): HostConnectParams =
+            HostConnectParams(
+                url = currentState.url,
+                cwd = currentState.cwd,
+                token = currentState.token,
+                hostName = currentState.hostName,
+                preferredSessionId = currentState.sessionId,
+                preserveSession = !currentState.sessionId.isNullOrBlank(),
+            )
     }
 
     @Suppress("LongParameterList")

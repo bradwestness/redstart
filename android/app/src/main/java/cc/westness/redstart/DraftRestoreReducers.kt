@@ -93,4 +93,41 @@ internal object DraftRestoreReducers {
             queuedPrompts = remainingQueue,
         )
     }
+
+    internal data class PendingPromptRestorePlan(
+        val nextState: RedstartUiState,
+        val saveToDraftStoreSessionId: String?,
+    )
+
+    fun planMismatchedPendingPromptRestore(
+        current: RedstartUiState,
+        targetSessionId: String,
+        promptText: String,
+    ): PendingPromptRestorePlan {
+        val targetStillExists = current.sessions.any { it.id == targetSessionId }
+        val hasText = promptText.isNotBlank()
+        return if (targetStillExists) {
+            val banner = if (hasText) {
+                "Session changed during reconnect — draft saved to original session"
+            } else {
+                "Session changed during reconnect — prompt not sent"
+            }
+            PendingPromptRestorePlan(
+                nextState = current.withBanner(banner),
+                saveToDraftStoreSessionId = targetSessionId.takeIf { hasText },
+            )
+        } else {
+            val banner = if (hasText) {
+                "Session changed during reconnect — draft restored"
+            } else {
+                "Session changed during reconnect — prompt not sent"
+            }
+            PendingPromptRestorePlan(
+                nextState = current.withBanner(banner).copy(
+                    composerDraft = mergeRestoredDraftText(current.composerDraft, promptText),
+                ),
+                saveToDraftStoreSessionId = null,
+            )
+        }
+    }
 }

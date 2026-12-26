@@ -226,8 +226,8 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                         div id="rs-attention-host" hx-sync="this:queue all" {}
 
                         div class="rs-continue-banner" id="rs-continue-banner" hidden {
-                            span id="rs-continue-msg" { "Connection paused." }
-                            button type="button" class="rs-sm-btn" id="rs-continue-btn" { "Continue here" }
+                            span id="rs-continue-msg" { "Connection lost." }
+                            button type="button" class="rs-sm-btn" id="rs-continue-btn" { "Reconnect" }
                         }
 
                         div class="rs-continue-banner" id="rs-compat-banner" role="status" hidden {

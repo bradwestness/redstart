@@ -2,7 +2,7 @@
 import { apiGet, rejectPendingRpcs, rpcCall, wsUrlForAgent } from '@rs/api';
 import { resetCatalogRevs } from '@rs/catalog_rev';
 import { renderConfigOptions } from '@rs/config_popover';
-import { $, getErrorMessage, getShellEl, isRecord } from '@rs/dom';
+import { $, getErrorMessage, getShellEl } from '@rs/dom';
 import { readDeepLinkAgentId, readDeepLinkSessionId } from '@rs/fleet';
 import { selectSession, startNewSession } from '@rs/history';
 import { renderSlashPopup } from '@rs/mentions';
@@ -30,28 +30,11 @@ import { renderUsagePill, resetAgentQuotaState } from '@rs/usage';
 import { refreshUnifiedSessions, syncTopbarHostAgent } from '@rs/unified_menu';
 import * as hs from '@rs/ws_handshake';
 import { handleWsMessage } from '@rs/ws_messages';
+import * as wr from '@rs/ws_reconnect';
 
 void syncServerSelfUpdateUi;
 
 const { appHooks, state } = st;
-const optStr = (v: unknown): string | null => (typeof v === 'string' ? v : null);
-const setText = (id: string, text: string): void => {
-  const el = $(id);
-  if (el) el.textContent = text;
-};
-const setHidden = (id: string, hidden: boolean): void => {
-  const el = $(id);
-  if (el) el.hidden = hidden;
-};
-const replaceLoadingTitle = (text: string): void => {
-  const el = $('rs-session-title');
-  if (el?.textContent === 'Loading…') el.textContent = text;
-};
-const closeWsQuietly = (ws: WebSocket | null): void => {
-  try {
-    ws?.close();
-  } catch { /* ignore */ }
-};
 const resetConnectionTransientState = (rpcReason: string): void => {
   rejectPendingRpcs(rpcReason);
   state.loadingSessions.clear();
@@ -60,7 +43,7 @@ const resetConnectionTransientState = (rpcReason: string): void => {
   state.resolvedInteractiveIds.clear();
   resetCatalogRevs();
   sessionEffects.cancelAll();
-  closeWsQuietly(state.ws);
+  wr.closeWsQuietly(state.ws);
 };
 const openAgentSocket = (agentId: string | null): WebSocket => {
   const ws = new WebSocket(wsUrlForAgent(agentId));
@@ -71,27 +54,12 @@ const openAgentSocket = (agentId: string | null): WebSocket => {
   return ws;
 };
 let pendingConnectTarget: { agent: string | null; session: SessionRecord | null } | null = null;
-function stripDeepLinkUrlParams(): void {
-  try {
-    const url = new URL(globalThis.location.href);
-    if (!url.searchParams.has('session') && !url.searchParams.has('agent')) return;
-    url.searchParams.delete('session');
-    url.searchParams.delete('agent');
-    globalThis.history.replaceState({}, '', url.pathname + url.search + url.hash);
-  } catch { /* ignore */ }
-}
-const formatAgentInfoLabel = (init: unknown): string => {
-  const info = isRecord(init) && isRecord(init.agentInfo) ? init.agentInfo : null;
-  return `${(info && optStr(info.name)) || 'ACP'} ${(info && optStr(info.version)) || ''}`.trim();
-};
 
-function setConnStatus(text: string, isHealthy = false): void {
-  setText('rs-conn-status', text);
-  $('rs-conn-status')?.classList.toggle('is-healthy', isHealthy);
-  $('rs-topbar-cwd-sep')?.classList.toggle('is-healthy', isHealthy);
-  const hostAgentEl = $('rs-topbar-host-agent');
-  if (hostAgentEl) hostAgentEl.title = isHealthy ? text : '';
-}
+const showDisconnectBanner = (): void =>
+  wr.showDisconnectBannerIfUnconnected(
+    hs.isHardIncompatibleServer() || state.serverUpdateBusy,
+    state.ws?.readyState === WebSocket.OPEN,
+  );
 
 async function initializeWsHandshake(
   ws: WebSocket,
@@ -100,42 +68,64 @@ async function initializeWsHandshake(
   const init = await rpcCall('initialize', hs.buildWebInitializeParams());
   if (state.ws !== ws) return false;
   if (hs.applyServerHandshakeFromInit(init).hardIncompatible) {
-    setConnStatus('Reload required', false);
+    wr.cancelWsAutoReconnect(true);
+    wr.setConnStatus('Reload required', false);
     if (updateTitleOnHardIncompat) {
-      replaceLoadingTitle('Update required');
+      wr.replaceLoadingTitle('Update required');
       renderTimeline();
     }
-    closeWsQuietly(ws);
+    wr.closeWsQuietly(ws);
     return false;
   }
+  wr.cancelWsAutoReconnect(true);
+  wr.setWsHidden('rs-continue-banner', true);
   applyAuthCapabilitiesFromInit(init);
-  setConnStatus(formatAgentInfoLabel(init), true);
+  wr.setConnStatus(wr.formatAgentInfoLabel(init), true);
   appHooks.scheduleBackgroundServerUpdateCheck();
   return true;
 }
+
+const clearActiveTurnsOnDisconnect = (): void => {
+  if (state.activeTurnsTimer !== null) {
+    clearTimeout(state.activeTurnsTimer);
+    state.activeTurnsTimer = null;
+  }
+  state.activeTurns.clear();
+  dispatchSessionAction({ type: 'active_turns_disconnected' });
+};
+const syncResolvedSessionTitle = (ws: WebSocket, expectedSid: string): void => {
+  if (state.ws !== ws || state.sessionId !== expectedSid) return;
+  const resolvedTitle = getSessionDisplayTitle(expectedSid);
+  if (!resolvedTitle) return;
+  wr.setWsText('rs-session-title', resolvedTitle);
+  syncTabStatus();
+};
 
 export function handleWsClosed(ws: WebSocket): void {
   if (state.ws !== ws) return;
   state.loadingSessions.clear();
   hs.resetReplayState();
-  if (state.activeTurnsTimer !== null) {
-    clearTimeout(state.activeTurnsTimer);
-    state.activeTurnsTimer = null;
-  }
   sessionEffects.cancel(EFFECT_SLOTS.ACTIVE_TURNS);
   sessionEffects.cancel(EFFECT_SLOTS.SILENT_SNAPSHOT);
-  dispatchSessionAction({ type: 'active_turns_disconnected' });
-  state.activeTurns.clear();
+  clearActiveTurnsOnDisconnect();
   plan.updateAgentChipActivity();
   rejectPendingRpcs('Disconnected');
   setLiveActivity(null);
   if (hs.isHardIncompatibleServer()) {
-    setConnStatus('Reload required', false);
-    return setHidden('rs-continue-banner', true);
+    wr.cancelWsAutoReconnect(true);
+    wr.setConnStatus('Reload required', false);
+    return wr.setWsHidden('rs-continue-banner', true);
   }
-  setConnStatus('Paused', false);
-  setText('rs-continue-msg', 'Redstart is paused or active on another device.');
-  setHidden('rs-continue-banner', false);
+  if (state.serverUpdateBusy) {
+    wr.cancelWsAutoReconnect(true);
+    wr.setConnStatus('Restarting server…', false);
+    return wr.setWsHidden('rs-continue-banner', true);
+  }
+  wr.setConnStatus('Reconnecting…', false);
+  wr.scheduleWsAutoReconnect(
+    () => void reconnectInPlace({ persistOnOpen: false, showFailureNotice: false }),
+    () => showDisconnectBanner(),
+  );
 }
 
 export function connectAgent(
@@ -143,6 +133,8 @@ export function connectAgent(
   targetSession: SessionRecord | null = null,
 ): Promise<void> {
   if (appHooks.isPttActive()) appHooks.stopPtt({ cancel: true });
+  wr.cancelWsAutoReconnect(true);
+  wr.setWsHidden('rs-continue-banner', true);
   plan.saveCurrentDraft();
   plan.saveSessionCache();
   appHooks.ttsStop();
@@ -151,6 +143,7 @@ export function connectAgent(
   state.reconnectSendTarget = null;
   resetConnectionTransientState('Connection switched');
   state.activeAgentId = agentId;
+  st.setTabAgent(agentId);
   pendingConnectTarget = { agent: agentId, session: targetSession };
   st.applyAgentAccentTheme(agentId);
   Object.assign(state, {
@@ -183,19 +176,14 @@ export function connectAgent(
   renderConfigOptions();
   renderUsagePill();
   renderSessions();
-  const deepLinkAgent = readDeepLinkAgentId();
-  const deepLinkMatchesAgent = !deepLinkAgent || deepLinkAgent === agentId;
-  const deepLinkSid = deepLinkMatchesAgent ? readDeepLinkSessionId() : '';
-  const tabSid = st.getTabSessionForAgent(agentId);
-  const rawExpectedSid = targetSession?.sessionId ||
-    deepLinkSid ||
-    tabSid ||
-    (agentId && state.savedState.last_sessions_by_agent[agentId]) ||
-    (state.savedState.active_agent_id === agentId ? state.savedState.active_session_id : null) ||
-    null;
-  const expectedSid = (targetSession?.sessionId || deepLinkSid)
-    ? rawExpectedSid
-    : (rawExpectedSid && !state.meta[rawExpectedSid]?.archived ? rawExpectedSid : null);
+  const { tabSid, expectedSid } = wr.resolveExpectedSessionId(
+    agentId,
+    targetSession,
+    readDeepLinkAgentId(),
+    readDeepLinkSessionId(),
+    state.savedState,
+    state.meta,
+  );
   const expectedCached = expectedSid ? state.sessionCache.get(expectedSid) ?? null : null;
   const tlEl = $('rs-timeline');
   if (expectedCached && tlEl) {
@@ -214,18 +202,18 @@ export function connectAgent(
     mountTimelineLoadingShimmer(tlEl, renderTimelineLoadingShimmer());
   }
   getShellEl()?.classList.remove('show-mobile-sidebar');
-  setText(
+  wr.setWsText(
     'rs-session-title',
     (expectedSid ? getSessionDisplayTitle(expectedSid) : '') || 'Loading…',
   );
   syncTabStatus();
   syncTopbarHostAgent();
-  setConnStatus('Connecting…', false);
+  wr.setConnStatus('Connecting…', false);
   const ws = openAgentSocket(agentId);
   ws.onclose = () => handleWsClosed(ws);
   ws.onopen = async () => {
     if (state.ws !== ws) return;
-    setHidden('rs-continue-banner', true);
+    wr.setWsHidden('rs-continue-banner', true);
     try {
       if (!await initializeWsHandshake(ws, true)) return;
       if (state.ws !== ws) return;
@@ -235,19 +223,13 @@ export function connectAgent(
         (deepLinkSid ? { sessionId: deepLinkSid } : null);
       if (getSessionStoreState().loadGen === connectLoadGen && immediateTarget) {
         pendingConnectTarget = null;
-        stripDeepLinkUrlParams();
+        wr.stripDeepLinkUrlParams();
         await Promise.all([
           plan.syncActiveTurns(),
           refreshSessions(),
           selectSession(immediateTarget, true),
         ]);
-        if (state.ws === ws && state.sessionId === immediateTarget.sessionId) {
-          const resolvedTitle = getSessionDisplayTitle(state.sessionId);
-          if (resolvedTitle) {
-            setText('rs-session-title', resolvedTitle);
-            syncTabStatus();
-          }
-        }
+        syncResolvedSessionTitle(ws, immediateTarget.sessionId);
         void refreshUnifiedSessions({ force: true });
       } else {
         const [, catalogOk] = await Promise.all([plan.syncActiveTurns(), refreshSessions()]);
@@ -255,18 +237,21 @@ export function connectAgent(
         if (state.ws !== ws) return;
         if (getSessionStoreState().loadGen === connectLoadGen) {
           pendingConnectTarget = null;
-          stripDeepLinkUrlParams();
-          const preferred = st.pickPreferredSession(agentId);
+          wr.stripDeepLinkUrlParams();
+          const preferred = st.pickPreferredSession(agentId) ??
+            (tabSid && !state.meta[tabSid]?.archived && state.sessions.length === 0
+              ? { sessionId: tabSid, cwd: state.cwd }
+              : null);
           if (preferred) await selectSession(preferred, true);
           else if (!catalogOk) {
             st.showTransientNotice('Could not load sessions — please retry.', 4500);
-            replaceLoadingTitle('Sessions unavailable');
+            wr.replaceLoadingTitle('Sessions unavailable');
             renderTimeline();
           } else if (
             !await startNewSession() && state.ws === ws &&
             getSessionStoreState().loadGen === connectLoadGen && !state.sessionId
           ) {
-            replaceLoadingTitle('New session');
+            wr.replaceLoadingTitle('New session');
             renderTimeline();
           }
         }
@@ -275,36 +260,26 @@ export function connectAgent(
       appHooks.refreshAttentionInbox(true);
     } catch (e) {
       if (state.ws !== ws) return;
-      closeWsQuietly(ws);
+      wr.closeWsQuietly(ws);
       if (getSessionStoreState().loadGen === connectLoadGen) renderTimeline();
-      setConnStatus(`Error: ${getErrorMessage(e)}`, false);
+      wr.setConnStatus(`Error: ${getErrorMessage(e)}`, false);
     }
   };
   return Promise.resolve();
 }
 
-export async function ensureSessionConnectedForSend(): Promise<boolean> {
-  if (hs.isHardIncompatibleServer()) return false;
-  setHidden('rs-continue-banner', true);
-  const pendingSid = state.sessionId;
-  while (
-    state.ws?.readyState === WebSocket.OPEN && state.isReplaying && state.openSessionPromise
-  ) {
-    const curOpen = state.openSessionPromise;
-    try {
-      await curOpen;
-    } catch { /* ignore */ }
-    if (state.sessionId !== pendingSid) return false;
-    if (state.openSessionPromise === curOpen) break;
-  }
-  if (state.ws?.readyState === WebSocket.OPEN && state.sessionId && !state.isReplaying) {
-    st.persistClientState({
-      active_agent_id: state.activeAgentId,
-      active_session_id: state.sessionId,
-      active_cwd: state.cwd,
-    });
-    return true;
-  }
+const persistActiveSession = (): void =>
+  st.persistClientState({
+    active_agent_id: state.activeAgentId,
+    active_session_id: state.sessionId,
+    active_cwd: state.cwd,
+  });
+
+export function reconnectInPlace(
+  opts: { persistOnOpen?: boolean; showFailureNotice?: boolean } = {},
+): Promise<boolean> {
+  const { persistOnOpen = false, showFailureNotice = false } = opts;
+  if (hs.isHardIncompatibleServer()) return Promise.resolve(false);
   const targetAgent = state.activeAgentId;
   const pendingSession = pendingConnectTarget?.agent === targetAgent
     ? pendingConnectTarget.session
@@ -314,7 +289,23 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
   if (
     state.reconnectSendPromise && state.reconnectSendTarget?.agent === targetAgent &&
     state.reconnectSendTarget.sessionId === targetSessionId
-  ) return state.reconnectSendPromise;
+  ) {
+    return persistOnOpen
+      ? state.reconnectSendPromise.then((ok) => {
+        if (ok && state.sessionId) persistActiveSession();
+        return ok;
+      })
+      : state.reconnectSendPromise;
+  }
+  if (
+    !state.reconnectSendPromise && state.ws?.readyState === WebSocket.OPEN &&
+    state.sessionId && !state.isReplaying
+  ) {
+    wr.cancelWsAutoReconnect(true);
+    wr.setWsHidden('rs-continue-banner', true);
+    if (persistOnOpen) persistActiveSession();
+    return Promise.resolve(true);
+  }
   const promise = new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (ok: boolean): void => {
@@ -326,13 +317,9 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
       }
       resolve(ok);
     };
-    if (state.activeTurnsTimer !== null) {
-      clearTimeout(state.activeTurnsTimer);
-      state.activeTurnsTimer = null;
-    }
-    state.activeTurns.clear();
-    dispatchSessionAction({ type: 'active_turns_disconnected' });
+    clearActiveTurnsOnDisconnect();
     resetConnectionTransientState('Reconnecting');
+    wr.setConnStatus('Reconnecting…', false);
     const ws = openAgentSocket(targetAgent);
     ws.onclose = () => {
       finish(false);
@@ -341,45 +328,50 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
     ws.onerror = () => finish(false);
     ws.onopen = async () => {
       if (state.ws !== ws) return finish(false);
-      setHidden('rs-continue-banner', true);
       try {
         if (!await initializeWsHandshake(ws, false)) {
-          if (state.ws === ws) closeWsQuietly(ws);
+          if (state.ws === ws) wr.closeWsQuietly(ws);
           return finish(false);
         }
-        const catalogOk = await refreshSessions(true);
+        const [, catalogOk] = await Promise.all([plan.syncActiveTurns(), refreshSessions(true)]);
+        void refreshUnifiedSessions({ force: true });
         if (state.ws !== ws) return finish(false);
         if (targetSessionId) {
           const stillTargetsSame = state.sessionId === targetSessionId ||
             (!state.sessionId && pendingSession?.sessionId === targetSessionId);
-          const match = stillTargetsSame
-            ? (state.sessions.find((s) => s.sessionId === targetSessionId) ??
-              (pendingSession?.sessionId === targetSessionId ? pendingSession : null) ??
-              (!catalogOk ? { sessionId: targetSessionId, cwd: targetCwd } : null))
-            : null;
-          if (!match) return finish(false);
+          if (!stillTargetsSame) return finish(false);
+          const match = state.sessions.find((s) => s.sessionId === targetSessionId) ??
+            (pendingSession?.sessionId === targetSessionId ? pendingSession : null) ??
+            { sessionId: targetSessionId, cwd: targetCwd };
           pendingConnectTarget = null;
-          stripDeepLinkUrlParams();
-          await selectSession(match, true);
+          wr.stripDeepLinkUrlParams();
+          await selectSession(match, persistOnOpen);
+          syncResolvedSessionTitle(ws, targetSessionId);
         } else {
           if (state.sessionId) return finish(false);
           if (!catalogOk) {
-            st.showTransientNotice('Could not load sessions — please retry.', 4500);
+            if (showFailureNotice) {
+              st.showTransientNotice('Could not load sessions — please retry.', 4500);
+            }
             return finish(false);
           }
           const preferred = st.pickPreferredSession(targetAgent);
-          if (preferred) await selectSession(preferred, true);
+          if (preferred) await selectSession(preferred, persistOnOpen);
           else await startNewSession(targetCwd);
         }
+        if (state.ws === ws) appHooks.refreshAttentionInbox(true);
         finish(
           Boolean(state.sessionId && (!targetSessionId || state.sessionId === targetSessionId)),
         );
       } catch (err) {
         if (state.ws === ws) {
-          closeWsQuietly(ws);
+          wr.closeWsQuietly(ws);
           const msg = getErrorMessage(err, 'Reconnect failed');
-          setConnStatus(`Error: ${msg}`, false);
-          if (!['Connection switched', 'Disconnected', 'Reconnecting'].includes(msg)) {
+          wr.setConnStatus(showFailureNotice ? `Error: ${msg}` : 'Reconnecting…', false);
+          if (
+            showFailureNotice &&
+            !['Connection switched', 'Disconnected', 'Reconnecting'].includes(msg)
+          ) {
             st.showTransientNotice(`Reconnect failed: ${msg}`, 4500);
           }
         }
@@ -390,6 +382,44 @@ export async function ensureSessionConnectedForSend(): Promise<boolean> {
   state.reconnectSendPromise = promise;
   state.reconnectSendTarget = { agent: targetAgent, sessionId: targetSessionId };
   return promise;
+}
+
+export async function ensureSessionConnectedForSend(): Promise<boolean> {
+  if (hs.isHardIncompatibleServer()) return false;
+  wr.markVisibleDisconnectBannerReconnecting();
+  const pendingSid = state.sessionId;
+  while (
+    state.ws?.readyState === WebSocket.OPEN && state.isReplaying && state.openSessionPromise
+  ) {
+    const curOpen = state.openSessionPromise;
+    try {
+      await curOpen;
+    } catch { /* ignore */ }
+    if (state.sessionId !== pendingSid) return false;
+    if (state.openSessionPromise === curOpen) break;
+  }
+  return reconnectInPlace({ persistOnOpen: true, showFailureNotice: true });
+}
+
+export function triggerReconnectNow(): void {
+  if (hs.isHardIncompatibleServer() || state.serverUpdateBusy) return;
+  if (state.ws?.readyState === WebSocket.OPEN && !state.reconnectSendPromise) {
+    wr.cancelWsAutoReconnect(true);
+    wr.setWsHidden('rs-continue-banner', true);
+    return;
+  }
+  if (!state.activeAgentId && !state.sessionId && !state.agents.length) {
+    wr.cancelWsAutoReconnect(true);
+    wr.setWsHidden('rs-continue-banner', true);
+    void boot();
+    return;
+  }
+  wr.setConnStatus('Reconnecting…', false);
+  wr.markVisibleDisconnectBannerReconnecting();
+  wr.triggerImmediateWsReconnect(
+    () => void reconnectInPlace({ persistOnOpen: false, showFailureNotice: false }),
+    () => showDisconnectBanner(),
+  );
 }
 
 export async function boot(): Promise<void> {
@@ -409,41 +439,21 @@ export async function boot(): Promise<void> {
     appHooks.updateTopbarCwd();
     const { agents, defaultAgent } = hs.parseAgentCatalog(rawCat);
     state.agents = agents;
-    const deepLinkAgent = readDeepLinkAgentId();
-    const deepLinkSession = readDeepLinkSessionId();
-    const hasDeepLinkAgent = Boolean(
-      deepLinkAgent && state.agents.some((a) => a.id === deepLinkAgent),
+    const { initialAgent, initialTarget } = wr.resolveInitialBootTarget(
+      state.agents,
+      defaultAgent,
+      saved,
+      readDeepLinkAgentId(),
+      readDeepLinkSessionId(),
     );
-    const initialAgent = hasDeepLinkAgent
-      ? deepLinkAgent
-      : (saved?.active_agent_id && state.agents.some((a) => a.id === saved.active_agent_id)
-        ? saved.active_agent_id
-        : defaultAgent);
-    const initialTarget: SessionRecord | null = deepLinkSession &&
-        (!deepLinkAgent || hasDeepLinkAgent)
-      ? { sessionId: deepLinkSession }
-      : null;
     syncTopbarHostAgent();
-    const wrap = $('rs-agent-chips');
-    if (wrap) {
-      wrap.innerHTML = '';
-      for (const a of state.agents) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.agentId = a.id;
-        b.className = 'rs-chip' + (a.id === initialAgent ? ' active' : '');
-        b.textContent = a.label ?? a.name ?? a.id;
-        b.onclick = () => {
-          if (hs.isHardIncompatibleServer()) return;
-          stripDeepLinkUrlParams();
-          wrap.querySelectorAll('.rs-chip').forEach((c) => c.classList.remove('active'));
-          b.classList.add('active');
-          st.persistClientState({ active_agent_id: a.id });
-          void connectAgent(a.id);
-        };
-        wrap.appendChild(b);
-      }
-    }
+    wr.renderBootAgentChips(state.agents, initialAgent, (agentId) => {
+      if (hs.isHardIncompatibleServer()) return false;
+      wr.stripDeepLinkUrlParams();
+      st.persistClientState({ active_agent_id: agentId });
+      void connectAgent(agentId);
+      return true;
+    });
     plan.updateAgentChipActivity();
     void connectAgent(initialAgent, initialTarget);
   } catch {
@@ -467,21 +477,13 @@ export async function jumpToAgentSession(
   wrap?.querySelectorAll<HTMLElement>('.rs-chip').forEach((chip) =>
     chip.classList.toggle('active', chip.dataset.agentId === cleanAgent)
   );
-  stripDeepLinkUrlParams();
+  wr.stripDeepLinkUrlParams();
   st.persistClientState({
     active_agent_id: cleanAgent,
     active_session_id: target.sessionId,
     ...(target.cwd ? { active_cwd: target.cwd } : {}),
   });
   await connectAgent(cleanAgent, target);
-}
-
-export function didOtherDeviceSwitchSession(latest: unknown): boolean {
-  if (!isRecord(latest) || typeof latest.active_session_id !== 'string') return false;
-  const sid = latest.active_session_id;
-  if (!sid || sid === state.sessionId) return false;
-  const remoteAgent = typeof latest.active_agent_id === 'string' ? latest.active_agent_id : '';
-  return !remoteAgent || !state.activeAgentId || remoteAgent === state.activeAgentId;
 }
 
 Object.assign(appHooks, { boot, connectAgent, jumpToAgentSession, ensureSessionConnectedForSend });

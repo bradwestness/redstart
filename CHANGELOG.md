@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Seamless Session Restore & Automatic WebSocket Reconnect (Web UI & Android):**
+  - Added bounded automatic in-place WebSocket reconnection (`500ms`–`8s` backoff, immediate reconnect on tab focus and network recovery, and a `2.5s` grace window before showing `"Connection lost — reconnecting…"` + `Reconnect`) in the Web UI ([ws_reconnect.ts](crates/redstart-server/assets/ts/ws_reconnect.ts), [ws.ts](crates/redstart-server/assets/ts/ws.ts), [ui.ts](crates/redstart-server/assets/ts/ui.ts)).
+  - Eliminated false `"Another device switched sessions."` / `"Redstart is paused or active on another device."` `"Continue here"` banners on active tabs, pinned per-tab agent selection (`rs_tab_agent`) in `sessionStorage` so reloads and reconnects stay on each tab's own agent and session, silently caught up the current session snapshot on tab focus, and routed slash-command notes to the transient activity pill instead of colliding with the disconnect banner ([state.ts](crates/redstart-server/assets/ts/state.ts), [commands.ts](crates/redstart-server/assets/ts/commands.ts), [web.rs](crates/redstart-server/src/web.rs)).
+  - Preserved the currently open session across server restarts even when a cold post-restart catalog has not listed it yet on both Web UI (`reconnectInPlace` / `ensureSessionConnectedForSend`) and Android (`HostTargetResolver` `preservePreferredSession`, `ConnectionCoordinator.reconnectNow`, and `ConnectionSessionBootstrap` transient-load retention), and matched Android's `ReconnectStatusBanner` with a `2.5s` transient grace delay and `"Reconnect"` action ([HostTargetResolver.kt](android/app/src/main/java/cc/westness/redstart/HostTargetResolver.kt), [ConnectionCoordinator.kt](android/app/src/main/java/cc/westness/redstart/ConnectionCoordinator.kt), [ConnectionSessionBootstrap.kt](android/app/src/main/java/cc/westness/redstart/ConnectionSessionBootstrap.kt), [ReconnectStatusBanner.kt](android/app/src/main/java/cc/westness/redstart/ReconnectStatusBanner.kt)).
+
 ## [0.10.4] - 2026-12-25
 
 ### Fixed

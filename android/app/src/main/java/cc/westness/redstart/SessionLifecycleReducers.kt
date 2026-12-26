@@ -290,8 +290,9 @@ internal object SessionLifecycleReducers {
         errMsg: String?,
         connectInFlight: Boolean,
         suppressErrorDialog: Boolean,
+        willAutoReconnect: Boolean = false,
     ): RedstartUiState = current.copy(
-        connectionState = if (suppressErrorDialog && !connected) "Reconnecting…" else label,
+        connectionState = if ((suppressErrorDialog || willAutoReconnect) && !connected) "Reconnecting…" else label,
         isConnected = connected && !connectInFlight,
         isGenerating = if (!connected) false else current.isGenerating,
         activityLabel = if (!connected) null else current.activityLabel,
