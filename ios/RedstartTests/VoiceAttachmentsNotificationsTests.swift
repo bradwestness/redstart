@@ -216,7 +216,7 @@ final class VoiceAttachmentsNotificationsTests: XCTestCase {
 
         // Stale epoch is ignored completely.
         let takeoverJson = """
-        {"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"virtual_display_takeover","displayId":"vd-1","title":"Login needed","body":"Please sign in"}}
+        {"jsonrpc":"2.0","method":"redstart/phone_action","params":{"action":"notify","display_id":"vd-1","title":"Login needed","body":"Please sign in"}}
         """
         store.handleRawNotification(takeoverJson, epoch: 6)
         XCTAssertNil(store.phoneActionBanner)
