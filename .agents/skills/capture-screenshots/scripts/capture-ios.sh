@@ -121,10 +121,6 @@ xcrun simctl status_bar "$IPHONE_UDID" clear 2>/dev/null || true
 if [[ -n "$IPAD_UDID" ]]; then
   echo "==> Capturing iPad Pro 13-inch screenshots ($IPAD_UDID)..."
   prepare_sim "$IPAD_UDID"
-  open -a Simulator --args -CurrentDeviceUDID "$IPAD_UDID" || true
-  sleep 2
-  osascript -e 'tell application "System Events" to tell process "Simulator" to click menu item "Landscape Left" of menu "Orientation" of menu item "Orientation" of menu "Device" of menu bar 1' 2>/dev/null || true
-  sleep 1
 
   capture_shot "$IPAD_UDID" dark  sidebar "" "" 4 "$OUT_DIR/ipad-chat.png"
   capture_shot "$IPAD_UDID" light sidebar "" "" 4 "$OUT_DIR/ipad-chat-light.png"
