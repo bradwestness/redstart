@@ -84,18 +84,27 @@ extension RedstartAppStore {
             }
         }
 
+        promptQueueGen &+= 1
+        let myQueueGen = promptQueueGen
         let queue = await Task.detached {
             coreFetchPromptQueue(wsUrl: wsUrl, token: token, sessionId: sessionId)
         }.value
-        if myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId, let queue {
+        if myEpoch == connectionEpoch,
+           myGen == sessionSelectGen,
+           myQueueGen == promptQueueGen,
+           activeHostId == hostId,
+           let queue
+        {
             queuedPrompts = queue
         }
     }
 
-    func silentRefreshActiveSession(sessionId: String) async {
+    func silentRefreshActiveSession(sessionId: String, expectedMutationGen: UInt64? = nil) async {
         guard let host = activeHost, activeSessionId == sessionId else { return }
         let myEpoch = connectionEpoch
         let myGen = sessionSelectGen
+        let myMutationGen = expectedMutationGen ?? timelineMutationGen
+        guard myMutationGen == timelineMutationGen else { return }
         let hostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
@@ -108,18 +117,40 @@ extension RedstartAppStore {
                 agentId: targetAgent
             )
         }.value
-        guard myEpoch == connectionEpoch,
-              myGen == sessionSelectGen,
+        guard let snap else { return }
+        _ = applySilentSessionSnapshotIfCurrent(
+            sessionId: sessionId,
+            hostId: hostId,
+            epoch: myEpoch,
+            selectGen: myGen,
+            mutationGen: myMutationGen,
+            snapshot: snap
+        )
+    }
+
+    @discardableResult
+    func applySilentSessionSnapshotIfCurrent(
+        sessionId: String,
+        hostId: String,
+        epoch: UInt64,
+        selectGen: UInt64,
+        mutationGen: UInt64,
+        snapshot: CoreSessionSnapshot
+    ) -> Bool {
+        guard epoch == connectionEpoch,
+              selectGen == sessionSelectGen,
+              mutationGen == timelineMutationGen,
               activeHostId == hostId,
-              activeSessionId == sessionId,
-              let snap
+              activeSessionId == sessionId
         else {
-            return
+            return false
         }
-        applySessionSnapshot(snap)
+        applySessionSnapshot(snapshot)
+        return true
     }
 
     func applySessionSnapshot(_ snap: CoreSessionSnapshot) {
+        timelineMutationGen &+= 1
         timeline = TimelineMutationReducer.mapSnapshotItems(snap.items)
         planSteps = snap.plan
         pendingPermissions = InteractiveSnapshotParser.parsePendingPermissions(

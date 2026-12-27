@@ -43,17 +43,21 @@ extension RedstartAppStore {
             }
         case .userTextDelta(let sid, let text):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             TimelineMutationReducer.appendUserDelta(&timeline, text: text)
         case .textDelta(let sid, let text):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             isGenerating = true
             TimelineMutationReducer.appendAssistantDelta(&timeline, text: text)
         case .thoughtDelta(let sid, let text):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             isGenerating = true
             TimelineMutationReducer.appendThoughtDelta(&timeline, text: text)
         case .toolCall(let sid, let callId, let title, let kind, let status, let detail):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             isGenerating = true
             TimelineMutationReducer.upsertToolCall(
                 &timeline,
@@ -65,6 +69,7 @@ extension RedstartAppStore {
             )
         case .planUpdate(let sid, let steps):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             planSteps = steps
         case .availableCommands(let sid, let commands):
             guard sid == activeSessionId || activeSessionId == nil else { return }
@@ -106,7 +111,18 @@ extension RedstartAppStore {
                 questions: questions
             )
             if !pendingPermissions.contains(where: { $0.id == item.id }) {
+                timelineMutationGen &+= 1
                 pendingPermissions.append(item)
+                notificationManager.postAlert(
+                    identifier: "perm:\(item.id)",
+                    title: "Permission Required",
+                    body: title.isEmpty ? "Agent is waiting for approval." : title,
+                    route: .openSession(
+                        sessionId: sid,
+                        agentId: activeAgentId,
+                        hostId: activeHost?.id ?? activeHostId
+                    )
+                )
             }
         case .elicitationRequest(let reqJson, let sid, let mode, let msg, let elicId, let url, let fields):
             guard sid == activeSessionId else { return }
@@ -120,13 +136,26 @@ extension RedstartAppStore {
                 fields: fields
             )
             if !pendingElicitations.contains(where: { $0.id == item.id }) {
+                timelineMutationGen &+= 1
                 pendingElicitations.append(item)
+                notificationManager.postAlert(
+                    identifier: "elic:\(item.id)",
+                    title: "Input Requested",
+                    body: msg.isEmpty ? "Agent requested additional information." : msg,
+                    route: .openSession(
+                        sessionId: sid,
+                        agentId: activeAgentId,
+                        hostId: activeHost?.id ?? activeHostId
+                    )
+                )
             }
         case .elicitationCompleted(let sid, let elicId):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             pendingElicitations.removeAll { $0.elicitationId == elicId }
         case .interactiveResolved(let sid, let kind, let reqId, let reqJson, let elicId):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             if kind == "permission" {
                 pendingPermissions.removeAll {
                     $0.requestIdJson == reqJson || (reqId != nil && $0.requestId == reqId)
@@ -138,6 +167,7 @@ extension RedstartAppStore {
             }
         case .promptQueueUpdated(let sid, let items):
             guard sid == activeSessionId else { return }
+            promptQueueGen &+= 1
             queuedPrompts = items.map {
                 CoreQueuedFollowUp(
                     id: $0.id,
@@ -148,11 +178,14 @@ extension RedstartAppStore {
             }
         case .sessionCompacted(let sid, let summary, _):
             guard sid == activeSessionId else { return }
+            timelineMutationGen &+= 1
             timeline.append(.notice(text: "Context compacted: \(summary)"))
         case .protocolError(let message):
             errorNotice = message
+        case .rawNotification(let rawJson):
+            handleRawNotification(rawJson, epoch: epoch)
         case .agentCapabilitiesUpdated, .currentModeUpdated, .subagentUpdated,
-             .authCapabilitiesUpdated, .authRequired, .rawNotification:
+             .authCapabilitiesUpdated, .authRequired:
             break
         }
     }
@@ -160,9 +193,13 @@ extension RedstartAppStore {
     // MARK: - Composer, Turns, Config & Interactive Responses
 
     func sendPrompt(queueMode: String? = nil) {
+        if voiceController.state.isListening {
+            voiceController.finishDictation()
+        }
         let originalComposer = composerText
+        let originalAttachments = pendingAttachments
         let text = originalComposer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let activeClient = client else { return }
+        guard (!text.isEmpty || !originalAttachments.isEmpty), let activeClient = client else { return }
 
         let needsNewSession = (activeSessionId?.isEmpty ?? true)
         if needsNewSession {
@@ -177,7 +214,11 @@ extension RedstartAppStore {
         let mySelectGen = sessionSelectGen
         let cwdSnapshot = activeCwd
         let initialSessionId = activeSessionId
+        let encoded = AttachmentEncoder.splitForPrompt(originalAttachments)
         composerText = ""
+        pendingAttachments = []
+        composerAttachmentGen &+= 1
+        timelineMutationGen &+= 1
         errorNotice = nil
 
         Task { [weak self] in
@@ -210,15 +251,21 @@ extension RedstartAppStore {
                 }
 
                 if queueMode == nil && !self.isGenerating {
-                    TimelineMutationReducer.appendUserDelta(&self.timeline, text: text)
+                    let displayText: String = {
+                        if !text.isEmpty { return text }
+                        let count = originalAttachments.count
+                        return "[Attached \(count) item\(count == 1 ? "" : "s")]"
+                    }()
+                    TimelineMutationReducer.appendUserDelta(&self.timeline, text: displayText)
                     self.isGenerating = true
+                    self.timelineMutationGen &+= 1
                 }
                 _ = try await activeClient.sendPromptWithQueueModeAndCwd(
                     sessionId: sid,
                     prompt: text,
-                    images: [],
+                    images: encoded.images,
                     audio: [],
-                    resources: [],
+                    resources: encoded.resources,
                     queueMode: queueMode,
                     cwd: cwdSnapshot
                 )
@@ -232,6 +279,9 @@ extension RedstartAppStore {
                 }
                 if self.composerText.isEmpty {
                     self.composerText = originalComposer
+                }
+                if self.pendingAttachments.isEmpty && !originalAttachments.isEmpty {
+                    self.pendingAttachments = originalAttachments
                 }
                 self.errorNotice = RedstartErrorFormatter.describe(error)
             }
@@ -284,6 +334,7 @@ extension RedstartAppStore {
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingPermissions.firstIndex { $0.id == permission.id }
+        timelineMutationGen &+= 1
         pendingPermissions.removeAll { $0.id == permission.id }
         Task { [weak self] in
             do {
@@ -321,6 +372,7 @@ extension RedstartAppStore {
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingElicitations.firstIndex { $0.id == elicitation.id }
+        timelineMutationGen &+= 1
         pendingElicitations.removeAll { $0.id == elicitation.id }
         Task { [weak self] in
             do {
@@ -356,6 +408,7 @@ extension RedstartAppStore {
             return
         }
         if !pendingPermissions.contains(where: { $0.id == permission.id }) {
+            timelineMutationGen &+= 1
             let idx = min(originalIndex ?? pendingPermissions.count, pendingPermissions.count)
             pendingPermissions.insert(permission, at: idx)
         }
@@ -376,6 +429,7 @@ extension RedstartAppStore {
             return
         }
         if !pendingElicitations.contains(where: { $0.id == elicitation.id }) {
+            timelineMutationGen &+= 1
             let idx = min(originalIndex ?? pendingElicitations.count, pendingElicitations.count)
             pendingElicitations.insert(elicitation, at: idx)
         }
@@ -386,6 +440,7 @@ extension RedstartAppStore {
         guard let host = activeHost else { return }
         let wsUrl = host.baseUrl
         let token = activeToken
+        promptQueueGen &+= 1
         queuedPrompts.removeAll { $0.id == id }
         Task.detached {
             _ = coreDeleteQueuedPrompt(wsUrl: wsUrl, token: token, id: id)

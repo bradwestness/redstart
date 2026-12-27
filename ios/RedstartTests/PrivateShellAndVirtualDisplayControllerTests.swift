@@ -331,7 +331,7 @@ private func waitUntil(timeoutSeconds: Double = 2.0, _ predicate: @escaping @Mai
 
 private func waitForSemaphore(_ semaphore: DispatchSemaphore) async {
     await withCheckedContinuation { continuation in
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .default).async {
             _ = semaphore.wait(timeout: .now() + 2)
             continuation.resume()
         }

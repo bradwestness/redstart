@@ -1,7 +1,9 @@
+import RedstartCore
 import SwiftUI
 
 struct ChatTimelineView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
     @Bindable var store: RedstartAppStore
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
@@ -10,6 +12,7 @@ struct ChatTimelineView: View {
         VStack(spacing: 0) {
             reconnectBannerView
             errorNoticeView
+            phoneActionBannerView
 
             if !store.planSteps.isEmpty {
                 PlanProgressBar(steps: store.planSteps, palette: palette)
@@ -156,6 +159,35 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("New Session")
             }
         }
+        .sheet(item: $store.pendingWorkspacePreview, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) { preview in
+            WorkspacePreviewSheet(
+                store: store,
+                target: preview.target,
+                cwd: WorkspaceFormatters.effectiveCwd(preview.cwd ?? store.activeCwd)
+            )
+        }
+        .alert(
+            "Open External Link?",
+            isPresented: Binding(
+                get: { store.pendingExternalUrl != nil },
+                set: { if !$0 { store.pendingExternalUrl = nil } }
+            ),
+            presenting: store.pendingExternalUrl
+        ) { rawUrl in
+            Button("Open") {
+                store.pendingExternalUrl = nil
+                if isSafeWebLinkUrl(url: rawUrl), let url = URL(string: rawUrl) {
+                    openURL(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                store.pendingExternalUrl = nil
+            }
+        } message: { rawUrl in
+            Text(rawUrl)
+        }
     }
 
     @ViewBuilder
@@ -205,6 +237,44 @@ struct ChatTimelineView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(palette.errText.opacity(0.10))
+        }
+    }
+
+    @ViewBuilder
+    private var phoneActionBannerView: some View {
+        if let banner = store.phoneActionBanner {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(banner.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                    if !banner.subtitle.isEmpty {
+                        Text(banner.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+                if let actionLabel = banner.actionLabel {
+                    Button(actionLabel) {
+                        store.executePhoneActionBanner(banner)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+                Button {
+                    store.phoneActionBanner = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.infoText.opacity(0.12))
         }
     }
 

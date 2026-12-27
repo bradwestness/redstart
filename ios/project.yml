@@ -59,6 +59,9 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: "Scan a Redstart host pairing QR code to connect over your Tailnet."
+        NSMicrophoneUsageDescription: "Record push-to-talk voice prompts for your Redstart coding agent."
+        NSSpeechRecognitionUsageDescription: "Transcribe push-to-talk voice prompts on-device into the Redstart composer."
+        NSPhotoLibraryUsageDescription: "Attach photos and screenshots to prompts sent to your Redstart agent."
         NSLocalNetworkUsageDescription: "Connect to Redstart ACP hosts on your local network or Tailnet."
         UIAppFonts:
           - inter_variable.ttf
