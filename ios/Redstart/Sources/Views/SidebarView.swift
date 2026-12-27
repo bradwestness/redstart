@@ -233,6 +233,14 @@ struct SidebarView: View {
             .accessibilityLabel("Fleet Hosts Health")
 
             Button {
+                store.activeUtilitySheet = .schedules
+            } label: {
+                Image(systemName: "calendar.badge.clock")
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .accessibilityLabel("Scheduled Tasks")
+
+            Button {
                 store.showHostSetupSheet = true
             } label: {
                 Image(systemName: "gearshape")

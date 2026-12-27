@@ -1,18 +1,6 @@
 import Foundation
 import RedstartCore
 
-enum ActiveUtilitySheet: String, Identifiable, Sendable {
-    case attention
-    case agentHub
-    case usageAndQuota
-    case fleetHealth
-    case workspaceInspector
-    case privateShell
-    case virtualBrowser
-
-    var id: String { rawValue }
-}
-
 enum FleetScopeChoice: String, CaseIterable, Identifiable, Sendable {
     case local
     case all
