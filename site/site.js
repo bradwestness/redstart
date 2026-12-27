@@ -378,10 +378,51 @@
   });
 
   document
-    .querySelectorAll(".hands-free-showcase .zoomable, .private-shell-showcase .zoomable, .setup-mini-phone .zoomable")
+    .querySelectorAll(
+      ".hands-free-showcase .zoomable, .private-shell-showcase .zoomable, .virtual-browser-showcase .zoomable, .spotlight-stage .zoomable, .setup-mini-phone .zoomable",
+    )
     .forEach((img) => {
       img.addEventListener("click", () => { openLightbox(img); });
     });
+
+  /* ------------------------------------------------------------------
+     5. Contextual Feature Spotlight Platform Switchers (Web / Android / iOS)
+     ------------------------------------------------------------------ */
+  document.querySelectorAll("[data-platform-switcher]").forEach((switcher) => {
+    const switchTabs = Array.from(switcher.querySelectorAll("[data-platform-tab]"));
+    const panels = Array.from(switcher.querySelectorAll("[data-platform-panel]"));
+    if (!switchTabs.length || !panels.length) return;
+
+    const activatePlatform = (target) => {
+      switchTabs.forEach((tab) => {
+        const active = tab.dataset.platformTab === target;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+        tab.tabIndex = active ? 0 : -1;
+      });
+      panels.forEach((panel) => {
+        const active = panel.dataset.platformPanel === target;
+        panel.hidden = !active;
+        panel.classList.toggle("is-active", active);
+      });
+    };
+
+    switchTabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => {
+        if (tab.dataset.platformTab) activatePlatform(tab.dataset.platformTab);
+      });
+      tab.addEventListener("keydown", (ev) => {
+        if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+        ev.preventDefault();
+        const nextIdx = (idx + (ev.key === "ArrowRight" ? 1 : -1) + switchTabs.length) % switchTabs.length;
+        const nextTab = switchTabs[nextIdx];
+        if (nextTab && nextTab.dataset.platformTab) {
+          activatePlatform(nextTab.dataset.platformTab);
+          nextTab.focus();
+        }
+      });
+    });
+  });
 
   tabs.forEach((t, i) => {
     t.addEventListener("click", () => { goTo(i); });

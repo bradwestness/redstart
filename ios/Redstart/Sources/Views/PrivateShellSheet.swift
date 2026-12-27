@@ -57,6 +57,12 @@ struct PrivateShellSheet: View {
                 token: store.activeToken,
                 cwd: effectiveCwd
             )
+            #if DEBUG
+            if let cmd = DebugDemoLaunchConfig.fromEnvironment()?.ptyCommand, !cmd.isEmpty {
+                try? await Task.sleep(for: .seconds(1.4))
+                controller.sendText(cmd + "\n")
+            }
+            #endif
         }
         .onChange(of: effectiveCwd) { _, newCwd in
             controller.updateDefaultCwd(newCwd)

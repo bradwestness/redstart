@@ -127,9 +127,15 @@ struct RootNavigationView: View {
             store.installNotifications()
             store.bootstrapIfNeeded()
             #if DEBUG
-            if let demo = DebugDemoLaunchConfig.fromEnvironment(), let sheet = demo.sheet {
-                try? await Task.sleep(for: .seconds(2))
-                store.activeUtilitySheet = sheet
+            if let demo = DebugDemoLaunchConfig.fromEnvironment() {
+                if let hfPhase = demo.handsFreePhase {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    store.handsFreeCoordinator.debugPhaseOverride = hfPhase
+                    store.enterHandsFreeMode()
+                } else if let sheet = demo.sheet {
+                    try? await Task.sleep(for: .seconds(2))
+                    store.activeUtilitySheet = sheet
+                }
             }
             #endif
         }

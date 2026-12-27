@@ -9,9 +9,12 @@ struct DebugDemoLaunchConfig: Sendable {
     let wsUrl: String
     let hostName: String
     let cwd: String
+    let agentId: String?
     let preferredSessionId: String?
     let sheet: ActiveUtilitySheet?
     let workspaceTab: WorkspaceInspectorTab?
+    let handsFreePhase: HandsFreePhase?
+    let ptyCommand: String?
     let column: String?
     let theme: ThemePreference?
 
@@ -27,9 +30,12 @@ struct DebugDemoLaunchConfig: Sendable {
 
         let name = env["REDSTART_DEMO_NAME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cwd = env["REDSTART_DEMO_CWD"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agentId = env["REDSTART_DEMO_AGENT"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let session = env["REDSTART_DEMO_SESSION"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let sheet = env["REDSTART_DEMO_SHEET"].flatMap { ActiveUtilitySheet(rawValue: $0) }
         let wsTab = env["REDSTART_DEMO_WORKSPACE_TAB"].flatMap { WorkspaceInspectorTab(rawValue: $0) }
+        let handsFreePhase = env["REDSTART_DEMO_HANDS_FREE"].flatMap { HandsFreePhase(rawValue: $0) }
+        let ptyCommand = env["REDSTART_DEMO_PTY_CMD"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let column = env["REDSTART_DEMO_COLUMN"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let theme = env["REDSTART_DEMO_THEME"].flatMap { ThemePreference(rawValue: $0.lowercased()) }
 
@@ -37,9 +43,12 @@ struct DebugDemoLaunchConfig: Sendable {
             wsUrl: rawUrl,
             hostName: (name?.isEmpty == false) ? name! : "devbox",
             cwd: (cwd?.isEmpty == false) ? cwd! : ".",
+            agentId: (agentId?.isEmpty == false) ? agentId : nil,
             preferredSessionId: (session?.isEmpty == false) ? session : nil,
             sheet: sheet,
             workspaceTab: wsTab,
+            handsFreePhase: handsFreePhase,
+            ptyCommand: (ptyCommand?.isEmpty == false) ? ptyCommand : nil,
             column: column,
             theme: theme
         )
@@ -66,7 +75,7 @@ struct DebugDemoLaunchConfig: Sendable {
             connectImmediately: false
         )
         if let host = store.savedHosts.first {
-            store.connect(to: host, agentId: nil, preferredSessionId: preferredSessionId)
+            store.connect(to: host, agentId: agentId, preferredSessionId: preferredSessionId)
         }
         return store
     }

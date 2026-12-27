@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
   <title>Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents</title>
-  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web PWA, and native Android client with E2EE Private Shell, cross-host remote agents, Hands-Free voice mode, and zero third-party relays." />
+  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web PWA, and native Android &amp; iOS/iPadOS clients with E2EE Private Shell, Sandboxed Virtual Browser, cross-host remote agents, Hands-Free OLED voice cockpit, and zero third-party relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/" />
   <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)" />
@@ -15,19 +15,19 @@
   <meta property="og:site_name" content="Redstart" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:title" content="Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents" />
-  <meta property="og:description" content="Talk to your local coding agents from your browser or Android phone over your private tailnet—with Push-to-Talk, streaming TTS, and zero third-party relays." />
+  <meta property="og:description" content="Talk to your local coding agents from your browser, Android, iPhone, or iPad over your private tailnet—with E2EE Private Shell, Sandboxed Virtual Browser, Hands-Free OLED voice, and zero third-party relays." />
   <meta property="og:url" content="https://redstart.westness.cc/" />
   <meta property="og:image" content="https://redstart.westness.cc/og-image.png" />
   <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Redstart — Tailscale-native ACP host server, Web UI, and Android client built with Rust and Mozilla UniFFI." />
+  <meta property="og:image:alt" content="Redstart — Tailscale-native ACP host server, Web PWA, Android, and iOS/iPadOS clients built with Rust and Mozilla UniFFI." />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents" />
-  <meta name="twitter:description" content="Talk to your local coding agents from your browser or Android phone over your private tailnet—with Push-to-Talk, streaming TTS, and zero third-party relays." />
+  <meta name="twitter:description" content="Talk to your local coding agents from your browser, Android, iPhone, or iPad over your private tailnet—with E2EE Private Shell, Sandboxed Virtual Browser, Hands-Free OLED voice, and zero third-party relays." />
   <meta name="twitter:image" content="https://redstart.westness.cc/og-image.png" />
-  <meta name="twitter:image:alt" content="Redstart — Tailscale-native ACP host server, Web UI, and Android client built with Rust and Mozilla UniFFI." />
+  <meta name="twitter:image:alt" content="Redstart — Tailscale-native ACP host server, Web PWA, Android, and iOS/iPadOS clients built with Rust and Mozilla UniFFI." />
 
   <link rel="icon" href="assets/icon.png" type="image/png" />
   <link rel="apple-touch-icon" href="assets/logo.png" />
@@ -45,10 +45,10 @@
     "url": "https://redstart.westness.cc/",
     "image": "https://redstart.westness.cc/og-image.png",
     "applicationCategory": "DeveloperApplication",
-    "operatingSystem": "Linux, macOS, Windows, Android",
+    "operatingSystem": "Linux, macOS, Windows, Android, iOS, iPadOS",
     "license": "https://opensource.org/licenses/MIT",
     "codeRepository": "https://github.com/bradwestness/redstart",
-    "description": "Tailscale-native ACP host server, built-in Rust Web UI, and native Android Jetpack Compose client powered by Rust and Mozilla UniFFI with zero third-party relays.",
+    "description": "Tailscale-native ACP host server, built-in Rust Web PWA, native Android Jetpack Compose client, and native iOS/iPadOS SwiftUI client powered by Rust and Mozilla UniFFI with zero third-party relays.",
     "author": {
       "@type": "Person",
       "name": "Brad Westness",
@@ -82,6 +82,7 @@
       <nav class="nav" aria-label="Primary">
         <a href="#highlights">Features</a>
         <a href="#private-shell">Private Shell</a>
+        <a href="#virtual-browser">Virtual Browser</a>
         <a href="#hands-free-mode">Hands-Free</a>
         <a href="demos.html">Demos</a>
         <a href="#android-beta">Android Beta</a>
@@ -107,11 +108,12 @@
       <li><a class="trail-stop" href="#showcase" data-section="showcase"><span class="trail-label">01 / Field View</span><span class="trail-tick"></span></a></li>
       <li><a class="trail-stop" href="#highlights" data-section="highlights"><span class="trail-label">02 / Capabilities</span><span class="trail-tick"></span></a></li>
       <li><a class="trail-stop" href="#private-shell" data-section="private-shell"><span class="trail-label">03 / Private Shell</span><span class="trail-tick"></span></a></li>
-      <li><a class="trail-stop" href="#hands-free-mode" data-section="hands-free-mode"><span class="trail-label">04 / Hands-Free</span><span class="trail-tick"></span></a></li>
-      <li><a class="trail-stop" href="#setup" data-section="setup"><span class="trail-label">05 / Quick Setup</span><span class="trail-tick"></span></a></li>
-      <li><a class="trail-stop" href="#android-beta" data-section="android-beta"><span class="trail-label">06 / Android Beta</span><span class="trail-tick"></span></a></li>
-      <li><a class="trail-stop" href="#architecture" data-section="architecture"><span class="trail-label">07 / Architecture</span><span class="trail-tick"></span></a></li>
-      <li><a class="trail-stop" href="#field-notes" data-section="field-notes"><span class="trail-label">08 / Field Notes</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#virtual-browser" data-section="virtual-browser"><span class="trail-label">04 / Virtual Browser</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#hands-free-mode" data-section="hands-free-mode"><span class="trail-label">05 / Hands-Free</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#setup" data-section="setup"><span class="trail-label">06 / Quick Setup</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#android-beta" data-section="android-beta"><span class="trail-label">07 / Android Beta</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#architecture" data-section="architecture"><span class="trail-label">08 / Architecture</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#field-notes" data-section="field-notes"><span class="trail-label">09 / Field Notes</span><span class="trail-tick"></span></a></li>
     </ul>
   </aside>
 
@@ -178,10 +180,10 @@
         </div>
 
         <h1>Talk to your coding agents from anywhere on your tailnet</h1>
-        <p class="epigraph">Multi-host ACP agents, E2EE Private Shell, and Hands-Free voice—with zero cloud relays.</p>
+        <p class="epigraph">Multi-host ACP agents, E2EE Private Shell, Sandboxed Virtual Browser, and Hands-Free OLED voice—with zero cloud relays.</p>
         <p class="subtitle">
-          A Tailscale-native host daemon and installable Web PWA in <strong>Rust</strong> paired with a native <strong>Android</strong>
-          Jetpack Compose client powered by <strong>Mozilla UniFFI</strong>. Steer any local
+          A Tailscale-native host daemon and installable Web PWA in <strong>Rust</strong> paired with native <strong>Android</strong>
+          (Jetpack Compose) and <strong>iOS / iPadOS</strong> (SwiftUI) clients sharing one <strong>Mozilla UniFFI</strong> core. Steer any local
           <strong>Agent Client Protocol (ACP)</strong> coding agent across your machines over private WireGuard <code>wss://</code>.
         </p>
 
@@ -222,11 +224,11 @@
             <div class="field-eyebrow">01 / Field View</div>
             <h2>See Redstart in Action</h2>
             <p class="section-lead">
-              Full parity across the Web PWA, Android phones, and tablets—from multi-host chat, E2EE Private Shell, Sandboxed Virtual Browser, and Dynamic Agent Panels to Git graphs and Hands-Free OLED voice mode. Toggle the site theme to preview both dark and light modes.
+              Full parity across the Web PWA, Android phones &amp; tablets, and native iOS / iPadOS—from multi-host chat, rendered Mermaid &amp; LaTeX, Dynamic Agent Panels, and Git graphs to E2EE Private Shell, Sandboxed Virtual Browser, and Hands-Free voice below. Toggle the site theme to preview both dark and light modes.
             </p>
           </div>
           <div class="carousel-controls" aria-label="Carousel controls">
-            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 11</span>
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 12</span>
             <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
             <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
@@ -234,20 +236,17 @@
 
         <div class="showcase-tabs" role="tablist" aria-label="Screenshot slides">
           <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-slide="0">Web · Workspace</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Private Shell</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Virtual Browser</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Web · Dynamic Panels</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Web · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Android · Hands-Free</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Android · Menu</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">Android · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">Tablet · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="10">Tablet · Git Graph</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="11">iOS · Chat</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="12">iOS · Workspace</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="13">iOS · Menu</button>
-          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="14">iPadOS · Split View</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Dynamic Panels</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">iOS · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">iOS · Workspace</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="10">iOS · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="11">iPadOS · Split View</button>
         </div>
 
         <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
@@ -257,7 +256,7 @@
                        data-index="0"
                        data-title="Web UI · 3-Pane Workspace"
                        data-desc="Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify."
-                       aria-label="1 of 15: Web UI Workspace">
+                       aria-label="1 of 12: Web UI Workspace">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -275,49 +274,9 @@
 
               <article class="carousel-slide"
                        data-index="1"
-                       data-title="Web UI · Private Shell (E2EE, Agent-Blind PTY)"
-                       data-desc="Resizable bottom-docked terminal with ephemeral P-256 ECDH + AES-256-GCM encryption, zero shell history, one-way MCP command suggestions (never auto-run), 1-click Full Screen for real TUI apps, and active-process close guard."
-                       aria-label="2 of 15: Web UI Private Shell">
-                <figure class="browser-frame">
-                  <div class="browser-chrome" aria-hidden="true">
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
-                  </div>
-                  <img class="showcase-img zoomable"
-                       src="assets/screenshots/web-private-shell.png"
-                       data-src-dark="assets/screenshots/web-private-shell.png"
-                       data-src-light="assets/screenshots/web-private-shell-light.png"
-                       alt="Redstart Web UI with bottom-docked Private Shell showing E2EE session fingerprint badge, HISTFILE=/dev/null, amber Suggested command review bar for gh auth login, and live Git changes above" />
-                </figure>
-              </article>
-
-              <article class="carousel-slide"
-                       data-index="2"
-                       data-title="Web UI · Sandboxed Virtual Browser (E2EE)"
-                       data-desc="Isolated headless Chromium viewport streamed over ephemeral P-256 ECDH + AES-256-GCM encryption with live Take Control, Pause, and Hand Back controls—never touching your physical display or personal browser profile."
-                       aria-label="3 of 15: Web UI Sandboxed Virtual Browser">
-                <figure class="browser-frame">
-                  <div class="browser-chrome" aria-hidden="true">
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-dot"></span>
-                    <span class="browser-url">https://devbox.tailnet.ts.net:8444</span>
-                  </div>
-                  <img class="showcase-img zoomable"
-                       src="assets/screenshots/web-virtual-browser.png"
-                       data-src-dark="assets/screenshots/web-virtual-browser.png"
-                       data-src-light="assets/screenshots/web-virtual-browser-light.png"
-                       alt="Redstart Web UI with bottom-docked Sandboxed Virtual Browser showing E2EE session fingerprint badge, You are in control pill, Pause and Hand Back controls, and a live local web app preview inside the isolated browser" />
-                </figure>
-              </article>
-
-              <article class="carousel-slide"
-                       data-index="3"
                        data-title="Web UI · Dynamic Agent Panels"
-                       data-desc="Agent-authored declarative panels pinned via upsert_panel—live KPI sparklines, coverage meters, interactive checklists, and suggested-command buttons synced in real time across Web and Android with zero raw HTML injection."
-                       aria-label="4 of 15: Web UI Dynamic Agent Panels">
+                       data-desc="Agent-authored declarative panels pinned via upsert_panel—live KPI sparklines, coverage meters, interactive checklists, and suggested-command buttons synced in real time across Web, Android, and iOS with zero raw HTML injection."
+                       aria-label="2 of 12: Web UI Dynamic Agent Panels">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -334,10 +293,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="4"
+                       data-index="2"
                        data-title="Web UI · SVG Git Commit Graph"
                        data-desc="Server-rendered parallel branch rails and merge nodes alongside the interactive plan progress tracker, adapting automatically to dark and light themes."
-                       aria-label="5 of 15: Web UI Git Commit Graph">
+                       aria-label="3 of 12: Web UI Git Commit Graph">
                 <figure class="browser-frame">
                   <div class="browser-chrome" aria-hidden="true">
                     <span class="browser-dot"></span>
@@ -354,10 +313,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="5"
+                       data-index="3"
                        data-title="Android · Mobile TUI &amp; Push-to-Talk"
                        data-desc="Bottom-anchored Jetpack Compose chat with grouped tool runs, syntax-highlighted code cards, plan &amp; model chips, and one-thumb Push-to-Talk."
-                       aria-label="6 of 15: Android Chat and Push-to-Talk">
+                       aria-label="4 of 12: Android Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -382,36 +341,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="6"
-                       data-title="Android · Hands-Free Mode"
-                       data-desc="Stillness-first OLED voice cockpit with Bluetooth media auto-pause/resume, echo-cancelled barge-in, subtle earcons, and spoken permissions."
-                       aria-label="7 of 15: Android Hands-Free Mode">
-                <div class="mobile-spotlight">
-                  <div class="phone-frame">
-                    <img class="zoomable"
-                         src="assets/screenshots/android-hands-free.png"
-                         alt="Redstart Android Hands-Free Mode showing a calm obsidian OLED screen, restrained flame-orange silk waveform while speaking, quiet inline Speaking label, and low-glare voice controls" />
-                  </div>
-                  <div class="spotlight-copy">
-                    <span class="spotlight-badge">Android · Zero-Tap Voice</span>
-                    <h3>Hands-Free Mode</h3>
-                    <p>
-                      Swipe up from the mic button for a quiet, stillness-first OLED voice cockpit—no chat transcripts or harsh glare.
-                    </p>
-                    <ul class="spotlight-list">
-                      <li><strong>Echo-cancelled barge-in</strong> pauses TTS and cancels streaming turns the moment you start speaking.</li>
-                      <li><strong>Bluetooth car-stereo aware</strong> automatically pauses background music or podcasts on entry and resumes when you exit.</li>
-                      <li><strong>Spoken permissions &amp; elicitations</strong> resolve approve/deny prompts by voice while pausing safely on sensitive forms.</li>
-                    </ul>
-                  </div>
-                </div>
-              </article>
-
-              <article class="carousel-slide"
-                       data-index="7"
+                       data-index="4"
                        data-title="Android · Unified Multi-Host Menu"
                        data-desc="All-hosts recents across your tailnet, smart + New launcher, Live &amp; Pinned filters, full-text SQLite FTS5 search, and a Hosts / MCP / Tasks / Prefs dock."
-                       aria-label="8 of 15: Android Unified Multi-Host Menu">
+                       aria-label="5 of 12: Android Unified Multi-Host Menu">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -436,10 +369,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="8"
+                       data-index="5"
                        data-title="Android · Workspace Inspector &amp; Git Graph"
                        data-desc="Native multi-branch Git commit rail graph, working tree diffs, file browser, and live workstation CPU/RAM/GPU telemetry."
-                       aria-label="9 of 15: Android Workspace and Git Graph">
+                       aria-label="6 of 12: Android Workspace and Git Graph">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -464,10 +397,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="9"
+                       data-index="6"
                        data-title="Android Tablet · Widescreen Chat &amp; Diagrams"
                        data-desc="Full-width landscape Jetpack Compose layout with horizontal Mermaid flowcharts, inline LaTeX math callouts, and an expanded status strip."
-                       aria-label="10 of 15: Android Tablet Chat and Mermaid Diagrams">
+                       aria-label="7 of 12: Android Tablet Chat and Mermaid Diagrams">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-chat.png"
@@ -478,10 +411,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="10"
+                       data-index="7"
                        data-title="Android Tablet · Workspace &amp; Git Graph"
                        data-desc="Centered Material 3 workspace sheet on 10-inch tablets with multi-branch Git commit rails, file diffs, and host stats."
-                       aria-label="11 of 15: Android Tablet Workspace and Git Graph">
+                       aria-label="8 of 12: Android Tablet Workspace and Git Graph">
                 <figure class="tablet-frame">
                   <img class="showcase-img zoomable"
                        src="assets/screenshots/android-tablet-history.png"
@@ -492,27 +425,27 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="11"
-                       data-title="iOS · SwiftUI Chat &amp; Push-to-Talk"
-                       data-desc="Native SwiftUI chat timeline powered by redstart-core via UniFFI with Literata serif prose, Monaspace Neon code blocks, Plan tracker, Photos/Files attachments, and on-device Push-to-Talk."
-                       aria-label="12 of 15: iOS Chat and Push-to-Talk">
+                       data-index="8"
+                       data-title="iOS · SwiftUI Chat, Mermaid &amp; Push-to-Talk"
+                       data-desc="Native SwiftUI chat timeline powered by redstart-core via UniFFI with rendered Mermaid flowcharts, grouped tool-run pills, inline LaTeX math, Literata prose, and on-device Push-to-Talk."
+                       aria-label="9 of 12: iOS Chat and Push-to-Talk">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
                          src="assets/screenshots/ios-chat.png"
                          data-src-dark="assets/screenshots/ios-chat.png"
                          data-src-light="assets/screenshots/ios-chat-light.png"
-                         alt="Redstart iOS chat view on iPhone showing Plan progress, tool cards, Monaspace Neon code block, Tip callout, model chips, attachments, and Push-to-Talk mic" />
+                         alt="Redstart iOS chat view on iPhone showing grouped tool-run pills, rendered Mermaid flowchart, Plan progress, model chips, attachments, and Push-to-Talk mic" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">iOS · SwiftUI + UniFFI</span>
-                    <h3>Native iOS Chat &amp; Push-to-Talk</h3>
+                    <h3>Native iOS Chat, Mermaid &amp; Voice</h3>
                     <p>
                       Built directly on the shared Rust <code>redstart-core</code> XCFramework for crisp Obsidian &amp; Alabaster parity on iPhone.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Topbar fleet controls</strong> for Needs Attention Inbox, Agent Hub, Context &amp; Account Quotas, and Workspace Inspector.</li>
-                      <li><strong>Rich Markdown &amp; tool cards</strong> with vendored Inter, Literata, and Monaspace Neon typography.</li>
+                      <li><strong>Grouped tool-run pills &amp; rendered Mermaid</strong> with inline LaTeX math, Monaspace Neon code blocks, and Plan tracking.</li>
+                      <li><strong>Topbar fleet controls</strong> for Needs Attention Inbox, Agent Hub, Context &amp; Account Quotas, Hands-Free OLED Cockpit, and Workspace Inspector.</li>
                       <li><strong>On-device Push-to-Talk &amp; attachments</strong> with hold-to-talk, slide-left hands-free lock, PhotosPicker, and file imports.</li>
                     </ul>
                   </div>
@@ -520,10 +453,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="12"
+                       data-index="9"
                        data-title="iOS · Workspace &amp; Git Inspector"
-                       data-desc="3-tab Changes / Files / History inspector with Staged, Unstaged, and Untracked actions, Commit, Sync, Stash, plus quick-launch Private Shell, Virtual Browser, Panels, and Schedules."
-                       aria-label="13 of 15: iOS Workspace and Git Inspector">
+                       data-desc="3-tab Changes / Files / History inspector with connected multi-branch Git commit graph rails, Commit, Sync, Stash, plus quick-launch Private Shell, Virtual Browser, Panels, and Schedules."
+                       aria-label="10 of 12: iOS Workspace and Git Inspector">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -539,7 +472,7 @@
                       Review diffs, commit, stash, sync branches, or jump straight into your host terminal or sandboxed browser from one sheet.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Stage, Unstage, Discard &amp; Commit</strong> with Monaspace Neon syntax-highlighted diffs and commit history checkpoints.</li>
+                      <li><strong>Stage, Unstage, Discard &amp; Commit</strong> with Monaspace Neon syntax-highlighted diffs and connected Git commit graph rails.</li>
                       <li><strong>E2EE Private Shell &amp; Virtual Browser</strong> streamed over P-256 ECDH + AES-256-GCM with Take Control and Hand Back.</li>
                       <li><strong>Dynamic Agent Panels &amp; Scheduled Tasks</strong> synced live across your fleet.</li>
                     </ul>
@@ -548,10 +481,10 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="13"
+                       data-index="10"
                        data-title="iOS · Unified Multi-Host Menu"
                        data-desc="Recent / All / Pinned sessions across tailnet hosts and ACP agents with full-text search, Fleet Hosts health, Scheduled Tasks, and Keychain-backed QR pairing."
-                       aria-label="14 of 15: iOS Unified Multi-Host Menu">
+                       aria-label="11 of 12: iOS Unified Multi-Host Menu">
                 <div class="mobile-spotlight">
                   <div class="phone-frame">
                     <img class="zoomable"
@@ -576,17 +509,17 @@
               </article>
 
               <article class="carousel-slide"
-                       data-index="14"
+                       data-index="11"
                        data-title="iPadOS · Adaptive Split-View Workspace"
-                       data-desc="Universal SwiftUI NavigationSplitView pairing the unified multi-host sidebar with the full chat timeline, Rust code blocks, tool runs, and Plan tracker on iPad."
-                       aria-label="15 of 15: iPadOS Adaptive Split-View Workspace">
+                       data-desc="Universal SwiftUI NavigationSplitView pairing the unified multi-host sidebar with grouped tool pills, rendered Mermaid diagrams, inline math callouts, and Monaspace Neon code on iPad."
+                       aria-label="12 of 12: iPadOS Adaptive Split-View Workspace">
                 <div class="mobile-spotlight mobile-spotlight--ipad">
                   <div class="phone-frame ipad-frame">
                     <img class="zoomable"
                          src="assets/screenshots/ipad-chat.png"
                          data-src-dark="assets/screenshots/ipad-chat.png"
                          data-src-light="assets/screenshots/ipad-chat-light.png"
-                         alt="Redstart iPadOS split-view layout on iPad Pro showing the unified sidebar alongside the live chat timeline with tool cards, syntax-highlighted Rust code, Mermaid diagram, Tip callout, and composer" />
+                         alt="Redstart iPadOS split-view layout on iPad Pro showing the unified sidebar alongside the live chat timeline with grouped tool pills, syntax-highlighted Rust code, rendered Mermaid flowchart, Tip callout with inline math, and composer" />
                   </div>
                   <div class="spotlight-copy">
                     <span class="spotlight-badge">iPadOS · Universal SwiftUI</span>
@@ -595,9 +528,9 @@
                       One universal binary adapts seamlessly from iPhone to iPad Pro with persistent side-by-side navigation and wide code readability.
                     </p>
                     <ul class="spotlight-list">
-                      <li><strong>Side-by-side sidebar &amp; timeline</strong> keeps all hosts, agents, and live turns one tap away.</li>
+                      <li><strong>Side-by-side sidebar &amp; timeline</strong> keeps all hosts, agents, rendered diagrams, and live turns one tap away.</li>
                       <li><strong>Full toolbar parity</strong> with Needs Attention badges, Agent Hub counter, Context &amp; Quota meter, and Workspace Inspector.</li>
-                      <li><strong>Automatic dark &amp; light studio themes</strong> with hardware keyboard and voice dictation support.</li>
+                      <li><strong>Automatic dark &amp; light studio themes</strong> with hardware keyboard, Push-to-Talk, and Hands-Free OLED voice support.</li>
                     </ul>
                   </div>
                 </div>
@@ -620,15 +553,12 @@
               <span class="coverflow-tick" data-slide="9"></span>
               <span class="coverflow-tick" data-slide="10"></span>
               <span class="coverflow-tick" data-slide="11"></span>
-              <span class="coverflow-tick" data-slide="12"></span>
-              <span class="coverflow-tick" data-slide="13"></span>
-              <span class="coverflow-tick" data-slide="14"></span>
             </div>
             <input id="coverflow-scrubber"
                    class="coverflow-scrubber"
                    type="range"
                    min="0"
-                   max="14"
+                   max="11"
                    step="0.01"
                    value="0"
                    aria-label="Scrub through Redstart screenshots" />
@@ -673,7 +603,7 @@
             <h3>Private Shell (Encrypted PTY)</h3>
             <p>
               Drop into a real workstation shell encrypted with ephemeral P-256 ECDH + AES-256-GCM over <code>/ws/pty</code>.
-              Zero shell history, invisible to agents, supports full-screen TUI apps (<code>omp</code>, <code>vim</code>, <code>htop</code>), and ships on both Web and Android.
+              Zero shell history, invisible to agents, supports full-screen TUI apps (<code>omp</code>, <code>vim</code>, <code>htop</code>), and ships on Web, Android, and iOS.
             </p>
           </article>
 
@@ -740,10 +670,10 @@
               </span>
               <span class="highlight-tag">Rust Core &middot; UniFFI</span>
             </div>
-            <h3>Shared Rust Core for Web &amp; Android</h3>
+            <h3>Shared Rust Core for Web, Android &amp; iOS</h3>
             <p>
-              <code>redstart-core</code> owns async <code>rustls</code> WebSockets, ACP framing, SQLite FTS5 search, and E2EE PTY
-              emulation—compiled as a 16 KB page-size compliant Android library alongside the zero-Node Web PWA.
+              <code>redstart-core</code> owns async <code>rustls</code> WebSockets, ACP framing, SQLite FTS5 search, E2EE PTY,
+              and Virtual Browser streaming—compiled as a 16 KB Android <code>.so</code> and Apple Silicon iOS/iPadOS <code>XCFramework</code> alongside the zero-Node Web PWA.
             </p>
           </article>
         </div>
@@ -765,47 +695,83 @@
             <h2>Private Shell: Secrets &amp; Full TUIs Without Exposing Them to the Agent</h2>
             <p class="section-lead">
               Need to run <code>gh auth login</code>, <code>sudo</code>, <code>ssh</code>, or launch a full interactive TUI like
-              <code>omp</code> or <code>vim</code> from your browser or phone? Open Private Shell right inside Redstart—encrypted
-              end-to-end between your client and host with zero agent visibility.
+              <code>omp</code> or <code>vim</code> from your browser, Android phone, or iPhone? Open Private Shell right inside
+              Redstart—encrypted end-to-end between your client and host with zero agent visibility.
             </p>
             <ul class="spotlight-list">
               <li><strong>Ephemeral P-256 ECDH + AES-256-GCM:</strong> every connection derives fresh keys over <code>/ws/pty</code> (with a live <code>E2EE XXXX-XXXX</code> fingerprint badge) and wipes scrollback on close—never logged to SQLite, ACP transcripts, or shell history (<code>HISTFILE=/dev/null</code>).</li>
               <li><strong>One-way agent handoff (never auto-run):</strong> agents can propose a sensitive command via the <code>suggest_terminal_command</code> MCP tool, surfacing an amber Review bar where you explicitly tap <strong>Insert</strong> or <strong>Run</strong> while output stays strictly invisible to the agent.</li>
-              <li><strong>Docked pane, Full Screen &amp; background Hide:</strong> resize the bottom VS Code-style pane, pop into 1-click Full Screen for full-color TUI apps, or hide it while keeping active jobs running—with a close confirmation guard whenever a foreground process is active and graceful <code>SIGHUP &rarr; SIGKILL</code> cleanup.</li>
-              <li><strong>Hardened on mobile too:</strong> Android shares the exact same Rust E2EE + <code>vt100</code> core with <code>FLAG_SECURE</code> screenshot blocking, no-learning IME (no keyboard history/suggestions), and an Esc / Tab / Ctrl / Arrows toolbar.</li>
+              <li><strong>Docked pane, Full Screen &amp; persistent host tabs:</strong> resize the bottom VS Code-style pane on Web, pop into 1-click Full Screen for full-color TUI apps, or switch between persistent/temporary tabs across Web, Android, and iOS.</li>
+              <li><strong>Hardened on Android &amp; iOS:</strong> both mobile apps share the exact same Rust E2EE + <code>vt100</code> core with Monaspace Neon rendering, extra-key toolbars (<code>Ctrl</code> latch, <code>Esc</code>, <code>Tab</code>, arrows), and Android <code>FLAG_SECURE</code> screenshot blocking.</li>
             </ul>
           </div>
-          <div class="private-shell-shots">
-            <figure class="private-shell-shot-card">
-              <div class="browser-frame">
-                <div class="browser-chrome" aria-hidden="true">
-                  <span class="browser-dot"></span>
-                  <span class="browser-dot"></span>
-                  <span class="browser-dot"></span>
-                  <span class="browser-url">Private Shell &middot; Docked Bottom Pane</span>
-                </div>
-                <img class="showcase-img zoomable"
-                     src="assets/screenshots/web-private-shell.png"
-                     data-src-dark="assets/screenshots/web-private-shell.png"
-                     data-src-light="assets/screenshots/web-private-shell-light.png"
-                     alt="Redstart bottom-docked Private Shell showing E2EE badge, HISTFILE=/dev/null, and amber Suggested command review bar for gh auth login" />
+          <div class="spotlight-stage" data-platform-switcher>
+            <div class="platform-tabs" role="tablist" aria-label="Private Shell platform previews">
+              <button type="button" class="platform-tab active" role="tab" aria-selected="true" data-platform-tab="web">Web</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="android">Android</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="ios">iOS</button>
+            </div>
+
+            <div class="platform-panel is-active" data-platform-panel="web" role="tabpanel">
+              <div class="private-shell-shots">
+                <figure class="private-shell-shot-card">
+                  <div class="browser-frame">
+                    <div class="browser-chrome" aria-hidden="true">
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-url">Private Shell &middot; Docked Bottom Pane</span>
+                    </div>
+                    <img class="showcase-img zoomable"
+                         src="assets/screenshots/web-private-shell.png"
+                         data-src-dark="assets/screenshots/web-private-shell.png"
+                         data-src-light="assets/screenshots/web-private-shell-light.png"
+                         alt="Redstart Web UI bottom-docked Private Shell showing E2EE badge, HISTFILE=/dev/null, and amber Suggested command review bar for gh auth login" />
+                  </div>
+                  <figcaption>Web PWA &middot; Docked E2EE pane with zero shell history &amp; Suggested Command review</figcaption>
+                </figure>
+                <figure class="private-shell-shot-card">
+                  <div class="browser-frame">
+                    <div class="browser-chrome" aria-hidden="true">
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-url">Private Shell &middot; Full-Screen Interactive TUI</span>
+                    </div>
+                    <img class="showcase-img zoomable"
+                         src="assets/screenshots/web-private-shell-tui.png"
+                         alt="Redstart Private Shell maximized to full screen running the omp terminal UI with Connected · omp status badge" />
+                  </div>
+                  <figcaption>Web PWA &middot; Full-screen TUI mode with live foreground process tracking &amp; close guard</figcaption>
+                </figure>
               </div>
-              <figcaption>Bottom-docked E2EE pane &middot; Zero shell history &amp; one-way Suggested Command review</figcaption>
-            </figure>
-            <figure class="private-shell-shot-card">
-              <div class="browser-frame">
-                <div class="browser-chrome" aria-hidden="true">
-                  <span class="browser-dot"></span>
-                  <span class="browser-dot"></span>
-                  <span class="browser-dot"></span>
-                  <span class="browser-url">Private Shell &middot; Full-Screen Interactive TUI</span>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="android" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/android-private-shell.png"
+                       data-src-dark="assets/screenshots/android-private-shell.png"
+                       data-src-light="assets/screenshots/android-private-shell-light.png"
+                       alt="Redstart Android Private Shell showing E2EE fingerprint badge, HISTFILE=/dev/null, git status output, and mobile Esc/Tab/Ctrl/Arrows extra-key bar" />
                 </div>
-                <img class="showcase-img zoomable"
-                     src="assets/screenshots/web-private-shell-tui.png"
-                     alt="Redstart Private Shell maximized to full screen running the omp terminal UI with Connected · omp status badge" />
-              </div>
-              <figcaption>Full-screen mode &middot; Live <code>Connected &middot; omp</code> foreground process tracking &amp; close guard</figcaption>
-            </figure>
+                <figcaption>Android &middot; E2EE VT100 terminal with <code>FLAG_SECURE</code> protection &amp; extra-key bar</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="ios" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/ios-private-shell.png"
+                       data-src-dark="assets/screenshots/ios-private-shell.png"
+                       data-src-light="assets/screenshots/ios-private-shell-light.png"
+                       alt="Redstart iOS Private Shell showing E2EE Connected fingerprint badge, HISTFILE=/dev/null, git status output in Monaspace Neon, and Ctrl/Esc/Tab/Arrows toolbar" />
+                </div>
+                <figcaption>iOS &middot; SwiftUI + <code>RedstartPtyClient</code> with Monaspace Neon &amp; persistent host tabs</figcaption>
+              </figure>
+            </div>
           </div>
         </div>
       </div>
@@ -818,41 +784,75 @@
       </svg>
     </div>
 
-    <section id="hands-free-mode" class="section" data-track-section="hands-free-mode">
+    <section id="virtual-browser" class="section" data-track-section="virtual-browser">
       <div class="container">
-        <div class="hands-free-showcase">
-          <div class="hands-free-copy">
-            <div class="field-eyebrow">04 / Hands-Free Voice</div>
-            <h2>Hands-Free Mode</h2>
+        <div class="virtual-browser-showcase">
+          <div class="virtual-browser-copy">
+            <div class="field-eyebrow">04 / Virtual Browser</div>
+            <h2>Sandboxed Virtual Browser: Live Agent Web Views &amp; 1-Tap Takeover</h2>
             <p class="section-lead">
-              Keep brainstorming, kicking off builds, or reviewing status updates while driving or walking—without reading
-              a screen or tapping between turns. Swipe up from the mic button to enter a full-screen OLED voice cockpit
-              tinted to your active agent&rsquo;s palette.
+              Let your coding agents inspect local dev servers, verify UI changes, or run browser workflows inside an
+              isolated headless Chromium session—streamed end-to-end encrypted to Web, Android, and iOS without ever
+              touching your physical monitor or personal browser profile.
             </p>
             <ul class="spotlight-list">
-              <li><strong>Acoustic-echo-cancelled voice barge-in:</strong> start speaking while the agent talks or streams to immediately pause TTS, cancel the active turn, and capture your new prompt.</li>
-              <li><strong>Bluetooth &amp; car-stereo audio focus:</strong> cleanly pauses background music or podcasts when you enter Hands-Free Mode and resumes playback when you exit.</li>
-              <li><strong>Stillness-first OLED horizon &amp; gentle earcons:</strong> rests completely flat during quiet listening (0 fps idle) and flows softly only when speaking or hearing your voice, paired with click-free audio cues.</li>
-              <li><strong>Spoken permissions &amp; elicitations:</strong> resolves approve/deny and single-choice prompts aloud while safely pausing on URL, multi-field, or sensitive credential forms.</li>
+              <li><strong>Isolated headless Chromium sandbox:</strong> each virtual display runs in an ephemeral profile on your workstation and streams frames over <code>/ws/vdisplay</code> encrypted with ephemeral P-256 ECDH + AES-256-GCM.</li>
+              <li><strong>Live Take Control, Pause &amp; Hand Back:</strong> watch the agent&rsquo;s animated reticle click and navigate in real time, then tap <strong>Take Control</strong> to sign in, complete a CAPTCHA, or inspect a local <code>127.0.0.1</code> preview before handing control right back.</li>
+              <li><strong>Cross-device takeover notifications:</strong> agents can call <code>desktop_request_human_takeover</code> to ping your browser or phone with a 1-tap jump directly into the waiting display.</li>
+              <li><strong>Full touch, scroll &amp; keyboard input on mobile:</strong> navigate URLs, tap coordinates, scroll viewports, and type text straight from Android or iPhone/iPad.</li>
             </ul>
           </div>
-          <div class="hands-free-phones">
-            <figure class="hands-free-phone-card">
-              <div class="phone-frame">
-                <img class="zoomable"
-                     src="assets/screenshots/android-hands-free.png"
-                     alt="Redstart Hands-Free Mode in Speaking state with a calm flame-orange edge-faded ribbon on a dark OLED canvas" />
-              </div>
-              <figcaption>Speaking &middot; Calm flowing ribbon</figcaption>
-            </figure>
-            <figure class="hands-free-phone-card">
-              <div class="phone-frame">
-                <img class="zoomable"
-                     src="assets/screenshots/android-hands-free-listening.png"
-                     alt="Redstart Hands-Free Mode in quiet Listening state themed to Qwen Code violet with a motionless horizon line" />
-              </div>
-              <figcaption>Listening &middot; Still horizon (Qwen Code)</figcaption>
-            </figure>
+          <div class="spotlight-stage" data-platform-switcher>
+            <div class="platform-tabs" role="tablist" aria-label="Virtual Browser platform previews">
+              <button type="button" class="platform-tab active" role="tab" aria-selected="true" data-platform-tab="web">Web</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="android">Android</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="ios">iOS</button>
+            </div>
+
+            <div class="platform-panel is-active" data-platform-panel="web" role="tabpanel">
+              <figure class="private-shell-shot-card">
+                <div class="browser-frame">
+                  <div class="browser-chrome" aria-hidden="true">
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-url">Virtual Browser &middot; Sandboxed E2EE Viewport</span>
+                  </div>
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/web-virtual-browser.png"
+                       data-src-dark="assets/screenshots/web-virtual-browser.png"
+                       data-src-light="assets/screenshots/web-virtual-browser-light.png"
+                       alt="Redstart Web UI with bottom-docked Sandboxed Virtual Browser showing E2EE fingerprint badge, You are in control pill, Pause and Hand Back controls, and a live local web app preview" />
+                </div>
+                <figcaption>Web PWA &middot; Docked E2EE Chromium stream with <code>You are in control</code>, Pause &amp; Hand Back</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="android" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/android-virtual-browser.png"
+                       data-src-dark="assets/screenshots/android-virtual-browser.png"
+                       data-src-light="assets/screenshots/android-virtual-browser-light.png"
+                       alt="Redstart Android Sandboxed Virtual Browser streaming the beacon-api Rate Limiter Inspector dashboard over E2EE with You are in control badge and Hand Back controls" />
+                </div>
+                <figcaption>Android &middot; Touch-enabled E2EE Chromium stream with 1-tap Take Control &amp; Hand Back</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="ios" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/ios-virtual-browser.png"
+                       data-src-dark="assets/screenshots/ios-virtual-browser.png"
+                       data-src-light="assets/screenshots/ios-virtual-browser-light.png"
+                       alt="Redstart iOS Sandboxed Virtual Browser showing E2EE fingerprint shield, You are in control pill, URL bar, live beacon-api Rate Limiter Inspector frame, and Hand Back, Pause, and Keys bar" />
+                </div>
+                <figcaption>iOS &middot; SwiftUI + <code>RedstartVirtualDisplayClient</code> with E2EE shield &amp; live arbitration</figcaption>
+              </figure>
+            </div>
           </div>
         </div>
       </div>
@@ -860,15 +860,92 @@
 
     <div class="horizon-divider" aria-hidden="true">
       <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
-        <path d="M0 26 L0 16 C340 6 680 22 1040 10 C1230 4 1360 16 1440 12 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 26 L0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="hands-free-mode" class="section section-alt" data-track-section="hands-free-mode">
+      <div class="container">
+        <div class="hands-free-showcase">
+          <div class="hands-free-copy">
+            <div class="field-eyebrow">05 / Hands-Free Voice</div>
+            <h2>Hands-Free OLED Voice Cockpit</h2>
+            <p class="section-lead">
+              Keep brainstorming, kicking off builds, or reviewing status updates while driving or walking—without reading
+              a screen or tapping between turns. Enter a full-screen OLED voice cockpit on <strong>Android</strong> or
+              <strong>iOS / iPadOS</strong> tinted to your active agent&rsquo;s palette.
+            </p>
+            <ul class="spotlight-list">
+              <li><strong>Instant barge-in &amp; mid-turn steering:</strong> start speaking (Android echo-cancelled barge-in) or tap anywhere on the OLED canvas to immediately stop TTS, cancel or steer the active turn, and capture your next prompt.</li>
+              <li><strong>Bluetooth &amp; car-stereo audio routing:</strong> cleanly pauses or ducks background music and podcasts on entry, routes through car Bluetooth HFP/A2DP or speakerphone, and restores audio on exit.</li>
+              <li><strong>Stillness-first OLED horizon:</strong> stays completely flat during quiet listening (0 fps idle) and flows softly only when speaking or hearing your voice, paired with automatic screen wake-lock hygiene.</li>
+              <li><strong>Security-hardened spoken permissions &amp; elicitations:</strong> resolves approve/deny and single-choice prompts aloud while strictly isolating sensitive credentials, URLs, and multi-field forms as screen-only.</li>
+            </ul>
+          </div>
+          <div class="spotlight-stage" data-platform-switcher>
+            <div class="platform-tabs" role="tablist" aria-label="Hands-Free platform previews">
+              <button type="button" class="platform-tab active" role="tab" aria-selected="true" data-platform-tab="android">Android</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="ios">iOS</button>
+            </div>
+
+            <div class="platform-panel is-active" data-platform-panel="android" role="tabpanel">
+              <div class="hands-free-phones">
+                <figure class="hands-free-phone-card">
+                  <div class="phone-frame">
+                    <img class="zoomable"
+                         src="assets/screenshots/android-hands-free.png"
+                         alt="Redstart Android Hands-Free Mode in Speaking state with a calm flame-orange edge-faded ribbon on a dark OLED canvas" />
+                  </div>
+                  <figcaption>Android &middot; Speaking (Ember ribbon)</figcaption>
+                </figure>
+                <figure class="hands-free-phone-card">
+                  <div class="phone-frame">
+                    <img class="zoomable"
+                         src="assets/screenshots/android-hands-free-listening.png"
+                         alt="Redstart Android Hands-Free Mode in quiet Listening state themed to Qwen Code violet with a motionless horizon line" />
+                  </div>
+                  <figcaption>Android &middot; Listening (Qwen Code)</figcaption>
+                </figure>
+              </div>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="ios" role="tabpanel" hidden>
+              <div class="hands-free-phones">
+                <figure class="hands-free-phone-card">
+                  <div class="phone-frame">
+                    <img class="zoomable"
+                         src="assets/screenshots/ios-hands-free.png"
+                         alt="Redstart iOS Hands-Free OLED Voice Cockpit in Speaking state with a glowing dual-harmonic silk waveform on pure OLED black" />
+                  </div>
+                  <figcaption>iOS &middot; Speaking (OLED silk ribbon)</figcaption>
+                </figure>
+                <figure class="hands-free-phone-card">
+                  <div class="phone-frame">
+                    <img class="zoomable"
+                         src="assets/screenshots/ios-hands-free-listening.png"
+                         alt="Redstart iOS Hands-Free OLED Voice Cockpit in quiet Listening state themed to Qwen Code violet with a still horizon line" />
+                  </div>
+                  <figcaption>iOS &middot; Listening (Qwen Code)</figcaption>
+                </figure>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 16 C340 6 680 22 1040 10 C1230 4 1360 16 1440 12 L1440 26 Z" fill="var(--bg)" />
         <path d="M0 16 C340 6 680 22 1040 10 C1230 4 1360 16 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
       </svg>
     </div>
 
-    <section id="setup" class="section section-alt" data-track-section="setup">
+    <section id="setup" class="section" data-track-section="setup">
       <div class="container">
         <div class="setup-head">
-          <div class="field-eyebrow">05 / Quick Setup</div>
+          <div class="field-eyebrow">06 / Quick Setup</div>
           <h2>Set Up Redstart in 3 Easy Steps</h2>
           <p class="section-lead">
             From a fresh workstation to steering your local coding agents from your phone in under a minute.
@@ -980,18 +1057,18 @@
       </div>
     </section>
 
-    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+    <div class="horizon-divider" aria-hidden="true">
       <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
-        <path d="M0 26 L0 12 C340 22 680 4 1020 16 C1220 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 26 L0 12 C340 22 680 4 1020 16 C1220 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
         <path d="M0 12 C340 22 680 4 1020 16 C1220 22 1350 10 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
       </svg>
     </div>
 
-    <section id="android-beta" class="section" data-track-section="android-beta">
+    <section id="android-beta" class="section section-alt" data-track-section="android-beta">
       <div class="container">
         <div class="beta-card">
           <div class="beta-head">
-            <div class="field-eyebrow">06 / Android Beta</div>
+            <div class="field-eyebrow">07 / Android Beta</div>
             <h2>Join the Android Closed Beta</h2>
             <p class="section-lead">
               Redstart for Android (<code>cc.westness.redstart</code>) is in Google Play closed testing.
@@ -1054,44 +1131,44 @@
       </div>
     </section>
 
-    <div class="horizon-divider" aria-hidden="true">
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
       <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
-        <path d="M0 26 L0 16 C310 6 620 22 960 10 C1190 4 1340 16 1440 12 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 26 L0 16 C310 6 620 22 960 10 C1190 4 1340 16 1440 12 L1440 26 Z" fill="var(--bg)" />
         <path d="M0 16 C310 6 620 22 960 10 C1190 4 1340 16 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
       </svg>
     </div>
 
-    <section id="architecture" class="section section-alt" data-track-section="architecture">
+    <section id="architecture" class="section" data-track-section="architecture">
       <div class="container">
-        <div class="field-eyebrow">07 / Architecture</div>
+        <div class="field-eyebrow">08 / Architecture</div>
         <h2>Architecture</h2>
         <p class="section-lead">
-          Shared Rust crates own the wire protocol, E2EE PTY emulation, and host daemon so every client stays thin and consistent.
+          Shared Rust crates own the wire protocol, E2EE PTY &amp; Virtual Browser clients, and host daemon so every platform stays thin and consistent.
         </p>
-        <pre class="code-block"><code>Android Jetpack Compose UI &amp; Installable Web PWA (Hands-Free Voice + Private Shell + Studio UI)
-        │  Mozilla UniFFI (16 KB aligned .so) / HTTPS + WebSocket
+        <pre class="code-block"><code>Android (Jetpack Compose) &middot; iOS / iPadOS (SwiftUI) &middot; Installable Web PWA
+        │  Mozilla UniFFI (16 KB .so &amp; XCFramework) / HTTPS + WebSocket
         ▼
-redstart-core (Rust async rustls WebSocket + ACP client + vt100 &amp; P-256/AES-GCM PTY core)
-        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp &amp; /ws/pty  (Tailscale Serve TLS + Whois Auth)
+redstart-core (Rust async rustls WebSocket + ACP client + vt100 PTY &amp; E2EE Virtual Display)
+        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp, /ws/pty &amp; /ws/vdisplay (Tailscale Serve TLS)
         ▼
-redstart-server (Axum + Tokio supervisor, E2EE Agent-Blind PTY, SQLite FTS5, Durable DAGs,
-                 Remote-Agent Tunnel &amp; Handoff, Shared MCP Hub, Teleport &amp; Matrix)
-        │  JSON-RPC 2.0 over stdio (ACP)  /  Zero-History Native PTY (Private Shell)
+redstart-server (Axum + Tokio supervisor, E2EE Agent-Blind PTY, Sandboxed Virtual Browser,
+                 SQLite FTS5, Durable DAGs, Remote-Agent Tunnel, Shared MCP Hub, Teleport &amp; Matrix)
+        │  JSON-RPC 2.0 over stdio (ACP)  /  Zero-History Native PTY  /  Headless Chromium CDP
         ▼
 Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &amp; Local Shell</code></pre>
       </div>
     </section>
 
-    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+    <div class="horizon-divider" aria-hidden="true">
       <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
-        <path d="M0 26 L0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 26 L0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
         <path d="M0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
       </svg>
     </div>
 
-    <section id="field-notes" class="section" data-track-section="field-notes">
+    <section id="field-notes" class="section section-alt" data-track-section="field-notes">
       <div class="container">
-        <div class="field-eyebrow">08 / Field Notes</div>
+        <div class="field-eyebrow">09 / Field Notes</div>
         <h2>Why &ldquo;Redstart&rdquo;?</h2>
         <div class="field-plate">
           <div class="field-plate-bar">
@@ -1117,7 +1194,7 @@ Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &
           <div class="field-plate-specs">
             <div class="field-spec">
               <span class="field-spec-label">Range</span>
-              <span class="field-spec-value">Linux, macOS, Windows &amp; Android</span>
+              <span class="field-spec-value">Linux, macOS, Windows, Android &amp; iOS/iPadOS</span>
             </div>
             <div class="field-spec">
               <span class="field-spec-label">Habitat</span>
@@ -1135,7 +1212,7 @@ Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>MIT Licensed &middot; Built with Rust, UniFFI &amp; Jetpack Compose &middot; by <a href="https://westness.cc">Brad Westness</a></span>
+      <span>MIT Licensed &middot; Built with Rust, UniFFI, Jetpack Compose &amp; SwiftUI &middot; by <a href="https://westness.cc">Brad Westness</a></span>
       <span>
         <a href="demos.html">Demos</a> &middot;
         <a href="api/">Rust Docs</a> &middot;
