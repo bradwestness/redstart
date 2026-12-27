@@ -222,11 +222,11 @@ final class HandsFreeCockpitTests: XCTestCase {
                     description: nil,
                     fieldType: "enum",
                     required: true,
-                    defaultValue: nil,
                     options: [
                         ElicitationOptionInfo(value: "cargo", label: "Cargo Test (Recommended)", description: nil),
                         ElicitationOptionInfo(value: "nextest", label: "Cargo Nextest", description: nil),
-                    ]
+                    ],
+                    defaultValue: nil
                 ),
             ]
         )
@@ -247,7 +247,7 @@ final class HandsFreeCockpitTests: XCTestCase {
     func testCoordinatorLifecycleWakeLockStreamingTtsAndAutoRelisten() async {
         let driver = FakeHandsFreeAudioDriver()
         let coordinator = HandsFreeCockpitCoordinator(audio: driver, relistenDelayNanos: 0)
-        var connected = true
+        let connected = true
         var generating = false
         var sentPrompts: [String] = []
 

@@ -200,8 +200,8 @@ final class HandsFreeCockpitEdgeCaseTests: XCTestCase {
                     description: nil,
                     fieldType: "boolean",
                     required: true,
-                    defaultValue: nil,
-                    options: []
+                    options: [],
+                    defaultValue: nil
                 ),
             ]
         )

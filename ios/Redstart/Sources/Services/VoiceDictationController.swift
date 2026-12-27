@@ -350,7 +350,7 @@ final class VoiceDictationController {
                 try audioSession.setCategory(
                     .playAndRecord,
                     mode: .voiceChat,
-                    options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+                    options: [.defaultToSpeaker, .handsFreeBluetoothHfp, .allowBluetoothA2DP]
                 )
             } else {
                 try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])

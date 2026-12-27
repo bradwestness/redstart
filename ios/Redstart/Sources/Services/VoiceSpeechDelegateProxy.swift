@@ -32,3 +32,13 @@ final class SpeechSynthesizerDelegateProxy: NSObject, AVSpeechSynthesizerDelegat
         }
     }
 }
+
+extension AVAudioSession.CategoryOptions {
+    static var handsFreeBluetoothHfp: AVAudioSession.CategoryOptions {
+        #if compiler(>=6.2)
+        return .allowBluetoothHFP
+        #else
+        return .allowBluetooth
+        #endif
+    }
+}
