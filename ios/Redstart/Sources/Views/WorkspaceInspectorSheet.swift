@@ -40,7 +40,10 @@ struct WorkspaceInspectorSheet: View {
                         Spacer()
                     }
 
-                    HStack(spacing: 8) {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                        spacing: 8
+                    ) {
                         Button {
                             store.activeUtilitySheet = .privateShell
                         } label: {
@@ -55,6 +58,26 @@ struct WorkspaceInspectorSheet: View {
                             store.activeUtilitySheet = .virtualBrowser
                         } label: {
                             Label("Virtual Browser", systemImage: "globe")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            store.activeUtilitySheet = .dynamicPanels
+                        } label: {
+                            Label("Panels", systemImage: "rectangle.3.group")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            store.activeUtilitySheet = .schedules
+                        } label: {
+                            Label("Schedules", systemImage: "calendar.badge.clock")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }

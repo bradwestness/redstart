@@ -58,6 +58,10 @@ struct RootNavigationView: View {
                 PrivateShellSheet(store: store)
             case .virtualBrowser:
                 VirtualDisplaySheet(store: store)
+            case .dynamicPanels:
+                DynamicPanelsSheet(store: store)
+            case .schedules:
+                SchedulesSheet(store: store)
             }
         }
         .alert(
