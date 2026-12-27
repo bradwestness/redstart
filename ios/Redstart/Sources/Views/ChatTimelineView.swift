@@ -85,14 +85,62 @@ struct ChatTimelineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let pct = store.usageState.contextPercent {
-                    Text("\(pct)%")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(palette.tonalFill, in: Capsule())
-                        .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                Button {
+                    store.openAttentionInbox()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: store.fleetBadges.totalAttentionBadge > 0 ? "bell.badge.fill" : "bell")
+                            .foregroundStyle(
+                                store.fleetBadges.blockingAttentionCount > 0
+                                    ? palette.cautionText
+                                    : palette.primaryText
+                            )
+                        if store.fleetBadges.totalAttentionBadge > 0 {
+                            Text("\(min(store.fleetBadges.totalAttentionBadge, 99))")
+                                .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    store.fleetBadges.blockingAttentionCount > 0 ? palette.errText : palette.primary,
+                                    in: Capsule()
+                                )
+                                .offset(x: 7, y: -6)
+                        }
+                    }
                 }
+                .accessibilityLabel("Needs Attention")
+
+                Button {
+                    store.activeUtilitySheet = .agentHub
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                        if store.fleetBadges.agentHubActiveCount > 0 {
+                            Text("\(store.fleetBadges.agentHubActiveCount)")
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .foregroundStyle(palette.okText)
+                        }
+                    }
+                }
+                .accessibilityLabel("Agent Hub")
+
+                Button {
+                    store.activeUtilitySheet = .usageAndQuota
+                } label: {
+                    if let pct = store.usageState.contextPercent {
+                        Text("\(pct)%")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.tonalFill, in: Capsule())
+                            .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                    } else {
+                        Image(systemName: "gauge.with.needle")
+                    }
+                }
+                .accessibilityLabel("Context and Account Quota")
+
                 Button {
                     store.showNewSessionSheet = true
                 } label: {

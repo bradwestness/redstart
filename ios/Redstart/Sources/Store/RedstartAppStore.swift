@@ -63,7 +63,10 @@ final class RedstartAppStore {
     var showHostSetupSheet: Bool = false
     var showNewSessionSheet: Bool = false
     var showQRScannerSheet: Bool = false
+    var activeUtilitySheet: ActiveUtilitySheet?
     var pendingPairingConfirmation: PendingPairingRequest?
+    var fleetBadges = FleetBadgeSummary()
+    var preferredAttentionScope: FleetScopeChoice = .local
 
     // MARK: - Internal runtime handles
     @ObservationIgnored var client: RedstartClient?
@@ -76,9 +79,10 @@ final class RedstartAppStore {
     @ObservationIgnored var connectedHostId: String?
     @ObservationIgnored var connectedHostKey: String?
     @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
-    @ObservationIgnored var connectionEpoch: UInt64 = 0
+    var connectionEpoch: UInt64 = 0
     @ObservationIgnored var sessionSelectGen: UInt64 = 0
     @ObservationIgnored var refreshSessionsGen: UInt64 = 0
+    @ObservationIgnored var fleetBadgesGen: UInt64 = 0
     @ObservationIgnored var reconnectScheduledEpoch: UInt64?
     @ObservationIgnored var reconnectAttempt: Int = 0
     @ObservationIgnored var manualDisconnect: Bool = false
@@ -113,7 +117,10 @@ final class RedstartAppStore {
     }
 
     var hasPresentedSheet: Bool {
-        showHostSetupSheet || showNewSessionSheet || showQRScannerSheet
+        showHostSetupSheet
+            || showNewSessionSheet
+            || showQRScannerSheet
+            || activeUtilitySheet != nil
     }
 
     // MARK: - Connection Lifecycle & Auto-Reconnect
@@ -209,6 +216,9 @@ final class RedstartAppStore {
                 self.reconnectBanner = .hidden
                 await self.refreshUnifiedSessions()
                 guard self.connectionEpoch == myEpoch else { return }
+                Task { [weak self] in
+                    await self?.refreshFleetBadges()
+                }
                 await self.restoreOrOpenInitialSession(
                     preferredId: preferredSessionId ?? self.activeSessionId,
                     epoch: myEpoch,
@@ -240,9 +250,12 @@ final class RedstartAppStore {
         if case .connecting = connectionState { return }
         if !isConnected {
             reconnectNow()
-        } else if let sid = activeSessionId {
+        } else {
             Task { [weak self] in
-                await self?.silentRefreshActiveSession(sessionId: sid)
+                await self?.refreshFleetBadges()
+                if let sid = self?.activeSessionId {
+                    await self?.silentRefreshActiveSession(sessionId: sid)
+                }
             }
         }
     }
@@ -283,11 +296,15 @@ final class RedstartAppStore {
         serverHandshake = nil
         agentName = ""
         isLoadingSession = false
+        fleetBadgesGen &+= 1
+        fleetBadges = FleetBadgeSummary()
+        preferredAttentionScope = .local
         activeSessionId = nextSessionId
     }
 
     private func teardownConnectionTasks(preserveBannerGrace: Bool) {
         sessionSelectGen &+= 1
+        fleetBadgesGen &+= 1
         reconnectScheduledEpoch = nil
         isCreatingSession = false
         isLoadingSession = false

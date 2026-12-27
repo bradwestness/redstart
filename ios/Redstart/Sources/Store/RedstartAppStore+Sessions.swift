@@ -27,39 +27,18 @@ extension RedstartAppStore {
         }
     }
 
-    func selectUnifiedSession(_ session: CoreUnifiedSession) {
-        if !session.isSelf {
-            guard let saved = profileStore.upsertHost(
-                serverHostId: session.hostId,
-                name: session.hostName,
-                rawUrl: session.hostWsUrl,
-                token: nil,
-                keepExistingTokenIfEmpty: true,
-                defaultCwd: session.cwd
-            ) else {
-                errorNotice = "Invalid remote host URL."
-                return
-            }
-            reloadHostsFromStore(selectId: saved.id)
-            connect(to: saved, agentId: session.agentId, preferredSessionId: session.sessionId)
-            return
-        }
-
-        if let currentHost = activeHost,
-           !session.agentId.isEmpty,
-           session.agentId != activeAgentId {
-            connect(to: currentHost, agentId: session.agentId, preferredSessionId: session.sessionId)
-            return
-        }
-
-        Task { [weak self] in
-            await self?.openSession(
-                sessionId: session.sessionId,
-                agentId: session.agentId,
-                cwd: session.cwd ?? self?.activeCwd ?? ".",
-                title: session.title
-            )
-        }
+    @discardableResult
+    func selectUnifiedSession(_ session: CoreUnifiedSession) -> Bool {
+        jumpToFleetOrLocalSession(
+            hostId: session.hostId,
+            hostName: session.hostName,
+            hostWsUrl: session.hostWsUrl,
+            agentId: session.agentId,
+            sessionId: session.sessionId,
+            cwd: session.cwd,
+            title: session.title,
+            isSelf: session.isSelf
+        )
     }
 
     func openSession(sessionId: String, agentId: String?, cwd: String, title: String?) async {
