@@ -1178,6 +1178,18 @@ code {
   transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
+.mobile-spotlight--ipad {
+  grid-template-columns: minmax(210px, 300px) 1fr;
+}
+
+.ipad-frame {
+  border-radius: 18px;
+}
+
+.ipad-frame img {
+  border-radius: 12px;
+}
+
 .phone-frame {
   border-radius: 22px;
   padding: 6px;

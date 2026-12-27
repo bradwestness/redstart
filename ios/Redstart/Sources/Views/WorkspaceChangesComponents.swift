@@ -55,10 +55,15 @@ struct WorkspaceRepoToolbar: View {
 
             HStack(spacing: 8) {
                 Button(action: onOpenCommit) {
-                    Label("Commit", systemImage: "checkmark.seal")
-                        .font(.caption.weight(.semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.seal.fill")
+                        Text("Commit")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.primary)
                 .controlSize(.small)
                 .disabled(isMutating || isClean)
 
