@@ -79,7 +79,7 @@ done
 curl -sf "http://127.0.0.1:$DEMO_PORT/healthz" >/dev/null
 
 # Pre-create a sandboxed Virtual Browser display pointing at the demo rate-limiter dashboard.
-VD_RES="$(curl -sf -X POST "http://127.0.0.1:$DEMO_PORT/api/vdisplays" \
+VD_RES="$(curl -sf -X POST "http://127.0.0.1:$DEMO_PORT/api/vdisplay/sessions" \
   -H 'Content-Type: application/json' \
   -d "{\"url\":\"http://127.0.0.1:$DASH_PORT/dashboard\",\"width\":1280,\"height\":800}" 2>/dev/null || true)"
 if [[ -n "$VD_RES" ]]; then
@@ -140,7 +140,7 @@ capture_shot() {
 echo "==> Capturing iPhone 18 Pro screenshots ($IPHONE_UDID)..."
 prepare_sim "$IPHONE_UDID"
 
-PTY_DEMO_CMD='printf "HISTFILE=%s\n" "${HISTFILE:-<disabled>}" && git status -sb'
+PTY_DEMO_CMD='export PROMPT="devbox:~/projects/beacon-api $ " PS1="devbox:~/projects/beacon-api $ "; clear; printf "devbox:~/projects/beacon-api $ printf \"HISTFILE=%%s\\n\" \"\${HISTFILE:-<disabled>}\"\nHISTFILE=%s\n" "${HISTFILE:-<disabled>}"; printf "devbox:~/projects/beacon-api $ git status -sb\n"; git status -sb'
 
 if [[ "$FEATURES_ONLY" -eq 0 ]]; then
   capture_shot "$IPHONE_UDID" dark  detail  ""                 ""        4 "$OUT_DIR/ios-chat.png"
