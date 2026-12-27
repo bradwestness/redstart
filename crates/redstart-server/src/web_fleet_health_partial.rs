@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::fleet_health::{FleetHealthResponse, FleetHostHealth};
 use crate::fleet_store::{FleetPeerPublic, PeerSource};
@@ -23,7 +23,7 @@ pub fn render_fleet_health_partial(
     saved_bookmarks: &[SavedHostBookmark],
     base_prefix: &str,
     feedback: Option<&str>,
-) -> Markup {
+) -> Html {
     let check_updates_url = format!("{base_prefix}/partials/fleet/health?check_updates=1");
     let sync_url = format!("{base_prefix}/partials/fleet/sync");
     let add_peer_url = format!("{base_prefix}/partials/fleet/peers");
@@ -94,7 +94,7 @@ pub fn render_fleet_health_partial(
     }
 }
 
-fn render_muted_peers_section(muted_peers: &[&FleetPeerPublic], add_peer_url: &str) -> Markup {
+fn render_muted_peers_section(muted_peers: &[&FleetPeerPublic], add_peer_url: &str) -> Html {
     if muted_peers.is_empty() {
         return html! {};
     }
@@ -129,7 +129,7 @@ fn render_muted_peers_section(muted_peers: &[&FleetPeerPublic], add_peer_url: &s
 fn render_extra_bookmarks_section(
     extra_bookmarks: &[&SavedHostBookmark],
     base_prefix: &str,
-) -> Markup {
+) -> Html {
     if extra_bookmarks.is_empty() {
         return html! {};
     }
@@ -165,7 +165,7 @@ fn render_add_host_panel(
     discovered: &[DiscoveredTailnetHost],
     add_peer_url: &str,
     force_open: bool,
-) -> Markup {
+) -> Html {
     let open_panel = force_open && !discovered.is_empty();
     html! {
         details class="rs-disclosure-section rs-fleet-peers-panel" open[open_panel] {
@@ -214,7 +214,7 @@ fn format_gib(mb: u64) -> String {
     }
 }
 
-fn render_fleet_metrics(h: &FleetHostHealth) -> Markup {
+fn render_fleet_metrics(h: &FleetHostHealth) -> Html {
     html! {
         div class="rs-fleet-metrics rs-mono" {
             @if let Some(cpu) = h.cpu_usage_pct {
@@ -245,7 +245,7 @@ fn render_fleet_health_card(
     peer_meta: Option<&FleetPeerPublic>,
     add_peer_url: &str,
     base_prefix: &str,
-) -> Markup {
+) -> Html {
     let wake_api_path = format!(
         "/api/fleet/peers/{}/wake",
         encode_query_component(&h.peer_id)
@@ -336,7 +336,7 @@ fn render_fleet_card_controls(
     is_mesh: bool,
     add_peer_url: &str,
     base_prefix: &str,
-) -> Markup {
+) -> Html {
     html! {
         div style="display:flex;align-items:center;gap:0.3rem;" {
             @if !h.is_self {

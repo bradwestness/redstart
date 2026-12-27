@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use redstart_protocol::agent_hub::{
     AgentHubFilter, AgentHubNode, AgentHubNodeKind, AgentHubNodeStatus, AgentHubRailNodeKind,
     AgentHubRailRow, AgentHubRailTrackKind, AgentHubSnapshot, agent_display_label,
@@ -29,7 +29,7 @@ const ICON_ACTIVITY: &str = r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8
 
 /// Renders the compact topbar Agent Hub trigger pill (`Alt+A`) with live active count badge.
 #[must_use]
-pub(crate) fn render_agent_hub_topbar_btn() -> Markup {
+pub(crate) fn render_agent_hub_topbar_btn() -> Html {
     html! {
         button type="button" class="rs-icon-btn rs-agent-hub-btn" id="rs-agent-hub-btn" title="Agent Hub: live sessions, forks & background tasks (Alt+A)" aria-label="Open Agent Hub" aria-haspopup="dialog" {
             (lucide(ICON_AGENT_HUB, 16))
@@ -40,7 +40,7 @@ pub(crate) fn render_agent_hub_topbar_btn() -> Markup {
 
 /// Renders the `<dialog id="rs-agent-hub-dialog">` shell mounted in `web.rs`.
 #[must_use]
-pub(crate) fn render_agent_hub_dialog() -> Markup {
+pub(crate) fn render_agent_hub_dialog() -> Html {
     html! {
         dialog id="rs-agent-hub-dialog" class="rs-modal rs-agent-hub-dialog" aria-label="Agent Hub" {
             article class="rs-agent-hub-card" {
@@ -68,7 +68,7 @@ pub(crate) fn render_agent_hub_dialog() -> Markup {
     }
 }
 
-fn render_agent_hub_loading_shimmer() -> Markup {
+fn render_agent_hub_loading_shimmer() -> Html {
     const ROW_WIDTHS: [(u8, u8); 4] = [(44, 62), (56, 48), (38, 70), (50, 54)];
     html! {
         div class="rs-hub-shimmer" role="status" aria-label="Loading Agent Hub" {
@@ -110,7 +110,7 @@ pub(crate) fn render_agent_hub_partial(
     active_scope: &str,
     self_host_id: &str,
     active_session_id: Option<&str>,
-) -> Markup {
+) -> Html {
     let counts = snapshot.counts;
     let multi_host = snapshot.host_count > 1;
     let is_all_scope = active_scope == "all";
@@ -160,7 +160,7 @@ pub(crate) fn render_agent_hub_partial(
     }
 }
 
-fn render_filter_chip(filter_key: &str, label: &str, count: u32, active: bool) -> Markup {
+fn render_filter_chip(filter_key: &str, label: &str, count: u32, active: bool) -> Html {
     let cls = if active {
         "rs-chip rs-hub-filter-chip active"
     } else {
@@ -180,7 +180,7 @@ fn render_node_row(
     self_host_id: &str,
     multi_host: bool,
     active_session_id: Option<&str>,
-) -> Markup {
+) -> Html {
     let is_self_host = node
         .host_id
         .as_deref()
@@ -256,7 +256,7 @@ fn render_node_row(
     }
 }
 
-fn render_node_actions(node: &AgentHubNode, is_self_host: bool) -> Markup {
+fn render_node_actions(node: &AgentHubNode, is_self_host: bool) -> Html {
     let remote_host_id = (!is_self_host)
         .then_some(node.host_id.as_deref())
         .flatten()
@@ -348,7 +348,7 @@ fn render_node_actions(node: &AgentHubNode, is_self_host: bool) -> Markup {
 
 /// Renders a coordinate-free [`AgentHubRailRow`] as an inline SVG matching `git_rail_layout.rs`.
 #[must_use]
-pub(crate) fn render_agent_hub_rail_svg(rail: &AgentHubRailRow, palette: &[String]) -> Markup {
+pub(crate) fn render_agent_hub_rail_svg(rail: &AgentHubRailRow, palette: &[String]) -> Html {
     let lane_w: usize = 14;
     let width = (rail.lanes.max(1) * lane_w + 12).max(26);
     let h: usize = 100;
@@ -413,7 +413,8 @@ pub(crate) fn render_agent_hub_rail_svg(rail: &AgentHubRailRow, palette: &[Strin
 
     html! {
         svg class="rs-hub-rail-svg" width=(width) viewBox=(format!("0 0 {width} 100")) preserveAspectRatio="none" aria-hidden="true" {
-            (PreEscaped(body))
+            // XSS-SAFETY: `body` contains only server-formatted agent-hub rail SVG primitives.
+            (Html::from_already_escaped(body))
         }
     }
 }

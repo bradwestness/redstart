@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::attention::{AttentionInboxResponse, AttentionItem, AttentionPermissionOption};
 use crate::db_attention::now_epoch_millis;
@@ -31,7 +31,7 @@ pub fn render_attention_partial(
     base_prefix: &str,
     active_session: &str,
     feedback: Option<&str>,
-) -> Markup {
+) -> Html {
     let blocking_count = inbox.counts.permissions
         + inbox.counts.elicitations
         + inbox.counts.interrupted_runs
@@ -102,7 +102,7 @@ fn render_attention_strip(
     total: usize,
     base_prefix: &str,
     active_session: &str,
-) -> Markup {
+) -> Html {
     let severity_cls = if item.priority <= 2 {
         "rs-attention-strip is-blocking"
     } else if is_error_status(item.status.as_deref()) {
@@ -141,7 +141,7 @@ fn render_popover_body(
     active_session: &str,
     feedback: Option<&str>,
     now_ms: i64,
-) -> Markup {
+) -> Html {
     let mark_all_url = format!("{base_prefix}/partials/attention/mark-all-read");
     html! {
         @if inbox.counts.unread_turns > 0 {
@@ -181,7 +181,7 @@ fn render_inbox_item(
     base_prefix: &str,
     active_session: &str,
     now_ms: i64,
-) -> Markup {
+) -> Html {
     let card_cls = if item.priority <= 2 {
         "rs-attention-card is-blocking"
     } else if is_error_status(item.status.as_deref()) {
@@ -266,7 +266,7 @@ fn render_inline_quick_actions(
     base_prefix: &str,
     active_session: &str,
     compact: bool,
-) -> Markup {
+) -> Html {
     match item.kind.as_str() {
         "permission" => render_permission_actions(item, base_prefix, active_session, compact),
         "elicitation" => render_elicitation_actions(item, base_prefix, active_session, compact),
@@ -283,7 +283,7 @@ fn render_permission_actions(
     base_prefix: &str,
     active_session: &str,
     compact: bool,
-) -> Markup {
+) -> Html {
     let Some(ref perm) = item.permission else {
         return html! {};
     };
@@ -331,7 +331,7 @@ fn render_elicitation_actions(
     base_prefix: &str,
     active_session: &str,
     compact: bool,
-) -> Markup {
+) -> Html {
     let Some(ref elic) = item.elicitation else {
         return html! {};
     };
@@ -368,7 +368,7 @@ fn render_interrupted_run_actions(
     base_prefix: &str,
     active_session: &str,
     compact: bool,
-) -> Markup {
+) -> Html {
     let Some(ref run) = item.interrupted_run else {
         return html! {};
     };
@@ -404,7 +404,7 @@ fn render_interrupted_run_actions(
     }
 }
 
-fn render_unread_actions(item: &AttentionItem, base_prefix: &str, active_session: &str) -> Markup {
+fn render_unread_actions(item: &AttentionItem, base_prefix: &str, active_session: &str) -> Html {
     let read_url = format!(
         "{base_prefix}/partials/attention/{}/read",
         encode_query_component(&item.session_id)
@@ -420,7 +420,7 @@ fn render_unread_actions(item: &AttentionItem, base_prefix: &str, active_session
     }
 }
 
-fn render_kind_icon(item: &AttentionItem, size: u8) -> Markup {
+fn render_kind_icon(item: &AttentionItem, size: u8) -> Html {
     match item.kind.as_str() {
         "permission" => lucide(ICON_SHIELD_ALERT, size),
         "elicitation" => lucide(ICON_HELP_CIRCLE, size),

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 use crate::host_charts_svg::render_host_charts_for_window;
 use crate::host_metrics_rollup::MetricWindow;
@@ -53,7 +53,7 @@ fn mb_to_gb(mb: u64) -> f64 {
 
 /// Renders the Host Stats inspector panel partial, embedding live time-series SVG charts when present.
 #[must_use]
-pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
+pub fn render_host_panel(h: &HostStatsResponse) -> Html {
     let gpus: Vec<&GpuStats> = if h.gpus.is_empty() {
         h.gpu.iter().collect()
     } else {
@@ -115,7 +115,8 @@ pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
                         span class="rs-mono rs-host-chart-sub" { (chart.subtitle) }
                     }
                     div class="rs-host-chart-svg" {
-                        (PreEscaped(&chart.svg))
+                        // XSS-SAFETY: `chart.svg` is rendered by `host_charts_svg`.
+                        (Html::from_already_escaped(chart.svg.clone()))
                     }
                 }
             }
@@ -156,7 +157,7 @@ pub fn render_host_panel(h: &HostStatsResponse) -> Markup {
     }
 }
 
-fn render_gpu_card(g: &GpuStats) -> Markup {
+fn render_gpu_card(g: &GpuStats) -> Html {
     let mut parts = Vec::new();
     if let Some(temp) = g.temp_c {
         parts.push(format!("{temp}°C"));

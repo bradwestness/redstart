@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::fleet_aggregate::{
     FleetAttentionItem, FleetInboxResponse, FleetScheduleItem, FleetSchedulesResponse,
@@ -17,7 +17,7 @@ const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 
 /// Renders the companion MCP Hub dialog (the standalone Fleet Command Center dialog is unified into existing surfaces).
 #[must_use]
-pub(crate) fn render_fleet_dialog(_base_prefix: &str) -> Markup {
+pub(crate) fn render_fleet_dialog(_base_prefix: &str) -> Html {
     crate::web_mcp_hub_partial::render_mcp_hub_dialog()
 }
 
@@ -27,7 +27,7 @@ pub fn render_fleet_inbox_partial(
     inbox: &FleetInboxResponse,
     base_prefix: &str,
     feedback: Option<&str>,
-) -> Markup {
+) -> Html {
     html! {
         @if let Some(msg) = feedback {
             div class="rs-fleet-notice" role="status" { (msg) }
@@ -57,7 +57,7 @@ pub fn render_fleet_inbox_partial(
     }
 }
 
-fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Markup {
+fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Html {
     let it = &entry.item;
     let host_badge = format!("{} · {}", entry.host_name, it.agent_label);
     let jump_url = build_jump_url(&entry.host_web_url, &it.session_id, Some(&it.agent_id));
@@ -115,7 +115,7 @@ fn render_fleet_inbox_card(entry: &FleetAttentionItem, base_prefix: &str) -> Mar
     }
 }
 
-fn render_fleet_inbox_card_actions(entry: &FleetAttentionItem, base_prefix: &str) -> Markup {
+fn render_fleet_inbox_card_actions(entry: &FleetAttentionItem, base_prefix: &str) -> Html {
     let it = &entry.item;
     let perm_post = format!("{base_prefix}/partials/fleet/inbox/permission");
     let elicit_post = format!("{base_prefix}/partials/fleet/inbox/elicitation");
@@ -208,7 +208,7 @@ pub fn render_fleet_schedules_partial(
     resp: &FleetSchedulesResponse,
     base_prefix: &str,
     feedback: Option<&str>,
-) -> Markup {
+) -> Html {
     html! {
         @if let Some(msg) = feedback {
             div class="rs-fleet-notice" role="status" { (msg) }
@@ -231,7 +231,7 @@ pub fn render_fleet_schedules_partial(
     }
 }
 
-fn render_fleet_schedule_card(s: &FleetScheduleItem, base_prefix: &str) -> Markup {
+fn render_fleet_schedule_card(s: &FleetScheduleItem, base_prefix: &str) -> Html {
     let run_url = format!(
         "{base_prefix}/partials/fleet/schedules/{}/{}/run",
         encode_query_component(&s.host_id),
@@ -274,7 +274,7 @@ fn render_fleet_schedule_card(s: &FleetScheduleItem, base_prefix: &str) -> Marku
 
 /// Renders the Federated Cross-Host FTS5 Search tab partial.
 #[must_use]
-pub fn render_fleet_search_partial(resp: &FleetSearchResponse, base_prefix: &str) -> Markup {
+pub fn render_fleet_search_partial(resp: &FleetSearchResponse, base_prefix: &str) -> Html {
     let search_url = format!("{base_prefix}/partials/fleet/search");
     html! {
         form class="rs-fleet-search-bar"

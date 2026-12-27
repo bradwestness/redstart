@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::web::{ICON_REFRESH, lucide};
 
@@ -7,7 +7,7 @@ const ICON_X: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 
 /// Renders the `<dialog id="rs-mcp-hub-dialog">` modal shell for managing remote/local MCP servers.
 #[must_use]
-pub(crate) fn render_mcp_hub_dialog() -> Markup {
+pub(crate) fn render_mcp_hub_dialog() -> Html {
     html! {
         dialog id="rs-mcp-hub-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article" style="max-width:760px;" {

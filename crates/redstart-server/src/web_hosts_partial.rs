@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::host_peers::{DiscoveredTailnetHost, HostsOverviewResponse, SavedHostBookmark};
 use crate::web::{ICON_REFRESH, lucide};
@@ -10,7 +10,7 @@ const ICON_CHECK: &str = r#"<path d="M20 6 9 17l-5-5"/>"#;
 const ICON_X_LOCAL: &str = r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#;
 /// Renders the unified tabless `<dialog id="rs-hosts-dialog">` shell for Hosts, Health, Updates & Sync.
 #[must_use]
-pub(crate) fn render_hosts_dialog(base_prefix: &str) -> Markup {
+pub(crate) fn render_hosts_dialog(base_prefix: &str) -> Html {
     let health_partial_url = format!("{base_prefix}/partials/fleet/health");
 
     html! {
@@ -53,7 +53,7 @@ pub fn render_hosts_list_partial(
     overview: &HostsOverviewResponse,
     base_prefix: &str,
     error_msg: Option<&str>,
-) -> Markup {
+) -> Html {
     let post_url = format!("{base_prefix}/partials/hosts");
     let self_dns = overview
         .self_host
@@ -135,7 +135,7 @@ pub fn render_hosts_list_partial(
     }
 }
 
-fn render_discovered_peer_row(peer: &DiscoveredTailnetHost) -> Markup {
+fn render_discovered_peer_row(peer: &DiscoveredTailnetHost) -> Html {
     html! {
         div class="rs-host-card" {
             a class="rs-host-card-link" href=(&peer.web_url) {
@@ -166,7 +166,7 @@ fn render_discovered_peer_row(peer: &DiscoveredTailnetHost) -> Markup {
     }
 }
 
-fn render_saved_bookmark_row(bookmark: &SavedHostBookmark, base_prefix: &str) -> Markup {
+fn render_saved_bookmark_row(bookmark: &SavedHostBookmark, base_prefix: &str) -> Html {
     let del_url = format!("{base_prefix}/partials/hosts/{}", bookmark.id);
     html! {
         div class="rs-host-card" {

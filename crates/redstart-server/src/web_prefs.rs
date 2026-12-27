@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::web::{ICON_INFO, ICON_QR, ICON_SLIDERS, ICON_X, lucide};
 
@@ -8,7 +8,7 @@ const ICON_KEY_ROUND: &str = r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1
 /// Renders the 3-tab Preferences dialog (General / Voice / Auth) with flush hairline rows.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn render_prefs_dialog() -> Markup {
+pub fn render_prefs_dialog() -> Html {
     html! {
         dialog id="rs-prefs-dialog" class="rs-viewer-dialog" {
             article class="rs-prefs-article" {
