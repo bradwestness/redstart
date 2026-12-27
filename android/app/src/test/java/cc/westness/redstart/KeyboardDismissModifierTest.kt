@@ -22,6 +22,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import cc.westness.redstart.ui.theme.RedstartTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -296,5 +297,165 @@ class KeyboardDismissModifierTest {
         assertEquals(1, handoffClicks)
         assertEquals(1, teleportClicks)
         assertEquals(1, matrixClicks)
+    }
+
+    @Test
+    fun blockingOverlayChecksIgnoreDeadFleetFlagAndHiddenSubStates() {
+        val modals = RedstartModalState(UnifiedFilterTab.RECENT)
+        val staleFleetState = RedstartUiState(fleet = FleetUiState(isOpen = true))
+        assertFalse(hasComposerKeyboardBlockingOverlay(staleFleetState, modals, drawerOpeningOrOpen = false))
+        assertFalse(hasBlockingUiStateOverlay(staleFleetState))
+
+        val stalePreviewState = RedstartUiState(
+            activeFilePreview = FilePreviewUi(
+                path = "README.md",
+                content = "hello",
+                isDiff = false,
+                truncated = false,
+            ),
+        )
+        assertFalse(hasComposerKeyboardBlockingOverlay(stalePreviewState, modals, drawerOpeningOrOpen = false))
+
+        // Matrix sheet only blocks when actually mounted (connected + non-blank cwd).
+        modals.showMatrixSheet = true
+        assertFalse(
+            hasComposerKeyboardBlockingOverlay(
+                RedstartUiState(isConnected = false, cwd = "/repo"),
+                modals,
+                drawerOpeningOrOpen = false,
+            ),
+        )
+        assertTrue(
+            hasComposerKeyboardBlockingOverlay(
+                RedstartUiState(isConnected = true, cwd = "/repo"),
+                modals,
+                drawerOpeningOrOpen = false,
+            ),
+        )
+        modals.showMatrixSheet = false
+
+        // Agent Hub sheet blocks composer focus while open and clears on hands-free/host switch.
+        modals.showAgentHubSheet = true
+        assertTrue(hasComposerKeyboardBlockingOverlay(RedstartUiState(), modals, drawerOpeningOrOpen = false))
+        modals.dismissAllForHandsFreeMode()
+        assertFalse(modals.showAgentHubSheet)
+        assertFalse(modals.attentionInitialAllHosts)
+
+        modals.showAgentHubSheet = true
+        modals.openAttention(allHosts = true)
+        assertTrue(modals.showAttentionSheet)
+        assertTrue(modals.attentionInitialAllHosts)
+        modals.resetForHostSwitch(UnifiedFilterTab.RECENT)
+        assertFalse(modals.showAgentHubSheet)
+        assertFalse(modals.attentionInitialAllHosts)
+    }
+
+    @Test
+    fun stickyOverlayFlagDoesNotTrapExplicitComposerTapOrTyping() {
+        var hasOverlay by mutableStateOf(true)
+        var composerText by mutableStateOf("")
+
+        composeRule.setContent {
+            RedstartTheme {
+                val dismissState = rememberComposerKeyboardDismissState(hasAnyOverlay = hasOverlay)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dismissKeyboardOnOutsidePointer(dismissState),
+                ) {
+                    Button(
+                        onClick = {},
+                        modifier = Modifier.testTag("top_action"),
+                    ) {
+                        Text("Top action")
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .trackComposerKeyboardBounds(dismissState),
+                    ) {
+                        TextField(
+                            value = composerText,
+                            onValueChange = { composerText = it },
+                            modifier = Modifier
+                                .testTag("composer_input")
+                                .onFocusChanged { dismissState.isComposerFocused = it.hasFocus },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Even if hasOverlay is already true, an explicit tap on the visible composer focuses and accepts text.
+        composeRule.onNodeWithTag("composer_input").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_input").assertIsFocused()
+        composeRule.onNodeWithTag("composer_input").performTextInput("hello world")
+        composeRule.waitForIdle()
+        assertEquals("hello world", composerText)
+
+        // Transitioning overlay false -> true while focused still dismisses composer focus cleanly.
+        composeRule.runOnIdle { hasOverlay = false }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_input").assertIsFocused()
+        composeRule.runOnIdle { hasOverlay = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_input").assertIsNotFocused()
+    }
+
+    @Test
+    fun attentionSheetOpensDirectlyOnAllHostsTabForRemoteOnlyFleetItems() {
+        val remoteItem = FleetAttentionItemUi(
+            hostId = "peer-mac",
+            hostName = "MacBook",
+            hostWebUrl = "https://mac.ts.net",
+            hostWsUrl = "wss://mac.ts.net/ws",
+            isSelf = false,
+            item = AttentionItemUi(
+                id = "att-remote-1",
+                kind = AttentionKind.UNREAD_TURN,
+                priority = 4,
+                agentId = "agy",
+                agentLabel = "Antigravity",
+                sessionId = "sess-remote",
+                sessionTitle = "Remote build",
+                cwd = "/repo",
+                scheduleName = null,
+                summary = "Finished tests",
+                status = "completed",
+                createdAtMs = 1_000L,
+            ),
+        )
+        val remoteOnlyState = RedstartUiState(
+            attentionInbox = AttentionInboxSnapshot.EMPTY,
+            fleet = FleetUiState(inboxItems = listOf(remoteItem)),
+        )
+        assertTrue(shouldOpenAttentionAllHostsByDefault(remoteOnlyState))
+        assertFalse(
+            shouldOpenAttentionAllHostsByDefault(
+                remoteOnlyState.copy(
+                    attentionInbox = AttentionInboxSnapshot(counts = AttentionCountsUi(total = 1)),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            RedstartTheme {
+                AttentionInboxSheet(
+                    inbox = AttentionInboxSnapshot.EMPTY,
+                    busyIds = emptySet(),
+                    onDismiss = {},
+                    onMarkAllRead = {},
+                    onJump = {},
+                    onRespondPermission = { _, _, _ -> },
+                    onRespondElicitation = { _, _ -> },
+                    onDismissUnread = {},
+                    initialAllHosts = true,
+                    allHostsContent = { Text("Remote host inbox content") },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remote host inbox content").assertExists()
     }
 }

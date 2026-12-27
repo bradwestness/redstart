@@ -169,8 +169,7 @@ internal fun hasBlockingUiStateOverlay(state: RedstartUiState): Boolean =
     hasBlockingSheetOrNavState(state) || hasBlockingDialogOrAlertState(state)
 
 private fun hasBlockingSheetOrNavState(state: RedstartUiState): Boolean =
-    state.fleet.isOpen ||
-        state.showHostManager ||
+    state.showHostManager ||
         state.showConnectionEditor ||
         state.isLoadingSession ||
         state.activeFilePreview != null ||
