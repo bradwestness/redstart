@@ -22,6 +22,7 @@ extension RedstartAppStore {
         case .agentInitialized(let name, _):
             agentName = name
         case .serverHandshakeUpdated(let handshake):
+            let previousCaps = Set(serverHandshake?.capabilities ?? [])
             serverHandshake = handshake
             if let hostId = activeHostId {
                 profileStore.updateHostSessionState(
@@ -30,6 +31,15 @@ extension RedstartAppStore {
                     agentId: activeAgentId,
                     sessionId: activeSessionId
                 )
+                reloadHostsFromStore(selectId: hostId)
+            }
+            let fleetCaps: Set<String> = ["fleet", "fleet_agent_hub"]
+            let gainedFleetCap = !fleetCaps.isDisjoint(with: Set(handshake.capabilities).subtracting(previousCaps))
+            if gainedFleetCap && isConnected {
+                Task { [weak self] in
+                    guard let self, self.connectionEpoch == epoch else { return }
+                    await self.refreshFleetBadges()
+                }
             }
         case .userTextDelta(let sid, let text):
             guard sid == activeSessionId else { return }

@@ -40,6 +40,20 @@ struct RootNavigationView: View {
                 _ = store.applyPairingUriString(scanned, dismissSheets: false)
             }
         }
+        .sheet(item: $store.activeUtilitySheet, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) { sheet in
+            switch sheet {
+            case .attention:
+                AttentionInboxSheet(store: store)
+            case .agentHub:
+                AgentHubSheet(store: store)
+            case .usageAndQuota:
+                UsageAndQuotaSheet(store: store)
+            case .fleetHealth:
+                FleetHealthSheet(store: store)
+            }
+        }
         .alert(
             "Connect to Server?",
             isPresented: Binding(

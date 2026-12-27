@@ -113,7 +113,16 @@ struct SidebarView: View {
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        store.selectUnifiedSession(session)
+                        store.jumpToFleetOrLocalSession(
+                            hostId: session.hostId,
+                            hostName: session.hostName,
+                            hostWsUrl: session.hostWsUrl,
+                            agentId: session.agentId,
+                            sessionId: session.sessionId,
+                            cwd: session.cwd,
+                            title: session.title,
+                            isSelf: session.isSelf
+                        )
                         onSelectSession()
                     }
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -174,22 +183,15 @@ struct SidebarView: View {
                             }
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                guard let saved = store.profileStore.upsertHost(
-                                    serverHostId: hit.hostId,
-                                    name: hit.hostName,
-                                    rawUrl: hit.hostWsUrl,
-                                    token: nil,
-                                    keepExistingTokenIfEmpty: true,
-                                    defaultCwd: hit.cwd
-                                ) else {
-                                    store.errorNotice = "Invalid remote host URL."
-                                    return
-                                }
-                                store.reloadHostsFromStore(selectId: saved.id)
-                                store.connect(
-                                    to: saved,
+                                store.jumpToFleetOrLocalSession(
+                                    hostId: hit.hostId,
+                                    hostName: hit.hostName,
+                                    hostWsUrl: hit.hostWsUrl,
                                     agentId: hit.agentId,
-                                    preferredSessionId: hit.sessionId
+                                    sessionId: hit.sessionId,
+                                    cwd: hit.cwd,
+                                    title: hit.sessionTitle,
+                                    isSelf: hit.isSelf
                                 )
                                 onSelectSession()
                             }
@@ -221,6 +223,14 @@ struct SidebarView: View {
             .buttonStyle(.plain)
 
             Spacer()
+
+            Button {
+                store.activeUtilitySheet = .fleetHealth
+            } label: {
+                Image(systemName: "server.rack")
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .accessibilityLabel("Fleet Hosts Health")
 
             Button {
                 store.showHostSetupSheet = true

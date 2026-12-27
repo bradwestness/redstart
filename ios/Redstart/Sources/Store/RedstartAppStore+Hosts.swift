@@ -28,6 +28,7 @@ extension RedstartAppStore {
             showHostSetupSheet = false
             showNewSessionSheet = false
             showQRScannerSheet = false
+            activeUtilitySheet = nil
         } else {
             queuedPairingConfirmation = nil
             pendingPairingConfirmation = req
