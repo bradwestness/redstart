@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-27
+
 ### Added
 - **Native iOS & iPadOS App Foundation — Milestone 1 (`redstart-core`, `ios/`, CI):**
   - Enabled `staticlib` output on `redstart-core` and added [build-ios-core.sh](scripts/build-ios-core.sh) + local Swift Package [Package.swift](ios/Packages/RedstartCore/Package.swift) to compile `RedstartCoreFFI.xcframework` and generate Swift UniFFI bindings cleanly for Apple Silicon Simulator and iOS devices.
