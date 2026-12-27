@@ -54,6 +54,10 @@ struct RootNavigationView: View {
                 FleetHealthSheet(store: store)
             case .workspaceInspector:
                 WorkspaceInspectorSheet(store: store)
+            case .privateShell:
+                PrivateShellSheet(store: store)
+            case .virtualBrowser:
+                VirtualDisplaySheet(store: store)
             }
         }
         .alert(
