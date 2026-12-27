@@ -80,6 +80,7 @@ final class RedstartAppStore {
     var preferredAttentionScope: FleetScopeChoice = .local
 
     // MARK: - Internal runtime handles
+    let diagramRenderer: HostDiagramRenderer
     @ObservationIgnored var client: RedstartClient?
     @ObservationIgnored var eventBridge: RedstartEventBridge?
     @ObservationIgnored var connectTask: Task<Void, Never>?
@@ -92,6 +93,9 @@ final class RedstartAppStore {
     @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
     @ObservationIgnored var queuedUtilitySheet: ActiveUtilitySheet?
     var connectionEpoch: UInt64 = 0
+    var diagramCacheEpoch: UInt64 = 0
+    @ObservationIgnored var diagramCacheClearGen: UInt64 = 0
+    @ObservationIgnored var diagramCacheClearTask: Task<Void, Never>?
     @ObservationIgnored var sessionSelectGen: UInt64 = 0
     @ObservationIgnored var timelineMutationGen: UInt64 = 0
     @ObservationIgnored var promptQueueGen: UInt64 = 0
@@ -105,10 +109,12 @@ final class RedstartAppStore {
 
     init(
         profileStore: HostProfileStore = HostProfileStore(),
-        notificationManager: LocalNotificationManager? = nil
+        notificationManager: LocalNotificationManager? = nil,
+        diagramRenderer: HostDiagramRenderer = .shared
     ) {
         self.profileStore = profileStore
         self.notificationManager = notificationManager ?? LocalNotificationManager()
+        self.diagramRenderer = diagramRenderer
         self.savedHosts = profileStore.loadHosts()
         self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
         self.themePreference = profileStore.themePreference

@@ -54,14 +54,13 @@ struct WorkspaceHistoryTab: View {
                         description: Text("Commits in this repository will appear here.")
                     )
                 } else if let history {
-                    List {
-                        Section {
-                            ForEach(history.commits, id: \.hash) { commit in
-                                commitRow(commit, railPalette: history.railPalette)
-                            }
-                        } header: {
+                    let sharedMaxLanes = max(1, history.maxLanes)
+                    let railWidth = GitRailGeometry.canvasWidth(lanes: sharedMaxLanes)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("\(history.commits.count) commit\(history.commits.count == 1 ? "" : "s")")
+                                    .textCase(.uppercase)
                                 if loadFailed {
                                     Text("· Last refresh failed")
                                         .foregroundStyle(palette.errText)
@@ -69,10 +68,34 @@ struct WorkspaceHistoryTab: View {
                                 Spacer()
                             }
                             .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 4)
+
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(history.commits.enumerated()), id: \.element.hash) { idx, commit in
+                                    commitRow(
+                                        commit,
+                                        maxLanes: sharedMaxLanes,
+                                        railWidth: railWidth,
+                                        railPalette: history.railPalette,
+                                        showBottomDivider: idx < history.commits.count - 1
+                                    )
+                                }
+                            }
+                            .background(
+                                palette.elevatedSurface,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(palette.hairline, lineWidth: 1)
+                            )
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
                     }
-                    .listStyle(.insetGrouped)
-                    .scrollContentBackground(.hidden)
+                    .background(palette.canvas)
                 }
             }
         }
@@ -113,21 +136,24 @@ struct WorkspaceHistoryTab: View {
         .padding(.vertical, 10)
     }
 
-    private func commitRow(_ commit: CoreGitGraphCommit, railPalette: [String]) -> some View {
-        let dotColor: Color = {
-            guard !railPalette.isEmpty else { return palette.primary }
-            let idx = abs(Int(commit.colorIdx)) % railPalette.count
-            return WorkspaceFormatters.colorFromHexString(railPalette[idx], fallback: palette.primary)
-        }()
+    private func commitRow(
+        _ commit: CoreGitGraphCommit,
+        maxLanes: Int32,
+        railWidth: CGFloat,
+        railPalette: [String],
+        showBottomDivider: Bool
+    ) -> some View {
+        let railRow = GitRailGeometry.resolveRow(for: commit, maxLanes: maxLanes)
 
         return Button {
             onSelectCommit(commit)
         } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 9, height: 9)
-                    .padding(.top, 5)
+            HStack(alignment: .center, spacing: 8) {
+                GitCommitRailCanvas(
+                    row: railRow,
+                    railPaletteHex: railPalette,
+                    surfaceColor: palette.elevatedSurface
+                )
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(commit.subject.isEmpty ? "(no commit message)" : commit.subject)
@@ -166,16 +192,27 @@ struct WorkspaceHistoryTab: View {
                         }
                     }
                 }
-                Spacer()
+                .padding(.vertical, 10)
+
+                Spacer(minLength: 4)
+
                 Image(systemName: "chevron.right")
                     .font(.caption2)
                     .foregroundStyle(palette.secondaryText.opacity(0.6))
-                    .padding(.top, 4)
+                    .padding(.trailing, 12)
+            }
+            .padding(.leading, 6)
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(alignment: .bottom) {
+                if showBottomDivider {
+                    Divider()
+                        .overlay(palette.hairline)
+                        .padding(.leading, railWidth + 14)
+                }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(palette.elevatedSurface)
     }
 
     private func loadHistory() async {

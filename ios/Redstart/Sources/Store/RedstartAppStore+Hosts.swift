@@ -74,6 +74,7 @@ extension RedstartAppStore {
             defaultCwd: req.cwd
         ) {
         case .success(let host):
+            invalidateDiagramCache()
             reloadHostsFromStore(selectId: host.id)
             showHostSetupSheet = false
             showQRScannerSheet = false
@@ -94,6 +95,7 @@ extension RedstartAppStore {
             errorNotice = "Invalid or insecure Redstart pairing URI."
             return false
         }
+        invalidateDiagramCache()
         reloadHostsFromStore(selectId: host.id)
         if dismissSheets {
             showHostSetupSheet = false
@@ -138,6 +140,7 @@ extension RedstartAppStore {
             errorNotice = message
             return message
         case .success(let saved):
+            invalidateDiagramCache()
             reloadHostsFromStore(selectId: saved.id)
             if connectImmediately {
                 connect(to: saved, agentId: saved.lastAgentId, preferredSessionId: saved.lastSessionId)
@@ -149,6 +152,7 @@ extension RedstartAppStore {
     func deleteHost(id: String) {
         let deletingActive = (activeHostId == id || connectedHostId == id)
         profileStore.deleteHost(id: id)
+        invalidateDiagramCache()
         reloadHostsFromStore()
         if deletingActive {
             disconnect(manual: true)
@@ -158,6 +162,23 @@ extension RedstartAppStore {
             if let next = activeHost {
                 connect(to: next, agentId: next.lastAgentId, preferredSessionId: next.lastSessionId)
             }
+        }
+    }
+
+    /// Clears `HostDiagramRenderer` caches serially and increments `diagramCacheEpoch`
+    /// strictly afterward so any `HostDiagramCardView` whose render raced with `clearCache()`
+    /// automatically re-runs with the latest host/token state.
+    func invalidateDiagramCache() {
+        diagramCacheClearGen &+= 1
+        let targetGen = diagramCacheClearGen
+        let previousTask = diagramCacheClearTask
+        let renderer = diagramRenderer
+        diagramCacheClearTask = Task { @MainActor [weak self] in
+            await previousTask?.value
+            await renderer.clearCache()
+            guard let self, self.diagramCacheClearGen == targetGen else { return }
+            self.diagramCacheClearTask = nil
+            self.diagramCacheEpoch &+= 1
         }
     }
 }
