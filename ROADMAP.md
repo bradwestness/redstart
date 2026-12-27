@@ -9,7 +9,7 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 ## Next
 
 - **Optional Full-Desktop Container Backend (`VirtualDisplayBackend`)** — Add an opt-in Podman/Docker headless Wayland/compositor backend behind the existing `VirtualDisplayBackend` trait for non-browser desktop GUI apps while preserving the strict isolated-sandbox boundary (never attaching to the user's physical display).
-- **Native iOS / iPadOS Parity Milestones (Milestone 3+)** — Expand the iOS 18+ SwiftUI client (`ios/`) beyond the chat/sidebar/pairing MVP, Fleet & Status sheets, and Workspace & Git Inspector to full Web UI & Android parity: E2EE Private Shell & Virtual Browser, Dynamic Agent Panels, Scheduled Tasks, and Push-to-Talk voice & APNs notifications.
+- **Native iOS / iPadOS Parity Milestones (Milestone 3B+)** — Expand the iOS 18+ SwiftUI client (`ios/`) beyond chat/sidebar/pairing, Fleet & Status sheets, Workspace & Git Inspector, and E2EE Private Shell & Virtual Browser to full Web UI & Android parity: Dynamic Agent Panels, Scheduled Tasks, and Push-to-Talk voice & APNs notifications.
 - **Canonical ACP v2 upgrade (once `schema-v2.0.0` reaches GA)** — Use the `_meta.redstart.supportedCanonicalVersions` handshake seam in `initialize` to negotiate v2 natively with v2-capable agents (non-blocking steering, subagents, background work) while continuing to serve canonical v1 to older Play Store APKs.
 
 ## Google Play Store Release Readiness

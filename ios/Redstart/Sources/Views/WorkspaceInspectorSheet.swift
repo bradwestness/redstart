@@ -39,6 +39,28 @@ struct WorkspaceInspectorSheet: View {
                             .truncationMode(.head)
                         Spacer()
                     }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.activeUtilitySheet = .privateShell
+                        } label: {
+                            Label("Private Shell", systemImage: "terminal")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            store.activeUtilitySheet = .virtualBrowser
+                        } label: {
+                            Label("Virtual Browser", systemImage: "globe")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)

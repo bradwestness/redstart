@@ -7,6 +7,8 @@ enum ActiveUtilitySheet: String, Identifiable, Sendable {
     case usageAndQuota
     case fleetHealth
     case workspaceInspector
+    case privateShell
+    case virtualBrowser
 
     var id: String { rawValue }
 }
