@@ -52,6 +52,8 @@ struct RootNavigationView: View {
                 UsageAndQuotaSheet(store: store)
             case .fleetHealth:
                 FleetHealthSheet(store: store)
+            case .workspaceInspector:
+                WorkspaceInspectorSheet(store: store)
             }
         }
         .alert(
