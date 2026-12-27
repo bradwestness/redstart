@@ -22,26 +22,24 @@ final class FleetStatusEdgeCaseTests: XCTestCase {
               "host_web_url": "https://gpu-box.ts.net",
               "host_ws_url": "wss://gpu-box.ts.net/acp",
               "is_self": false,
-              "item": {
-                "id": "wait:human-1",
-                "kind": "parked_wait",
-                "priority": 2,
-                "agent_id": "agy",
-                "agent_label": "Antigravity",
-                "session_id": "s-human",
-                "session_title": "Approve deploy",
-                "summary": "Ready to deploy?",
-                "created_at_ms": 1796600000000,
-                "parked_wait": {
-                  "wait_id": "human-1",
-                  "run_id": "run-1",
-                  "wait_kind": "human",
-                  "title": "Deploy",
-                  "prompt": "Ready to deploy?",
-                  "input_kind": "confirm",
-                  "options": [],
-                  "hibernated": false
-                }
+              "id": "wait:human-1",
+              "kind": "parked_wait",
+              "priority": 2,
+              "agent_id": "agy",
+              "agent_label": "Antigravity",
+              "session_id": "s-human",
+              "session_title": "Approve deploy",
+              "summary": "Ready to deploy?",
+              "created_at_ms": 1796600000000,
+              "parked_wait": {
+                "wait_id": "human-1",
+                "run_id": "run-1",
+                "wait_kind": "human",
+                "title": "Deploy",
+                "prompt": "Ready to deploy?",
+                "input_kind": "confirm",
+                "options": [],
+                "hibernated": false
               }
             },
             {
@@ -50,25 +48,23 @@ final class FleetStatusEdgeCaseTests: XCTestCase {
               "host_web_url": "https://gpu-box.ts.net",
               "host_ws_url": "wss://gpu-box.ts.net/acp",
               "is_self": false,
-              "item": {
-                "id": "wait:timer-1",
-                "kind": "parked_wait",
-                "priority": 3,
-                "agent_id": "agy",
-                "agent_label": "Antigravity",
-                "session_id": "s-timer",
-                "session_title": "Sleeping job",
-                "summary": "Waiting for timer",
-                "created_at_ms": 1796600000000,
-                "parked_wait": {
-                  "wait_id": "timer-1",
-                  "run_id": "run-2",
-                  "wait_kind": "timer",
-                  "title": "Sleep",
-                  "prompt": "Waiting 10m",
-                  "options": [],
-                  "hibernated": true
-                }
+              "id": "wait:timer-1",
+              "kind": "parked_wait",
+              "priority": 3,
+              "agent_id": "agy",
+              "agent_label": "Antigravity",
+              "session_id": "s-timer",
+              "session_title": "Sleeping job",
+              "summary": "Waiting for timer",
+              "created_at_ms": 1796600000000,
+              "parked_wait": {
+                "wait_id": "timer-1",
+                "run_id": "run-2",
+                "wait_kind": "timer",
+                "title": "Sleep",
+                "prompt": "Waiting 10m",
+                "options": [],
+                "hibernated": true
               }
             }
           ]

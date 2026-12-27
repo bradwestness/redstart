@@ -22,17 +22,15 @@ final class FleetStatusTests: XCTestCase {
               "host_web_url": "https://gpu-box.ts.net",
               "host_ws_url": "wss://gpu-box.ts.net/acp",
               "is_self": false,
-              "item": {
-                "id": "att-1",
-                "kind": "permission",
-                "priority": 100,
-                "agent_id": "agy",
-                "agent_label": "Antigravity",
-                "session_id": "s-remote",
-                "session_title": "GPU training",
-                "summary": "Approve command",
-                "created_at_ms": 1796600000000
-              }
+              "id": "att-1",
+              "kind": "permission",
+              "priority": 1,
+              "agent_id": "agy",
+              "agent_label": "Antigravity",
+              "session_id": "s-remote",
+              "session_title": "GPU training",
+              "summary": "Approve command",
+              "created_at_ms": 1796600000000
             }
           ]
         }
