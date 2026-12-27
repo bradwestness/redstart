@@ -17,6 +17,15 @@ struct RootNavigationView: View {
         return .automatic
     }()
 
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = {
+        #if DEBUG
+        if DebugDemoLaunchConfig.fromEnvironment()?.column == "sidebar" {
+            return .sidebar
+        }
+        #endif
+        return .detail
+    }()
+
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     var body: some View {
@@ -24,9 +33,13 @@ struct RootNavigationView: View {
             if store.savedHosts.isEmpty {
                 onboardingView
             } else {
-                NavigationSplitView(columnVisibility: $columnVisibility) {
+                NavigationSplitView(
+                    columnVisibility: $columnVisibility,
+                    preferredCompactColumn: $preferredCompactColumn
+                ) {
                     SidebarView(store: store) {
                         columnVisibility = .detailOnly
+                        preferredCompactColumn = .detail
                     }
                 } detail: {
                     ChatTimelineView(store: store)
