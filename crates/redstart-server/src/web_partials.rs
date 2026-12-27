@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use chrono::{Local, TimeZone};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 use crate::git_graph::{GitGraphCommit, GitHistoryResponse};
 use crate::git_rail_layout::{RailNodeKind, rail_color_at, render_semantic_rail_svg_paths};
@@ -36,7 +36,7 @@ fn format_local_date(unix_secs: i64) -> String {
 
 /// Renders the Git History inspector panel partial with server-rendered SVG lane rails.
 #[must_use]
-pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cwd: &str) -> Markup {
+pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cwd: &str) -> Html {
     let cwd_q = encode_query_component(cwd);
     let cp_q = if hist.include_checkpoints {
         "&include_checkpoints=1"
@@ -95,7 +95,7 @@ pub fn render_git_history_panel(hist: &GitHistoryResponse, base_prefix: &str, cw
     }
 }
 
-fn render_commit_row(c: &GitGraphCommit, palette: &[String]) -> Markup {
+fn render_commit_row(c: &GitGraphCommit, palette: &[String]) -> Html {
     let date_str = format_local_date(c.timestamp);
     html! {
         div class="rs-graph-row" data-commit-hash=(c.hash) {
@@ -115,7 +115,7 @@ fn render_commit_row(c: &GitGraphCommit, palette: &[String]) -> Markup {
     }
 }
 
-fn render_commit_rail_svg(c: &GitGraphCommit, palette: &[String]) -> Markup {
+fn render_commit_rail_svg(c: &GitGraphCommit, palette: &[String]) -> Html {
     let row = &c.rail;
     let lane_w: usize = 14;
     let w = (row.lanes.clamp(1, 10) * lane_w + 10).max(24);
@@ -137,7 +137,8 @@ fn render_commit_rail_svg(c: &GitGraphCommit, palette: &[String]) -> Markup {
     html! {
         div class="rs-rail-wrap" style=(format!("width:{w}px;")) {
             svg class="rs-rail-svg" viewBox=(format!("0 0 {w} 100")) preserveAspectRatio="none" {
-                (PreEscaped(paths))
+                // XSS-SAFETY: `paths` contains only server-formatted git-rail SVG primitives.
+                (Html::from_already_escaped(paths))
             }
             span class=(dot_class) style=(dot_style) {}
         }
@@ -146,11 +147,7 @@ fn render_commit_rail_svg(c: &GitGraphCommit, palette: &[String]) -> Markup {
 
 /// Renders the New Session dialog's directory list partial + OOB `#rs-dir-current` breadcrumb.
 #[must_use]
-pub fn render_dirs_partial(
-    listing: &DirectoryListResponse,
-    base_prefix: &str,
-    cwd: &str,
-) -> Markup {
+pub fn render_dirs_partial(listing: &DirectoryListResponse, base_prefix: &str, cwd: &str) -> Html {
     render_dirs_partial_for_host(listing, base_prefix, cwd, None)
 }
 
@@ -162,7 +159,7 @@ pub fn render_dirs_partial_for_host(
     base_prefix: &str,
     cwd: &str,
     host_id: Option<&str>,
-) -> Markup {
+) -> Html {
     let current = if listing.current_dir.is_empty() {
         "/"
     } else {
@@ -230,7 +227,7 @@ pub fn render_dirs_error_partial(
     current_label: &str,
     message: &str,
     host_id: Option<&str>,
-) -> Markup {
+) -> Html {
     let current = if current_label.trim().is_empty() {
         "/"
     } else {
@@ -259,7 +256,7 @@ const ICON_COPY_SM: &str = r#"<rect width="14" height="14" x="8" y="8" rx="2" ry
 /// external CLI/TUI process (`live_external`), clarifying ACP divergence behavior and offering
 /// read-only refresh plus one-click copy of the native terminal resume command.
 #[must_use]
-pub(crate) fn render_external_cli_banner() -> Markup {
+pub(crate) fn render_external_cli_banner() -> Html {
     html! {
         div class="rs-external-cli-banner" id="rs-external-cli-banner" role="status" hidden {
             div class="rs-ext-cli-copy" {

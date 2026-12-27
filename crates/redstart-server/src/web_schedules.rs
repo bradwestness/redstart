@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::db::ScheduledTask;
 use crate::web::{ICON_X, lucide};
@@ -29,7 +29,7 @@ const INTERVAL_PRESETS: [(&str, &str); 8] = [
 /// Renders the list-first Scheduled Tasks modal dialog with a 3-step Create/Edit wizard.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn render_schedules_dialog(schedules_post_url: &str) -> Markup {
+pub fn render_schedules_dialog(schedules_post_url: &str) -> Html {
     html! {
         dialog id="rs-schedules-dialog" class="rs-viewer-dialog" {
             article class="rs-viewer-article rs-sched-article" style="max-width:740px;" {
@@ -157,7 +157,7 @@ pub fn render_schedules_dialog(schedules_post_url: &str) -> Markup {
     }
 }
 
-fn render_schedule_builder() -> Markup {
+fn render_schedule_builder() -> Html {
     html! {
         div class="rs-sched-field" {
             span class="rs-sched-field-lbl" { "Schedule" }
@@ -231,7 +231,7 @@ fn render_schedule_builder() -> Markup {
 
 /// Renders the Scheduled Tasks list partial with declarative HTMX actions.
 #[must_use]
-pub fn render_schedules_list(items: &[ScheduledTask], base_prefix: &str) -> Markup {
+pub fn render_schedules_list(items: &[ScheduledTask], base_prefix: &str) -> Html {
     html! {
         (render_schedule_error(None))
         @if items.is_empty() {
@@ -254,7 +254,7 @@ pub fn render_schedules_list(items: &[ScheduledTask], base_prefix: &str) -> Mark
 
 /// Renders an HTMX OOB error banner for `#rs-sched-error`.
 #[must_use]
-pub fn render_schedule_error(error_msg: Option<&str>) -> Markup {
+pub fn render_schedule_error(error_msg: Option<&str>) -> Html {
     html! {
         div id="rs-sched-error"
             class="rs-sched-error"
@@ -268,7 +268,7 @@ pub fn render_schedule_error(error_msg: Option<&str>) -> Markup {
     }
 }
 
-fn render_schedule_actions(task: &ScheduledTask, run_url: &str, del_url: &str) -> Markup {
+fn render_schedule_actions(task: &ScheduledTask, run_url: &str, del_url: &str) -> Html {
     let edit_json = serde_json::to_string(task).unwrap_or_default();
     html! {
         div class="rs-sched-row-actions" {
@@ -312,7 +312,7 @@ fn render_schedule_actions(task: &ScheduledTask, run_url: &str, del_url: &str) -
     }
 }
 
-fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Markup {
+fn render_schedule_card(task: &ScheduledTask, base_prefix: &str) -> Html {
     let id_q = encode_query_component(&task.id);
     let toggle_url = format!("{base_prefix}/partials/schedules/{id_q}/toggle");
     let run_url = format!("{base_prefix}/partials/schedules/{id_q}/run");

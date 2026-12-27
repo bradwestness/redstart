@@ -1,12 +1,12 @@
 //! Maud modal dialog markup for Peer-to-Peer Worktree Teleport ("Continue on another host")
 //! and Cross-OS Build/Verify Matrix ("Verify across hosts").
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::web::{ICON_X, lucide};
 
 /// Renders `#rs-teleport-dialog` and `#rs-matrix-dialog`.
-pub(crate) fn render_teleport_and_matrix_dialogs() -> Markup {
+pub(crate) fn render_teleport_and_matrix_dialogs() -> Html {
     html! {
         dialog id="rs-teleport-dialog" {
             article style="max-width: 540px; width: 92vw;" {
@@ -91,7 +91,7 @@ pub(crate) fn render_teleport_and_matrix_dialogs() -> Markup {
     }
 }
 
-fn render_handoff_dialog() -> Markup {
+fn render_handoff_dialog() -> Html {
     html! {
         dialog id="rs-handoff-dialog" {
             article style="max-width: 520px; width: 92vw;" {

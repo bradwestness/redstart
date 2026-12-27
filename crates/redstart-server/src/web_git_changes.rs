@@ -1,4 +1,4 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::git_status::{GitFileChange, GitStatusResponse};
 use crate::web::{ICON_ARROW_DOWN, ICON_ARROW_UP, lucide};
@@ -104,7 +104,7 @@ pub fn diffstat_five_blocks(added: u32, removed: u32) -> (usize, usize, usize) {
     (green, 5 - green, 0)
 }
 
-fn render_diffstat_blocks(added: u32, removed: u32) -> Markup {
+fn render_diffstat_blocks(added: u32, removed: u32) -> Html {
     let (green, red, neutral) = diffstat_five_blocks(added, removed);
     html! {
         span class="rs-diffstat-blocks" aria-hidden="true" {
@@ -137,7 +137,7 @@ fn format_file_tooltip(f: &GitFileChange, kind: GitChangeKind) -> String {
     }
 }
 
-fn render_git_file_row(f: &GitFileChange) -> Markup {
+fn render_git_file_row(f: &GitFileChange) -> Html {
     let kind = GitChangeKind::from_status(&f.status);
     let (dir_part, file_name) = split_leading_path(&f.path);
     let tooltip = format_file_tooltip(f, kind);
@@ -184,7 +184,7 @@ fn render_git_file_row(f: &GitFileChange) -> Markup {
 
 /// Renders the Git Changes inspector panel partial plus an HTMX OOB update for `#rs-branch-pill`.
 #[must_use]
-pub fn render_git_changes_panel(g: &GitStatusResponse) -> Markup {
+pub fn render_git_changes_panel(g: &GitStatusResponse) -> Html {
     let branch_name = g.branch.as_deref().unwrap_or("HEAD");
     let show_pill = g.is_repo && g.branch.as_deref().is_some_and(|b| !b.is_empty());
     let pill_text = if g.files.is_empty() {

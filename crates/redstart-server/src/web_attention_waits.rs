@@ -1,6 +1,6 @@
 //! Maud HTMX partial rendering helpers for `parked_wait` Needs Attention Inbox cards.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::attention::AttentionItem;
 use crate::attention_waits::AttentionParkedWaitData;
@@ -34,7 +34,7 @@ pub(crate) fn parked_wait_kind_label(item: &AttentionItem) -> &'static str {
 
 /// Returns the Lucide SVG icon for a `parked_wait` attention item.
 #[must_use]
-pub(crate) fn render_parked_wait_icon(item: &AttentionItem, size: u8) -> Markup {
+pub(crate) fn render_parked_wait_icon(item: &AttentionItem, size: u8) -> Html {
     match item
         .parked_wait
         .as_ref()
@@ -49,7 +49,7 @@ pub(crate) fn render_parked_wait_icon(item: &AttentionItem, size: u8) -> Markup 
 
 /// Renders compact metadata pills (topic, countdown, hibernated badge) inside a `parked_wait` card.
 #[must_use]
-pub(crate) fn render_parked_wait_meta(wait: &AttentionParkedWaitData, now_ms: i64) -> Markup {
+pub(crate) fn render_parked_wait_meta(wait: &AttentionParkedWaitData, now_ms: i64) -> Html {
     let countdown = wait
         .wake_at_ms
         .map(|target| format_wake_countdown(target, now_ms));
@@ -79,7 +79,7 @@ pub(crate) fn render_parked_wait_actions(
     base_prefix: &str,
     active_session: &str,
     compact: bool,
-) -> Markup {
+) -> Html {
     let Some(ref wait) = item.parked_wait else {
         return html! {};
     };
@@ -163,7 +163,7 @@ pub(crate) fn render_fleet_parked_wait_actions(
     host_id: &str,
     wait: &AttentionParkedWaitData,
     base_prefix: &str,
-) -> Markup {
+) -> Html {
     let wait_post = format!("{base_prefix}/partials/fleet/inbox/wait");
     if wait.wait_kind == "human" {
         let mode = wait.input_kind.as_deref().unwrap_or("confirm");

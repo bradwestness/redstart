@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use redstart_protocol::dynamic_panel::{
     PanelAction, PanelActionKind, PanelBlock, PanelIcon, PanelKeyValue, PanelMetric, PanelTone,
     SessionPanelRecord, normalize_sparkline_points,
@@ -34,7 +34,7 @@ const ICON_EXTERNAL: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path
 
 /// Renders the `Panels` inspector tab chip with live badge slot.
 #[must_use]
-pub(crate) fn render_panels_inspector_tab() -> Markup {
+pub(crate) fn render_panels_inspector_tab() -> Html {
     html! {
         button type="button" class="rs-chip rs-panels-tab-btn" id="rs-inspector-tab-panels" data-tab="panels" title="Agent-authored dynamic workspace panels" {
             span { "Panels" }
@@ -45,7 +45,7 @@ pub(crate) fn render_panels_inspector_tab() -> Markup {
 
 /// Renders the initial hidden `Panels` inspector body container with `hx-sync="this:replace"`.
 #[must_use]
-pub(crate) fn render_panels_inspector_body() -> Markup {
+pub(crate) fn render_panels_inspector_body() -> Html {
     html! {
         div class="rs-inspector-panel" id="rs-inspector-panel-panels" data-panel="panels" hx-sync="this:replace" hidden {
             div class="rs-muted" { "Loading panels…" }
@@ -83,7 +83,7 @@ const fn tone_class(tone: PanelTone) -> &'static str {
 
 /// Renders the full Panels Deck partial for a session.
 #[must_use]
-pub fn render_panels_deck(session_id: &str, panels: &[SessionPanelRecord], dark: bool) -> Markup {
+pub fn render_panels_deck(session_id: &str, panels: &[SessionPanelRecord], dark: bool) -> Html {
     let min_refresh = panels
         .iter()
         .filter_map(|p| p.live_binding.as_ref().and_then(|b| b.refresh_secs))
@@ -111,7 +111,7 @@ pub fn render_panels_deck(session_id: &str, panels: &[SessionPanelRecord], dark:
     }
 }
 
-fn render_panel_card(panel: &SessionPanelRecord, dark: bool) -> Markup {
+fn render_panel_card(panel: &SessionPanelRecord, dark: bool) -> Html {
     let refresh_secs = panel.live_binding.as_ref().and_then(|b| b.refresh_secs);
     html! {
         article class="rs-panel-card"
@@ -169,7 +169,7 @@ fn render_panel_card(panel: &SessionPanelRecord, dark: bool) -> Markup {
     }
 }
 
-fn render_block_title(title: Option<&str>) -> Markup {
+fn render_block_title(title: Option<&str>) -> Html {
     html! {
         @if let Some(t) = title {
             div class="rs-panel-block-title" { (t) }
@@ -177,7 +177,7 @@ fn render_block_title(title: Option<&str>) -> Markup {
     }
 }
 
-fn render_panel_block(panel_id: &str, block: &PanelBlock, dark: bool) -> Markup {
+fn render_panel_block(panel_id: &str, block: &PanelBlock, dark: bool) -> Html {
     match block {
         PanelBlock::Metrics { title, items } => render_metrics_block(title.as_deref(), items),
         PanelBlock::KeyValues { title, items } => render_kv_block(title.as_deref(), items),
@@ -215,7 +215,7 @@ fn render_panel_block(panel_id: &str, block: &PanelBlock, dark: bool) -> Markup 
     }
 }
 
-fn render_sparkline_svg(values: &[f64]) -> Markup {
+fn render_sparkline_svg(values: &[f64]) -> Html {
     let pts = normalize_sparkline_points(values);
     if pts.len() < 2 {
         return html! {};
@@ -248,7 +248,7 @@ fn render_sparkline_svg(values: &[f64]) -> Markup {
     }
 }
 
-fn render_metrics_block(title: Option<&str>, items: &[PanelMetric]) -> Markup {
+fn render_metrics_block(title: Option<&str>, items: &[PanelMetric]) -> Html {
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))
@@ -270,7 +270,7 @@ fn render_metrics_block(title: Option<&str>, items: &[PanelMetric]) -> Markup {
     }
 }
 
-fn render_kv_block(title: Option<&str>, items: &[PanelKeyValue]) -> Markup {
+fn render_kv_block(title: Option<&str>, items: &[PanelKeyValue]) -> Html {
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))
@@ -304,7 +304,7 @@ fn render_kv_block(title: Option<&str>, items: &[PanelKeyValue]) -> Markup {
     }
 }
 
-fn render_table_block(title: Option<&str>, columns: &[String], rows: &[Vec<String>]) -> Markup {
+fn render_table_block(title: Option<&str>, columns: &[String], rows: &[Vec<String>]) -> Html {
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))
@@ -343,7 +343,7 @@ fn render_checklist_block(
     checklist_id: &str,
     title: Option<&str>,
     items: &[redstart_protocol::dynamic_panel::PanelChecklistItem],
-) -> Markup {
+) -> Html {
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))
@@ -374,7 +374,7 @@ fn render_code_block(
     language: Option<&str>,
     content: &str,
     file_path: Option<&str>,
-) -> Markup {
+) -> Html {
     html! {
         section class="rs-panel-block" {
             div class="rs-panel-code-hdr" {
@@ -410,13 +410,14 @@ fn render_code_block(
     }
 }
 
-fn render_mermaid_block(title: Option<&str>, diagram: &str, dark: bool) -> Markup {
+fn render_mermaid_block(title: Option<&str>, diagram: &str, dark: bool) -> Html {
     let rendered = render_svg_cached_with_width("mermaid", diagram, dark, Some(360));
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))
             @if let Some(svg) = rendered {
-                div class="rs-panel-mermaid-svg" { (PreEscaped(svg.as_ref())) }
+                // XSS-SAFETY: `svg` is produced by the server's sanitized Mermaid SVG renderer.
+                div class="rs-panel-mermaid-svg" { (Html::from_already_escaped(svg.as_ref().to_owned())) }
             } @else {
                 pre class="rs-panel-code rs-mono" { code { (diagram) } }
             }
@@ -424,7 +425,7 @@ fn render_mermaid_block(title: Option<&str>, diagram: &str, dark: bool) -> Marku
     }
 }
 
-fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelAction]) -> Markup {
+fn render_actions_block(panel_id: &str, title: Option<&str>, items: &[PanelAction]) -> Html {
     html! {
         section class="rs-panel-block" {
             (render_block_title(title))

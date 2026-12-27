@@ -11,7 +11,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::DateTime;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::agent_quota::{AgentQuotaBucket, AgentQuotaEntry, AgentQuotaResponse};
 use crate::auth::{CapabilitySet, RequestAuth};
@@ -208,7 +208,7 @@ fn bucket_remaining_pct(bucket: &AgentQuotaBucket) -> Option<u32> {
     Some((clamped as u32).min(100))
 }
 
-fn render_bucket_row(bucket: &AgentQuotaBucket, now_secs: i64) -> Markup {
+fn render_bucket_row(bucket: &AgentQuotaBucket, now_secs: i64) -> Html {
     let remaining_pct = bucket_remaining_pct(bucket);
     let color = remaining_pct.map_or("var(--rs-accent)", bucket_bar_color);
     let reset = bucket
@@ -243,7 +243,7 @@ fn render_agent_quota_card(
     entry: &AgentQuotaEntry,
     show_agent_header: bool,
     now_secs: i64,
-) -> Markup {
+) -> Html {
     html! {
         div class="rs-quota-agent" {
             @if show_agent_header || entry.plan_type.is_some() || entry.host_name.is_some() {
@@ -295,7 +295,7 @@ pub(crate) fn render_agent_quota_partial(
     active_agent: Option<&str>,
     has_multiple_agents: bool,
     scope_all: bool,
-) -> Markup {
+) -> Html {
     let now_secs = now_unix_secs_i64();
     let active_qs = active_agent
         .filter(|s| !s.is_empty())

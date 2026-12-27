@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 use tracing::warn;
 
 use crate::auth::AuthPrincipal;
@@ -39,7 +39,7 @@ pub(crate) fn apply_security_headers(headers: &mut HeaderMap) {
 /// Renders the branded Redstart Unlock screen when token auth is enabled and the browser is not yet
 /// authenticated.
 #[must_use]
-pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str>) -> Markup {
+pub fn render_unlock_page(host_name: &str, base_prefix: &str, error: Option<&str>) -> Html {
     let assets = web_assets::urls(base_prefix);
     let favicon_href = format!("{base_prefix}/favicon.ico");
     let manifest_href = format!("{base_prefix}/manifest.webmanifest");

@@ -1,7 +1,7 @@
 //! Maud HTML markup for Redstart's Sandboxed Virtual Browser bottom-docked / full-screen pane
 //! (`#rs-vdisplay-pane`) and its Workspace action trigger button (`#rs-vdisplay-btn`).
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::web::{ICON_REFRESH, ICON_X, lucide};
 
@@ -19,7 +19,7 @@ const ICON_TRASH: &str = r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-
 
 /// Renders the `Virtual Browser` workspace toolbar button next to `Private Shell`.
 #[must_use]
-pub(crate) fn render_vdisplay_action_btn() -> Markup {
+pub(crate) fn render_vdisplay_action_btn() -> Html {
     html! {
         button type="button" class="rs-inspector-action-btn" id="rs-vdisplay-btn"
             title="Open isolated sandboxed Virtual Browser pane (Alt+B)" {
@@ -33,7 +33,7 @@ pub(crate) fn render_vdisplay_action_btn() -> Markup {
 /// of `.rs-main` beneath the composer (resizable via top splitter, hideable while running, and
 /// toggleable to full-screen — matching Private Shell `#rs-pty-pane`).
 #[must_use]
-pub(crate) fn render_vdisplay_pane() -> Markup {
+pub(crate) fn render_vdisplay_pane() -> Html {
     html! {
         section id="rs-vdisplay-pane"
             class="rs-vdisplay-pane"

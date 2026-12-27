@@ -1,11 +1,11 @@
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 
 use crate::web_assets;
 use crate::web_attention_partial::ICON_BELL;
 use crate::web_schedules::render_schedules_dialog;
 
 /// Renders a crisp inline Lucide SVG icon (24x24 viewBox, stroke-width 2).
-pub(crate) fn lucide(path: &str, size: u8) -> Markup {
+pub(crate) fn lucide(path: &str, size: u8) -> Html {
     html! {
         svg xmlns="http://www.w3.org/2000/svg"
             width=(size)
@@ -18,7 +18,8 @@ pub(crate) fn lucide(path: &str, size: u8) -> Markup {
             stroke-linejoin="round"
             aria-hidden="true"
             style="display:block;flex-shrink:0;" {
-            (PreEscaped(path))
+            // XSS-SAFETY: `path` is a hardcoded Lucide SVG path constant.
+            (Html::from_already_escaped(path.to_owned()))
         }
     }
 }
@@ -66,7 +67,7 @@ fn compact_topbar_cwd(raw: &str) -> &str {
 /// Renders the MASH-stack + Pico CSS Redstart Web UI shell with fingerprinted static assets.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> Markup {
+pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> Html {
     let assets = web_assets::urls(base_prefix);
     let favicon_href = format!("{base_prefix}/favicon.ico");
     let manifest_href = format!("{base_prefix}/manifest.webmanifest");
@@ -91,7 +92,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
                 link rel="stylesheet" href=(assets.pico_css);
                 link rel="stylesheet" href=(assets.fonts_css);
                 link rel="stylesheet" href=(assets.web_css);
-                script type="importmap" { (PreEscaped(&assets.import_map_json)) }
+                script type="importmap" { (Html::from_already_escaped(assets.import_map_json.clone())) }
                 script src=(assets.htmx_js) {}
             }
             body {
@@ -330,7 +331,7 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> M
     }
 }
 
-fn render_ws_action(id: &str, title: &str, icon: &str, label: &str) -> Markup {
+fn render_ws_action(id: &str, title: &str, icon: &str, label: &str) -> Html {
     html! {
         button type="button" class="rs-inspector-action-btn" id=(id) title=(title) {
             (lucide(icon, 13))
@@ -339,7 +340,7 @@ fn render_ws_action(id: &str, title: &str, icon: &str, label: &str) -> Markup {
     }
 }
 
-fn render_chip_rail(list_id: &str) -> Markup {
+fn render_chip_rail(list_id: &str) -> Html {
     html! {
         div class="rs-chips-rail" {
             button type="button" class="rs-chips-scroll-btn is-prev" data-chip-scroll="prev" aria-label="Scroll left" tabindex="-1" hidden { (lucide(ICON_CHEVRON_LEFT, 14)) }
@@ -349,7 +350,7 @@ fn render_chip_rail(list_id: &str) -> Markup {
     }
 }
 
-pub(crate) fn render_dialog_header(title: &str, close_id: &str) -> Markup {
+pub(crate) fn render_dialog_header(title: &str, close_id: &str) -> Html {
     html! {
         header class="rs-dialog-hdr" {
             strong { (title) }
@@ -358,7 +359,7 @@ pub(crate) fn render_dialog_header(title: &str, close_id: &str) -> Markup {
     }
 }
 
-fn render_about_link(title: &str, href: &str, display_url: &str) -> Markup {
+fn render_about_link(title: &str, href: &str, display_url: &str) -> Html {
     html! {
         a class="rs-about-link" href=(href) target="_blank" rel="noopener noreferrer" {
             span class="rs-about-link-title" { (title) }
@@ -368,7 +369,7 @@ fn render_about_link(title: &str, href: &str, display_url: &str) -> Markup {
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Markup {
+fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &str) -> Html {
     html! {
         dialog id="rs-new-session-dialog" {
             article style="max-width: 560px; width: 92vw;" {

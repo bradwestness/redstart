@@ -1,6 +1,6 @@
 //! Maud HTML markup for the Private Shell (`#rs-pty-pane`) bottom-docked / full-screen pane.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::web::{ICON_X, lucide};
 
@@ -17,7 +17,7 @@ const ICON_CHEVRON_DOWN: &str = r#"<path d="m6 9 6 6 6-6"/>"#;
 /// (resizable via top splitter, toggleable to full-screen) with fingerprinted vendored `xterm.js`
 /// asset URLs stored on data attributes for lazy loading on first open.
 #[must_use]
-pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &str) -> Markup {
+pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &str) -> Html {
     html! {
         section id="rs-pty-pane"
             class="rs-pty-pane"
@@ -103,7 +103,7 @@ pub(crate) fn render_pty_pane(xterm_css: &str, xterm_js: &str, xterm_fit_js: &st
     }
 }
 
-fn render_pty_insecure_card() -> Markup {
+fn render_pty_insecure_card() -> Html {
     html! {
         div class="rs-pty-insecure" id="rs-pty-insecure" hidden {
             div class="rs-pty-insecure-card" {
