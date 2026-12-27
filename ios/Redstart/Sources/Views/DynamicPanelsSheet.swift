@@ -257,6 +257,9 @@ struct DynamicPanelsSheet: View {
                     isBusy: mutationFence.isMutating,
                     textSize: store.chatTextSize,
                     palette: palette,
+                    hostBaseUrl: store.activeHost?.baseUrl,
+                    authToken: store.activeToken,
+                    diagramCacheEpoch: store.diagramCacheEpoch,
                     onToggleChecklist: { checklistId, itemId, checked in
                         Task {
                             await toggleChecklist(

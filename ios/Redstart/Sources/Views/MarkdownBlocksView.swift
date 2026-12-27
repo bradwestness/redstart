@@ -9,6 +9,9 @@ struct MarkdownBlocksView: View {
     let fontFamily: ChatFontFamily
     let textSize: ChatTextSize
     let palette: RedstartPalette
+    var hostBaseUrl: String? = nil
+    var authToken: String? = nil
+    var diagramCacheEpoch: UInt64 = 0
 
     var body: some View {
         let healed = isStreaming ? healStreamingMarkdown(raw: rawMarkdown) : rawMarkdown
@@ -33,16 +36,35 @@ struct MarkdownBlocksView: View {
                 palette: palette
             )
         case .code(let language, let code, _):
-            CodeBlockCard(
-                language: language,
-                code: code,
-                textSize: textSize,
-                palette: palette
-            )
+            if language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+                HostDiagramCardView(
+                    kind: .mermaid,
+                    title: nil,
+                    source: code,
+                    isStreaming: isStreaming,
+                    hostBaseUrl: hostBaseUrl,
+                    authToken: authToken,
+                    diagramCacheEpoch: diagramCacheEpoch,
+                    textSize: textSize,
+                    palette: palette
+                )
+            } else {
+                CodeBlockCard(
+                    language: language,
+                    code: code,
+                    textSize: textSize,
+                    palette: palette
+                )
+            }
         case .math(let latex, _):
-            CodeBlockCard(
-                language: "math",
-                code: latex,
+            HostDiagramCardView(
+                kind: .math,
+                title: nil,
+                source: latex,
+                isStreaming: isStreaming,
+                hostBaseUrl: hostBaseUrl,
+                authToken: authToken,
+                diagramCacheEpoch: diagramCacheEpoch,
                 textSize: textSize,
                 palette: palette
             )
@@ -74,7 +96,13 @@ struct MarkdownBlocksView: View {
             }
             .padding(.vertical, 2)
         case .callout(let kind, let text):
-            CalloutCard(kind: kind, text: text, palette: palette)
+            CalloutCard(
+                kind: kind,
+                text: text,
+                fontFamily: fontFamily,
+                textSize: textSize,
+                palette: palette
+            )
         case .taskList(let items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -128,7 +156,10 @@ private struct MarkdownProseText: View {
 
     var body: some View {
         Group {
-            if let attributed = MarkdownLinkSanitizer.sanitizedAttributedMarkdown(markdown) {
+            if let attributed = InlineMathFormatter.attributedMarkdown(
+                markdown,
+                basePointSize: textSize.bodyPointSize
+            ) {
                 Text(attributed)
             } else {
                 Text(markdown)
@@ -270,6 +301,8 @@ private struct MarkdownTableCard: View {
 private struct CalloutCard: View {
     let kind: CoreCalloutKind
     let text: String
+    let fontFamily: ChatFontFamily
+    let textSize: ChatTextSize
     let palette: RedstartPalette
 
     var body: some View {
@@ -278,10 +311,20 @@ private struct CalloutCard: View {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(tint)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(palette.primaryText)
-                .textSelection(.enabled)
+            Group {
+                if let attributed = InlineMathFormatter.attributedMarkdown(
+                    text,
+                    basePointSize: max(13.5, textSize.bodyPointSize - 1.0)
+                ) {
+                    Text(attributed)
+                } else {
+                    Text(text)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(palette.primaryText)
+            .lineSpacing(3)
+            .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)

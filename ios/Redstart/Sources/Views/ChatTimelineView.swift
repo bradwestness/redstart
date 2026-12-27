@@ -33,9 +33,13 @@ struct ChatTimelineView: View {
                         } else if store.timeline.isEmpty {
                             emptySessionPlaceholder
                         } else {
-                            ForEach(store.timeline) { item in
-                                timelineRow(item)
-                                    .id(item.id)
+                            let entries = ToolRunGrouper.group(
+                                items: store.timeline,
+                                isGenerating: store.isGenerating
+                            )
+                            ForEach(entries) { entry in
+                                timelineEntryRow(entry)
+                                    .id(entry.id)
                             }
                         }
 
@@ -296,6 +300,22 @@ struct ChatTimelineView: View {
     }
 
     @ViewBuilder
+    private func timelineEntryRow(_ entry: TimelineDisplayEntry) -> some View {
+        switch entry {
+        case .single(let item):
+            timelineRow(item)
+        case .activityGroup(_, let items, let summary, _, let status):
+            ToolGroupDisclosureCard(
+                summary: summary,
+                items: items,
+                status: status,
+                textSize: store.chatTextSize,
+                palette: palette
+            )
+        }
+    }
+
+    @ViewBuilder
     private func timelineRow(_ item: TimelineItem) -> some View {
         switch item.kind {
         case .userMessage:
@@ -315,7 +335,10 @@ struct ChatTimelineView: View {
                 isStreaming: item.isStreaming,
                 fontFamily: store.chatFontFamily,
                 textSize: store.chatTextSize,
-                palette: palette
+                palette: palette,
+                hostBaseUrl: store.activeHost?.baseUrl,
+                authToken: store.activeToken,
+                diagramCacheEpoch: store.diagramCacheEpoch
             )
         case .thought:
             ThoughtDisclosureRow(text: item.text, isStreaming: item.isStreaming, palette: palette)
@@ -335,38 +358,5 @@ struct ChatTimelineView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 4)
         }
-    }
-}
-
-private struct ThoughtDisclosureRow: View {
-    let text: String
-    let isStreaming: Bool
-    let palette: RedstartPalette
-
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4)
-        } label: {
-            Label(
-                isStreaming ? "Thinking…" : "Thought",
-                systemImage: "brain.head.profile"
-            )
-            .font(.caption.weight(.medium))
-            .foregroundStyle(palette.secondaryText)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(palette.chromeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(palette.hairline, lineWidth: 1)
-        )
     }
 }

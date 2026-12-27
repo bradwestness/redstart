@@ -69,6 +69,9 @@ struct DynamicPanelBlockView: View {
     let isBusy: Bool
     let textSize: ChatTextSize
     let palette: RedstartPalette
+    var hostBaseUrl: String? = nil
+    var authToken: String? = nil
+    var diagramCacheEpoch: UInt64 = 0
     let onToggleChecklist: (_ checklistId: String, _ itemId: String, _ checked: Bool) -> Void
     let onInvokeAction: (_ action: CorePanelAction, _ value: String?) -> Void
 
@@ -87,7 +90,17 @@ struct DynamicPanelBlockView: View {
         case .code(let title, let language, let content, let filePath):
             codeBlock(title: title, language: language, content: content, filePath: filePath)
         case .mermaid(let title, let diagram):
-            codeBlock(title: title ?? "Diagram", language: "mermaid", content: diagram, filePath: nil)
+            HostDiagramCardView(
+                kind: .mermaid,
+                title: title ?? "Diagram",
+                source: diagram,
+                isStreaming: false,
+                hostBaseUrl: hostBaseUrl,
+                authToken: authToken,
+                diagramCacheEpoch: diagramCacheEpoch,
+                textSize: textSize,
+                palette: palette
+            )
         case .actions(let title, let items):
             actionsBlock(title: title, items: items)
         }
