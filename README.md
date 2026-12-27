@@ -59,6 +59,9 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 Run the one-command interactive setup wizard (100% user-level — no `sudo`, Administrator elevation, or Rust toolchain required; downloads and SHA-256-verifies the latest tagged `redstart-server` release binary by default—or builds from source with `--from-source` / inside a local clone—discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
 
 ```bash
+# Homebrew (macOS / Linux)
+brew install bradwestness/tap/redstart && redstart-server setup
+
 # Linux / macOS (zero Rust or git clone required)
 curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
 
