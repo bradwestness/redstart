@@ -194,28 +194,28 @@ actor HostDiagramRenderer {
                         data: data,
                         scale: CGFloat(Self.defaultRenderScale)
                     ) else {
-                        await self.recordUnsupported(key: key, generation: generation)
-                        await self.finishInFlight(key: key, request: request, result: nil)
+                        self.recordUnsupported(key: key, generation: generation)
+                        self.finishInFlight(key: key, request: request, result: nil)
                         return
                     }
                     let wrapped = SendableDiagramImage(image: decoded.image)
-                    await self.recordImage(
+                    self.recordImage(
                         wrapped,
                         cost: max(data.count, decoded.pixelCost),
                         key: key,
                         generation: generation
                     )
-                    await self.finishInFlight(key: key, request: request, result: wrapped)
+                    self.finishInFlight(key: key, request: request, result: wrapped)
                     return
                 case .unsupported:
-                    await self.recordUnsupported(key: key, generation: generation)
-                    await self.finishInFlight(key: key, request: request, result: nil)
+                    self.recordUnsupported(key: key, generation: generation)
+                    self.finishInFlight(key: key, request: request, result: nil)
                     return
                 case .unauthorized, .transientError:
                     continue
                 }
             }
-            await self.finishInFlight(key: key, request: request, result: nil)
+            self.finishInFlight(key: key, request: request, result: nil)
         }
         request.attachTask(task)
 
