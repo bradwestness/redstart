@@ -89,6 +89,7 @@ struct RootNavigationView: View {
             )
         }
         .task {
+            store.installNotifications()
             store.bootstrapIfNeeded()
         }
     }

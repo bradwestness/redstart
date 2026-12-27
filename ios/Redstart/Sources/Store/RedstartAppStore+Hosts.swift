@@ -6,7 +6,11 @@ extension RedstartAppStore {
 
     func bootstrapIfNeeded() {
         guard client == nil, let host = activeHost else { return }
-        connect(to: host, agentId: host.lastAgentId, preferredSessionId: host.lastSessionId)
+        connect(
+            to: host,
+            agentId: activeAgentId ?? host.lastAgentId,
+            preferredSessionId: activeSessionId ?? host.lastSessionId
+        )
     }
 
     /// Stages an external `redstart://` deep link for explicit user confirmation rather than
@@ -25,9 +29,11 @@ extension RedstartAppStore {
         if hasPresentedSheet {
             pendingPairingConfirmation = nil
             queuedPairingConfirmation = req
+            queuedUtilitySheet = nil
             showHostSetupSheet = false
             showNewSessionSheet = false
             showQRScannerSheet = false
+            pendingWorkspacePreview = nil
             activeUtilitySheet = nil
         } else {
             queuedPairingConfirmation = nil
@@ -36,16 +42,24 @@ extension RedstartAppStore {
         return true
     }
 
-    /// Promotes a queued external deep-link confirmation once all root modal sheets have dismissed.
+    /// Promotes a queued external deep-link confirmation or notification-routed utility sheet once
+    /// blocking modal sheets have finished dismissing.
     func promoteQueuedPairingIfReady() {
-        guard !hasPresentedSheet,
-              pendingPairingConfirmation == nil,
-              let queued = queuedPairingConfirmation
-        else {
+        if !hasPresentedSheet,
+           pendingPairingConfirmation == nil,
+           let queued = queuedPairingConfirmation
+        {
+            queuedPairingConfirmation = nil
+            pendingPairingConfirmation = queued
             return
         }
-        queuedPairingConfirmation = nil
-        pendingPairingConfirmation = queued
+        if !hasBlockingModalSheet,
+           pendingPairingConfirmation == nil,
+           let queuedSheet = queuedUtilitySheet
+        {
+            queuedUtilitySheet = nil
+            activeUtilitySheet = queuedSheet
+        }
     }
 
     func confirmPendingPairing() {

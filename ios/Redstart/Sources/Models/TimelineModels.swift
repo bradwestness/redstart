@@ -93,6 +93,38 @@ enum TimelineMutationReducer {
         }
     }
 
+    /// Formats the user-visible bubble text for a `queued_dispatched` notification, falling back
+    /// to an attachment count summary when a queued/steered prompt had attachments but no text.
+    static func queuedDispatchedDisplayText(body: String, attachmentsJson: String?) -> String? {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return body
+        }
+        guard let attachmentsJson,
+              let data = attachmentsJson.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              !arr.isEmpty
+        else {
+            return nil
+        }
+        let count = arr.count
+        return "[Attached \(count) item\(count == 1 ? "" : "s")]"
+    }
+
+    /// Appends a dispatched queued/steered user prompt as its own `.userMessage` item without
+    /// concatenating onto a prior user message or duplicating an identical trailing user prompt.
+    static func appendQueuedDispatchedUserMessage(_ items: inout [TimelineItem], text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let last = items.last,
+           last.kind == .userMessage,
+           last.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        {
+            return
+        }
+        items.append(.user(text: text))
+    }
+
     static func appendAssistantDelta(_ items: inout [TimelineItem], text: String) {
         guard !text.isEmpty else { return }
         if let last = items.last, last.kind == .assistantMessage, last.isStreaming {

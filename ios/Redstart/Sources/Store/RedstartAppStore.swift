@@ -56,8 +56,19 @@ final class RedstartAppStore {
     var queuedPrompts: [CoreQueuedFollowUp] = []
     var usageState = SessionUsageState()
     var composerText: String = ""
+    var pendingAttachments: [PendingComposerAttachment] = []
     var activityBanner: String?
     var errorNotice: String?
+    var phoneActionBanner: PhoneActionBanner?
+    var pendingExternalUrl: String?
+    var pendingWorkspacePreview: PendingWorkspacePreview?
+
+    // MARK: - Voice & Notifications
+    let voiceController = VoiceDictationController()
+    let notificationManager: LocalNotificationManager
+    var spokenRepliesEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(spokenRepliesEnabled, forKey: "redstart.ios.spoken_replies") }
+    }
 
     // MARK: - Presentation flags
     var showHostSetupSheet: Bool = false
@@ -79,8 +90,12 @@ final class RedstartAppStore {
     @ObservationIgnored var connectedHostId: String?
     @ObservationIgnored var connectedHostKey: String?
     @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
+    @ObservationIgnored var queuedUtilitySheet: ActiveUtilitySheet?
     var connectionEpoch: UInt64 = 0
     @ObservationIgnored var sessionSelectGen: UInt64 = 0
+    @ObservationIgnored var timelineMutationGen: UInt64 = 0
+    @ObservationIgnored var promptQueueGen: UInt64 = 0
+    @ObservationIgnored var composerAttachmentGen: UInt64 = 0
     @ObservationIgnored var refreshSessionsGen: UInt64 = 0
     @ObservationIgnored var fleetBadgesGen: UInt64 = 0
     @ObservationIgnored var reconnectScheduledEpoch: UInt64?
@@ -88,13 +103,20 @@ final class RedstartAppStore {
     @ObservationIgnored var manualDisconnect: Bool = false
     @ObservationIgnored var isCreatingSession: Bool = false
 
-    init(profileStore: HostProfileStore = HostProfileStore()) {
+    init(
+        profileStore: HostProfileStore = HostProfileStore(),
+        notificationManager: LocalNotificationManager = LocalNotificationManager()
+    ) {
         self.profileStore = profileStore
+        self.notificationManager = notificationManager
         self.savedHosts = profileStore.loadHosts()
         self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
         self.themePreference = profileStore.themePreference
         self.chatFontFamily = profileStore.chatFontFamily
         self.chatTextSize = profileStore.chatTextSize
+        if UserDefaults.standard.object(forKey: "redstart.ios.spoken_replies") != nil {
+            self.spokenRepliesEnabled = UserDefaults.standard.bool(forKey: "redstart.ios.spoken_replies")
+        }
     }
 
     var activeHost: SavedHostProfile? {
@@ -116,11 +138,24 @@ final class RedstartAppStore {
         serverHandshake?.capabilities.contains("client_session_lease") == true
     }
 
-    var hasPresentedSheet: Bool {
+    var hasBlockingModalSheet: Bool {
         showHostSetupSheet
             || showNewSessionSheet
             || showQRScannerSheet
-            || activeUtilitySheet != nil
+            || pendingWorkspacePreview != nil
+    }
+
+    var hasPresentedSheet: Bool {
+        hasBlockingModalSheet || activeUtilitySheet != nil
+    }
+
+    var currentComposerAttachmentFence: ComposerAttachmentFence {
+        ComposerAttachmentFence(
+            hostId: activeHostId,
+            sessionId: activeSessionId,
+            connectionEpoch: connectionEpoch,
+            attachmentGen: composerAttachmentGen
+        )
     }
 
     // MARK: - Connection Lifecycle & Auto-Reconnect
@@ -251,10 +286,14 @@ final class RedstartAppStore {
         if !isConnected {
             reconnectNow()
         } else {
+            let myMutationGen = timelineMutationGen
             Task { [weak self] in
                 await self?.refreshFleetBadges()
                 if let sid = self?.activeSessionId {
-                    await self?.silentRefreshActiveSession(sessionId: sid)
+                    await self?.silentRefreshActiveSession(
+                        sessionId: sid,
+                        expectedMutationGen: myMutationGen
+                    )
                 }
             }
         }
@@ -271,6 +310,8 @@ final class RedstartAppStore {
     }
 
     func resetSessionScopedState() {
+        timelineMutationGen &+= 1
+        promptQueueGen &+= 1
         timeline = []
         planSteps = []
         pendingPermissions = []
@@ -279,10 +320,17 @@ final class RedstartAppStore {
         usageState = SessionUsageState()
         isGenerating = false
         activeSessionTitle = ""
+        phoneActionBanner = nil
+        pendingExternalUrl = nil
+        pendingWorkspacePreview = nil
     }
 
     func resetHostScopedState(nextSessionId: String?) {
         resetSessionScopedState()
+        pendingAttachments = []
+        composerAttachmentGen &+= 1
+        voiceController.finishDictation()
+        voiceController.stopSpeaking()
         configOptions = []
         slashCommands = []
         unifiedSessions = []
