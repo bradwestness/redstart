@@ -209,7 +209,7 @@ final class VoiceAttachmentsNotificationsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = RedstartAppStore(
-            profileStore: HostProfileStore(defaults: defaults, tokenStore: Milestone4NoopTokenStore())
+            profileStore: HostProfileStore(defaults: defaults, tokens: Milestone4NoopTokenStore())
         )
         store.connectionEpoch = 7
         store.activeSessionId = "s-active"
@@ -327,7 +327,7 @@ final class VoiceAttachmentsNotificationsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let profileStore = HostProfileStore(defaults: defaults, tokenStore: Milestone4NoopTokenStore())
+        let profileStore = HostProfileStore(defaults: defaults, tokens: Milestone4NoopTokenStore())
         let store = RedstartAppStore(profileStore: profileStore)
         _ = store.saveHost(
             name: "Host A",
@@ -394,7 +394,7 @@ final class VoiceAttachmentsNotificationsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = RedstartAppStore(
-            profileStore: HostProfileStore(defaults: defaults, tokenStore: Milestone4NoopTokenStore())
+            profileStore: HostProfileStore(defaults: defaults, tokens: Milestone4NoopTokenStore())
         )
         let hostId = "host-test"
         store.activeHostId = hostId
