@@ -109,6 +109,12 @@ struct ComposerDockView: View {
             } label: {
                 Label("Attach Text / Code File", systemImage: "doc.badge.plus")
             }
+            Divider()
+            Button {
+                store.enterHandsFreeMode()
+            } label: {
+                Label("Hands-Free Voice Cockpit", systemImage: "waveform.circle")
+            }
         } label: {
             Group {
                 if isLoadingAttachments {
@@ -207,6 +213,12 @@ struct ComposerDockView: View {
                     .tint(palette.primary)
                     .frame(width: 48)
                 Spacer()
+                Button("OLED") {
+                    store.enterHandsFreeMode()
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
                 Button("Cancel") {
                     store.voiceController.cancelDictation()
                 }

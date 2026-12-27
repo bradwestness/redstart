@@ -200,6 +200,7 @@ extension RedstartAppStore {
             if trimmedSid == activeSessionId {
                 isGenerating = false
                 TimelineMutationReducer.finishStreamingItems(&timeline)
+                handsFreeCoordinator.onTurnFinished()
                 let myMutationGen = timelineMutationGen
                 Task { [weak self] in
                     guard let self, self.connectionEpoch == epoch else { return }
@@ -288,7 +289,11 @@ extension RedstartAppStore {
                 activeSessionId: activeSessionId
             ) else { return }
             if spokenRepliesEnabled {
-                voiceController.speakText(text)
+                if isHandsFreeMode {
+                    handsFreeCoordinator.onPhoneBridgeSpeak(text)
+                } else {
+                    voiceController.speakText(text)
+                }
             }
             phoneActionBanner = PhoneActionBanner(
                 title: "Agent Message",

@@ -82,6 +82,7 @@ extension RedstartAppStore {
             guard myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId else {
                 return
             }
+            handsFreeCoordinator.onSessionHydrated()
         }
 
         promptQueueGen &+= 1
@@ -179,6 +180,7 @@ extension RedstartAppStore {
         } else {
             usageState = SessionUsageState()
         }
+        handsFreeCoordinator.onSessionHydrated()
     }
 
     func togglePin(_ session: CoreUnifiedSession) {
@@ -334,5 +336,6 @@ extension RedstartAppStore {
         activeSessionId = sessionId
         activeSessionTitle = "New Session"
         persistActiveSessionLease(sessionId: sessionId)
+        handsFreeCoordinator.onSessionHydrated()
     }
 }

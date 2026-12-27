@@ -29,24 +29,35 @@ struct RootNavigationView: View {
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     var body: some View {
-        Group {
-            if store.savedHosts.isEmpty {
-                onboardingView
-            } else {
-                NavigationSplitView(
-                    columnVisibility: $columnVisibility,
-                    preferredCompactColumn: $preferredCompactColumn
-                ) {
-                    SidebarView(store: store) {
-                        columnVisibility = .detailOnly
-                        preferredCompactColumn = .detail
+        ZStack {
+            Group {
+                if store.savedHosts.isEmpty {
+                    onboardingView
+                } else {
+                    NavigationSplitView(
+                        columnVisibility: $columnVisibility,
+                        preferredCompactColumn: $preferredCompactColumn
+                    ) {
+                        SidebarView(store: store) {
+                            columnVisibility = .detailOnly
+                            preferredCompactColumn = .detail
+                        }
+                    } detail: {
+                        ChatTimelineView(store: store)
                     }
-                } detail: {
-                    ChatTimelineView(store: store)
+                    .navigationSplitViewStyle(.balanced)
                 }
-                .navigationSplitViewStyle(.balanced)
+            }
+            .accessibilityHidden(store.isHandsFreeMode)
+            .allowsHitTesting(!store.isHandsFreeMode)
+
+            if store.isHandsFreeMode {
+                HandsFreeCockpitOverlay(store: store)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(100)
             }
         }
+        .animation(.easeInOut(duration: 0.24), value: store.isHandsFreeMode)
         .sheet(isPresented: $store.showHostSetupSheet, onDismiss: {
             store.promoteQueuedPairingIfReady()
         }) {
