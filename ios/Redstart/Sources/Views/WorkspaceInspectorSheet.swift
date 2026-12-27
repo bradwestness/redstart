@@ -7,7 +7,14 @@ struct WorkspaceInspectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: RedstartAppStore
 
-    @State private var selectedTab: WorkspaceInspectorTab = .changes
+    @State private var selectedTab: WorkspaceInspectorTab = {
+        #if DEBUG
+        if let tab = DebugDemoLaunchConfig.fromEnvironment()?.workspaceTab {
+            return tab
+        }
+        #endif
+        return .changes
+    }()
     @State private var refreshToken: Int = 0
     @State private var activePreview: WorkspacePreviewTarget?
 

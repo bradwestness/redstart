@@ -4,7 +4,18 @@ struct RootNavigationView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
 
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var columnVisibility: NavigationSplitViewVisibility = {
+        #if DEBUG
+        if let col = DebugDemoLaunchConfig.fromEnvironment()?.column {
+            switch col {
+            case "detail": return .detailOnly
+            case "sidebar": return .all
+            default: break
+            }
+        }
+        #endif
+        return .automatic
+    }()
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
@@ -91,6 +102,12 @@ struct RootNavigationView: View {
         .task {
             store.installNotifications()
             store.bootstrapIfNeeded()
+            #if DEBUG
+            if let demo = DebugDemoLaunchConfig.fromEnvironment(), let sheet = demo.sheet {
+                try? await Task.sleep(for: .seconds(2))
+                store.activeUtilitySheet = sheet
+            }
+            #endif
         }
     }
 
