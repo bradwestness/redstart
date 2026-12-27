@@ -142,6 +142,13 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("Context and Account Quota")
 
                 Button {
+                    store.activeUtilitySheet = .workspaceInspector
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .accessibilityLabel("Workspace and Git Inspector")
+
+                Button {
                     store.showNewSessionSheet = true
                 } label: {
                     Image(systemName: "square.and.pencil")
