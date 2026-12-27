@@ -1,14 +1,25 @@
+import PhotosUI
 import RedstartCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ComposerDockView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
 
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFileImporter = false
+    @State private var activeImportCount = 0
+    @State private var holdDictationActive = false
+
+    private var isLoadingAttachments: Bool { activeImportCount > 0 }
+
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     private var canSend: Bool {
-        store.isConnected && !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return store.isConnected && (hasText || !store.pendingAttachments.isEmpty)
     }
 
     var body: some View {
@@ -19,11 +30,24 @@ struct ComposerDockView: View {
                 queuedTray
             }
 
+            if !store.pendingAttachments.isEmpty {
+                ComposerAttachmentStrip(
+                    attachments: store.pendingAttachments,
+                    palette: palette
+                ) { id in
+                    store.removeComposerAttachment(id: id)
+                }
+            }
+
+            voiceStatusBanner
+
             if !store.configOptions.isEmpty || !store.slashCommands.isEmpty {
                 controlsRail
             }
 
             HStack(alignment: .bottom, spacing: 8) {
+                attachMenuButton
+
                 TextField(
                     store.isGenerating ? "Queue or steer follow-up…" : "Message agent…",
                     text: $store.composerText,
@@ -39,51 +63,242 @@ struct ComposerDockView: View {
                         .stroke(palette.hairline, lineWidth: 1)
                 )
 
-                if store.isGenerating {
-                    if canSend {
-                        Menu {
-                            Button {
-                                store.sendPrompt(queueMode: "steer")
-                            } label: {
-                                Label("Steer Now", systemImage: "bolt.fill")
-                            }
-                            Button {
-                                store.sendPrompt(queueMode: "queue")
-                            } label: {
-                                Label("Queue After Turn", systemImage: "text.append")
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30))
-                                .foregroundStyle(palette.primary)
-                        }
-                        .accessibilityLabel("Queue or steer message")
-                    }
+                voiceButton
 
-                    Button {
-                        store.cancelActiveTurn()
-                    } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(palette.errText)
-                    }
-                    .accessibilityLabel("Stop generating")
-                } else {
-                    Button {
-                        store.sendPrompt()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(canSend ? palette.primary : palette.secondaryText.opacity(0.45))
-                    }
-                    .disabled(!canSend)
-                    .accessibilityLabel("Send message")
-                }
+                sendOrStopControls
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
         .background(palette.chromeSurface)
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $selectedPhotoItems,
+            maxSelectionCount: max(1, AttachmentEncoder.maxAttachmentsPerPrompt - store.pendingAttachments.count),
+            matching: .images
+        )
+        .onChange(of: selectedPhotoItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let items = newItems
+            selectedPhotoItems = []
+            Task { await importSelectedPhotos(items) }
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.plainText, .sourceCode, .json, .yaml, .xml, .commaSeparatedText, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await importSelectedFiles(urls) }
+            case .failure(let err):
+                store.errorNotice = err.localizedDescription
+            }
+        }
+    }
+
+    private var attachMenuButton: some View {
+        Menu {
+            Button {
+                showPhotoPicker = true
+            } label: {
+                Label("Attach Photos", systemImage: "photo.on.rectangle")
+            }
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("Attach Text / Code File", systemImage: "doc.badge.plus")
+            }
+            Divider()
+            Button {
+                store.enterHandsFreeMode()
+            } label: {
+                Label("Hands-Free Voice Cockpit", systemImage: "waveform.circle")
+            }
+        } label: {
+            Group {
+                if isLoadingAttachments {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 24))
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .frame(width: 30, height: 34)
+        }
+        .disabled(isLoadingAttachments || store.pendingAttachments.count >= AttachmentEncoder.maxAttachmentsPerPrompt)
+        .accessibilityLabel("Attach photos or files")
+    }
+
+    private var voiceButton: some View {
+        let isListening = store.voiceController.state.isListening
+        let isLocked = store.voiceController.state.isLockedHandsFree
+
+        return Image(systemName: isListening ? (isLocked ? "mic.fill" : "waveform.circle.fill") : "mic")
+            .font(.system(size: 22))
+            .foregroundStyle(isListening ? palette.errText : palette.secondaryText)
+            .frame(width: 30, height: 34)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isListening {
+                    store.voiceController.finishDictation()
+                } else {
+                    store.voiceController.startDictation(
+                        currentDraft: store.composerText,
+                        lockedHandsFree: true
+                    ) { updated in
+                        store.composerText = updated
+                    }
+                }
+            }
+            .gesture(
+                LongPressGesture(minimumDuration: 0.25)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        switch value {
+                        case .second(true, let drag):
+                            if !holdDictationActive {
+                                holdDictationActive = true
+                                store.voiceController.startDictation(
+                                    currentDraft: store.composerText,
+                                    lockedHandsFree: false
+                                ) { updated in
+                                    store.composerText = updated
+                                }
+                            }
+                            if let drag, drag.translation.width < -50 {
+                                store.voiceController.lockHandsFree()
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        if holdDictationActive {
+                            holdDictationActive = false
+                            if !store.voiceController.state.isLockedHandsFree {
+                                store.voiceController.finishDictation()
+                            }
+                        }
+                    }
+            )
+            .accessibilityLabel(isListening ? "Stop voice dictation" : "Voice dictation (tap or hold)")
+    }
+
+    @ViewBuilder
+    private var voiceStatusBanner: some View {
+        switch store.voiceController.state {
+        case .idle:
+            EmptyView()
+        case .requestingPermission:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                Text("Requesting microphone & speech access…")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+        case .listening(_, let locked):
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(palette.errText)
+                    .frame(width: 8, height: 8)
+                Text(locked ? "Listening (hands-free)…" : "Hold to talk · Slide left to lock")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.primaryText)
+                ProgressView(value: store.voiceController.audioLevel, total: 1.0)
+                    .tint(palette.primary)
+                    .frame(width: 48)
+                Spacer()
+                Button("OLED") {
+                    store.enterHandsFreeMode()
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                Button("Cancel") {
+                    store.voiceController.cancelDictation()
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                Button("Done") {
+                    store.voiceController.finishDictation()
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        case .error(let msg):
+            HStack(spacing: 8) {
+                Image(systemName: "mic.slash.fill")
+                    .foregroundStyle(palette.errText)
+                Text(msg)
+                    .font(.caption2)
+                    .foregroundStyle(palette.errText)
+                    .lineLimit(2)
+                Spacer()
+                Button {
+                    store.voiceController.state = .idle
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var sendOrStopControls: some View {
+        if store.isGenerating {
+            if canSend {
+                Menu {
+                    Button {
+                        store.sendPrompt(queueMode: "steer")
+                    } label: {
+                        Label("Steer Now", systemImage: "bolt.fill")
+                    }
+                    Button {
+                        store.sendPrompt(queueMode: "queue")
+                    } label: {
+                        Label("Queue After Turn", systemImage: "text.append")
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(palette.primary)
+                }
+                .accessibilityLabel("Queue or steer message")
+            }
+
+            Button {
+                store.cancelActiveTurn()
+            } label: {
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(palette.errText)
+            }
+            .accessibilityLabel("Stop generating")
+        } else {
+            Button {
+                store.sendPrompt()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(canSend ? palette.primary : palette.secondaryText.opacity(0.45))
+            }
+            .disabled(!canSend)
+            .accessibilityLabel("Send message")
+        }
     }
 
     private var queuedTray: some View {
@@ -170,6 +385,60 @@ struct ComposerDockView: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
+        }
+    }
+
+    private func importSelectedPhotos(_ items: [PhotosPickerItem]) async {
+        activeImportCount += 1
+        defer { activeImportCount -= 1 }
+        let fence = store.currentComposerAttachmentFence
+        for (idx, item) in items.enumerated() {
+            guard store.currentComposerAttachmentFence == fence else { break }
+            guard store.pendingAttachments.count < AttachmentEncoder.maxAttachmentsPerPrompt else {
+                store.errorNotice = AttachmentEncodeError.limitReached(AttachmentEncoder.maxAttachmentsPerPrompt).message
+                break
+            }
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                if store.currentComposerAttachmentFence == fence {
+                    store.errorNotice = AttachmentEncodeError.unsupportedImage.message
+                }
+                continue
+            }
+            guard store.currentComposerAttachmentFence == fence else { break }
+            let displayName = "Photo \(idx + 1).jpg"
+            let outcome = await Task.detached {
+                AttachmentEncoder.encodeBoundedImageData(data, displayName: displayName)
+            }.value
+            guard store.currentComposerAttachmentFence == fence else { break }
+            switch outcome {
+            case .success(let attachment):
+                _ = store.addComposerAttachment(attachment)
+            case .failure(let err):
+                store.errorNotice = err.message
+            }
+        }
+    }
+
+    private func importSelectedFiles(_ urls: [URL]) async {
+        activeImportCount += 1
+        defer { activeImportCount -= 1 }
+        let fence = store.currentComposerAttachmentFence
+        for url in urls {
+            guard store.currentComposerAttachmentFence == fence else { break }
+            guard store.pendingAttachments.count < AttachmentEncoder.maxAttachmentsPerPrompt else {
+                store.errorNotice = AttachmentEncodeError.limitReached(AttachmentEncoder.maxAttachmentsPerPrompt).message
+                break
+            }
+            let outcome = await Task.detached {
+                AttachmentEncoder.loadBoundedAttachment(from: url)
+            }.value
+            guard store.currentComposerAttachmentFence == fence else { break }
+            switch outcome {
+            case .success(let attachment):
+                _ = store.addComposerAttachment(attachment)
+            case .failure(let err):
+                store.errorNotice = err.message
+            }
         }
     }
 }

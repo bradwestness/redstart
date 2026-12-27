@@ -1,7 +1,9 @@
+import RedstartCore
 import SwiftUI
 
 struct ChatTimelineView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
     @Bindable var store: RedstartAppStore
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
@@ -10,6 +12,7 @@ struct ChatTimelineView: View {
         VStack(spacing: 0) {
             reconnectBannerView
             errorNoticeView
+            phoneActionBannerView
 
             if !store.planSteps.isEmpty {
                 PlanProgressBar(steps: store.planSteps, palette: palette)
@@ -30,9 +33,13 @@ struct ChatTimelineView: View {
                         } else if store.timeline.isEmpty {
                             emptySessionPlaceholder
                         } else {
-                            ForEach(store.timeline) { item in
-                                timelineRow(item)
-                                    .id(item.id)
+                            let entries = ToolRunGrouper.group(
+                                items: store.timeline,
+                                isGenerating: store.isGenerating
+                            )
+                            ForEach(entries) { entry in
+                                timelineEntryRow(entry)
+                                    .id(entry.id)
                             }
                         }
 
@@ -85,14 +92,76 @@ struct ChatTimelineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let pct = store.usageState.contextPercent {
-                    Text("\(pct)%")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(palette.tonalFill, in: Capsule())
-                        .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                Button {
+                    store.openAttentionInbox()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: store.fleetBadges.totalAttentionBadge > 0 ? "bell.badge.fill" : "bell")
+                            .foregroundStyle(
+                                store.fleetBadges.blockingAttentionCount > 0
+                                    ? palette.cautionText
+                                    : palette.primaryText
+                            )
+                        if store.fleetBadges.totalAttentionBadge > 0 {
+                            Text("\(min(store.fleetBadges.totalAttentionBadge, 99))")
+                                .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    store.fleetBadges.blockingAttentionCount > 0 ? palette.errText : palette.primary,
+                                    in: Capsule()
+                                )
+                                .offset(x: 7, y: -6)
+                        }
+                    }
                 }
+                .accessibilityLabel("Needs Attention")
+
+                Button {
+                    store.activeUtilitySheet = .agentHub
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                        if store.fleetBadges.agentHubActiveCount > 0 {
+                            Text("\(store.fleetBadges.agentHubActiveCount)")
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .foregroundStyle(palette.okText)
+                        }
+                    }
+                }
+                .accessibilityLabel("Agent Hub")
+
+                Button {
+                    store.activeUtilitySheet = .usageAndQuota
+                } label: {
+                    if let pct = store.usageState.contextPercent {
+                        Text("\(pct)%")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.tonalFill, in: Capsule())
+                            .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                    } else {
+                        Image(systemName: "gauge.with.needle")
+                    }
+                }
+                .accessibilityLabel("Context and Account Quota")
+
+                Button {
+                    store.enterHandsFreeMode()
+                } label: {
+                    Image(systemName: "waveform")
+                }
+                .accessibilityLabel("Hands-Free Voice Cockpit")
+
+                Button {
+                    store.activeUtilitySheet = .workspaceInspector
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .accessibilityLabel("Workspace and Git Inspector")
+
                 Button {
                     store.showNewSessionSheet = true
                 } label: {
@@ -100,6 +169,35 @@ struct ChatTimelineView: View {
                 }
                 .accessibilityLabel("New Session")
             }
+        }
+        .sheet(item: $store.pendingWorkspacePreview, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) { preview in
+            WorkspacePreviewSheet(
+                store: store,
+                target: preview.target,
+                cwd: WorkspaceFormatters.effectiveCwd(preview.cwd ?? store.activeCwd)
+            )
+        }
+        .alert(
+            "Open External Link?",
+            isPresented: Binding(
+                get: { store.pendingExternalUrl != nil },
+                set: { if !$0 { store.pendingExternalUrl = nil } }
+            ),
+            presenting: store.pendingExternalUrl
+        ) { rawUrl in
+            Button("Open") {
+                store.pendingExternalUrl = nil
+                if isSafeWebLinkUrl(url: rawUrl), let url = URL(string: rawUrl) {
+                    openURL(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                store.pendingExternalUrl = nil
+            }
+        } message: { rawUrl in
+            Text(rawUrl)
         }
     }
 
@@ -153,6 +251,44 @@ struct ChatTimelineView: View {
         }
     }
 
+    @ViewBuilder
+    private var phoneActionBannerView: some View {
+        if let banner = store.phoneActionBanner {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(banner.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                    if !banner.subtitle.isEmpty {
+                        Text(banner.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+                if let actionLabel = banner.actionLabel {
+                    Button(actionLabel) {
+                        store.executePhoneActionBanner(banner)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+                Button {
+                    store.phoneActionBanner = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.infoText.opacity(0.12))
+        }
+    }
+
     private var emptySessionPlaceholder: some View {
         VStack(spacing: 10) {
             Image(systemName: "sparkles")
@@ -168,6 +304,22 @@ struct ChatTimelineView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 72)
+    }
+
+    @ViewBuilder
+    private func timelineEntryRow(_ entry: TimelineDisplayEntry) -> some View {
+        switch entry {
+        case .single(let item):
+            timelineRow(item)
+        case .activityGroup(_, let items, let summary, _, let status):
+            ToolGroupDisclosureCard(
+                summary: summary,
+                items: items,
+                status: status,
+                textSize: store.chatTextSize,
+                palette: palette
+            )
+        }
     }
 
     @ViewBuilder
@@ -190,7 +342,10 @@ struct ChatTimelineView: View {
                 isStreaming: item.isStreaming,
                 fontFamily: store.chatFontFamily,
                 textSize: store.chatTextSize,
-                palette: palette
+                palette: palette,
+                hostBaseUrl: store.activeHost?.baseUrl,
+                authToken: store.activeToken,
+                diagramCacheEpoch: store.diagramCacheEpoch
             )
         case .thought:
             ThoughtDisclosureRow(text: item.text, isStreaming: item.isStreaming, palette: palette)
@@ -210,38 +365,5 @@ struct ChatTimelineView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 4)
         }
-    }
-}
-
-private struct ThoughtDisclosureRow: View {
-    let text: String
-    let isStreaming: Bool
-    let palette: RedstartPalette
-
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4)
-        } label: {
-            Label(
-                isStreaming ? "Thinking…" : "Thought",
-                systemImage: "brain.head.profile"
-            )
-            .font(.caption.weight(.medium))
-            .foregroundStyle(palette.secondaryText)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(palette.chromeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(palette.hairline, lineWidth: 1)
-        )
     }
 }

@@ -4,25 +4,60 @@ struct RootNavigationView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
 
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var columnVisibility: NavigationSplitViewVisibility = {
+        #if DEBUG
+        if let col = DebugDemoLaunchConfig.fromEnvironment()?.column {
+            switch col {
+            case "detail": return .detailOnly
+            case "sidebar": return .all
+            default: break
+            }
+        }
+        #endif
+        return .automatic
+    }()
+
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = {
+        #if DEBUG
+        if DebugDemoLaunchConfig.fromEnvironment()?.column == "sidebar" {
+            return .sidebar
+        }
+        #endif
+        return .detail
+    }()
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     var body: some View {
-        Group {
-            if store.savedHosts.isEmpty {
-                onboardingView
-            } else {
-                NavigationSplitView(columnVisibility: $columnVisibility) {
-                    SidebarView(store: store) {
-                        columnVisibility = .detailOnly
+        ZStack {
+            Group {
+                if store.savedHosts.isEmpty {
+                    onboardingView
+                } else {
+                    NavigationSplitView(
+                        columnVisibility: $columnVisibility,
+                        preferredCompactColumn: $preferredCompactColumn
+                    ) {
+                        SidebarView(store: store) {
+                            columnVisibility = .detailOnly
+                            preferredCompactColumn = .detail
+                        }
+                    } detail: {
+                        ChatTimelineView(store: store)
                     }
-                } detail: {
-                    ChatTimelineView(store: store)
+                    .navigationSplitViewStyle(.balanced)
                 }
-                .navigationSplitViewStyle(.balanced)
+            }
+            .accessibilityHidden(store.isHandsFreeMode)
+            .allowsHitTesting(!store.isHandsFreeMode)
+
+            if store.isHandsFreeMode {
+                HandsFreeCockpitOverlay(store: store)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(100)
             }
         }
+        .animation(.easeInOut(duration: 0.24), value: store.isHandsFreeMode)
         .sheet(isPresented: $store.showHostSetupSheet, onDismiss: {
             store.promoteQueuedPairingIfReady()
         }) {
@@ -38,6 +73,30 @@ struct RootNavigationView: View {
         }) {
             QRCodeScannerSheet { scanned in
                 _ = store.applyPairingUriString(scanned, dismissSheets: false)
+            }
+        }
+        .sheet(item: $store.activeUtilitySheet, onDismiss: {
+            store.promoteQueuedPairingIfReady()
+        }) { sheet in
+            switch sheet {
+            case .attention:
+                AttentionInboxSheet(store: store)
+            case .agentHub:
+                AgentHubSheet(store: store)
+            case .usageAndQuota:
+                UsageAndQuotaSheet(store: store)
+            case .fleetHealth:
+                FleetHealthSheet(store: store)
+            case .workspaceInspector:
+                WorkspaceInspectorSheet(store: store)
+            case .privateShell:
+                PrivateShellSheet(store: store)
+            case .virtualBrowser:
+                VirtualDisplaySheet(store: store)
+            case .dynamicPanels:
+                DynamicPanelsSheet(store: store)
+            case .schedules:
+                SchedulesSheet(store: store)
             }
         }
         .alert(
@@ -65,7 +124,20 @@ struct RootNavigationView: View {
             )
         }
         .task {
+            store.installNotifications()
             store.bootstrapIfNeeded()
+            #if DEBUG
+            if let demo = DebugDemoLaunchConfig.fromEnvironment() {
+                if let hfPhase = demo.handsFreePhase {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    store.handsFreeCoordinator.debugPhaseOverride = hfPhase
+                    store.enterHandsFreeMode()
+                } else if let sheet = demo.sheet {
+                    try? await Task.sleep(for: .seconds(2))
+                    store.activeUtilitySheet = sheet
+                }
+            }
+            #endif
         }
     }
 

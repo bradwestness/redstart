@@ -56,16 +56,32 @@ final class RedstartAppStore {
     var queuedPrompts: [CoreQueuedFollowUp] = []
     var usageState = SessionUsageState()
     var composerText: String = ""
+    var pendingAttachments: [PendingComposerAttachment] = []
     var activityBanner: String?
     var errorNotice: String?
+    var phoneActionBanner: PhoneActionBanner?
+    var pendingExternalUrl: String?
+    var pendingWorkspacePreview: PendingWorkspacePreview?
+
+    // MARK: - Voice & Notifications
+    let voiceController = VoiceDictationController()
+    let handsFreeCoordinator: HandsFreeCockpitCoordinator
+    let notificationManager: LocalNotificationManager
+    var spokenRepliesEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(spokenRepliesEnabled, forKey: "redstart.ios.spoken_replies") }
+    }
 
     // MARK: - Presentation flags
     var showHostSetupSheet: Bool = false
     var showNewSessionSheet: Bool = false
     var showQRScannerSheet: Bool = false
+    var activeUtilitySheet: ActiveUtilitySheet?
     var pendingPairingConfirmation: PendingPairingRequest?
+    var fleetBadges = FleetBadgeSummary()
+    var preferredAttentionScope: FleetScopeChoice = .local
 
     // MARK: - Internal runtime handles
+    let diagramRenderer: HostDiagramRenderer
     @ObservationIgnored var client: RedstartClient?
     @ObservationIgnored var eventBridge: RedstartEventBridge?
     @ObservationIgnored var connectTask: Task<Void, Never>?
@@ -76,21 +92,42 @@ final class RedstartAppStore {
     @ObservationIgnored var connectedHostId: String?
     @ObservationIgnored var connectedHostKey: String?
     @ObservationIgnored var queuedPairingConfirmation: PendingPairingRequest?
-    @ObservationIgnored var connectionEpoch: UInt64 = 0
+    @ObservationIgnored var queuedUtilitySheet: ActiveUtilitySheet?
+    var connectionEpoch: UInt64 = 0
+    var diagramCacheEpoch: UInt64 = 0
+    @ObservationIgnored var diagramCacheClearGen: UInt64 = 0
+    @ObservationIgnored var diagramCacheClearTask: Task<Void, Never>?
     @ObservationIgnored var sessionSelectGen: UInt64 = 0
+    @ObservationIgnored var timelineMutationGen: UInt64 = 0
+    @ObservationIgnored var promptQueueGen: UInt64 = 0
+    @ObservationIgnored var composerAttachmentGen: UInt64 = 0
     @ObservationIgnored var refreshSessionsGen: UInt64 = 0
+    @ObservationIgnored var fleetBadgesGen: UInt64 = 0
     @ObservationIgnored var reconnectScheduledEpoch: UInt64?
     @ObservationIgnored var reconnectAttempt: Int = 0
     @ObservationIgnored var manualDisconnect: Bool = false
     @ObservationIgnored var isCreatingSession: Bool = false
 
-    init(profileStore: HostProfileStore = HostProfileStore()) {
+    init(
+        profileStore: HostProfileStore = HostProfileStore(),
+        notificationManager: LocalNotificationManager? = nil,
+        diagramRenderer: HostDiagramRenderer = .shared,
+        handsFreeCoordinator: HandsFreeCockpitCoordinator? = nil
+    ) {
         self.profileStore = profileStore
+        self.notificationManager = notificationManager ?? LocalNotificationManager()
+        self.diagramRenderer = diagramRenderer
+        self.handsFreeCoordinator = handsFreeCoordinator
+            ?? HandsFreeCockpitCoordinator(audio: LiveHandsFreeAudioDriver(voiceController: voiceController))
         self.savedHosts = profileStore.loadHosts()
         self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
         self.themePreference = profileStore.themePreference
         self.chatFontFamily = profileStore.chatFontFamily
         self.chatTextSize = profileStore.chatTextSize
+        if UserDefaults.standard.object(forKey: "redstart.ios.spoken_replies") != nil {
+            self.spokenRepliesEnabled = UserDefaults.standard.bool(forKey: "redstart.ios.spoken_replies")
+        }
+        attachHandsFreeBridge()
     }
 
     var activeHost: SavedHostProfile? {
@@ -112,8 +149,25 @@ final class RedstartAppStore {
         serverHandshake?.capabilities.contains("client_session_lease") == true
     }
 
+    var hasBlockingModalSheet: Bool {
+        showHostSetupSheet
+            || showNewSessionSheet
+            || showQRScannerSheet
+            || pendingWorkspacePreview != nil
+            || isHandsFreeMode
+    }
+
     var hasPresentedSheet: Bool {
-        showHostSetupSheet || showNewSessionSheet || showQRScannerSheet
+        hasBlockingModalSheet || activeUtilitySheet != nil
+    }
+
+    var currentComposerAttachmentFence: ComposerAttachmentFence {
+        ComposerAttachmentFence(
+            hostId: activeHostId,
+            sessionId: activeSessionId,
+            connectionEpoch: connectionEpoch,
+            attachmentGen: composerAttachmentGen
+        )
     }
 
     // MARK: - Connection Lifecycle & Auto-Reconnect
@@ -172,6 +226,7 @@ final class RedstartAppStore {
         let myEpoch = connectionEpoch
         let initialSelectGen = sessionSelectGen
         connectionState = .connecting
+        handsFreeCoordinator.onConnectionChanged()
 
         let token = profileStore.safeToken(for: host)
         let bridge = RedstartEventBridge()
@@ -209,6 +264,9 @@ final class RedstartAppStore {
                 self.reconnectBanner = .hidden
                 await self.refreshUnifiedSessions()
                 guard self.connectionEpoch == myEpoch else { return }
+                Task { [weak self] in
+                    await self?.refreshFleetBadges()
+                }
                 await self.restoreOrOpenInitialSession(
                     preferredId: preferredSessionId ?? self.activeSessionId,
                     epoch: myEpoch,
@@ -219,6 +277,7 @@ final class RedstartAppStore {
                 guard self.connectionEpoch == myEpoch else { return }
                 let reason = RedstartErrorFormatter.describe(error)
                 self.connectionState = .error(message: reason)
+                self.handsFreeCoordinator.onConnectionChanged()
                 self.scheduleReconnect(reason: reason, epoch: myEpoch)
             }
         }
@@ -240,9 +299,16 @@ final class RedstartAppStore {
         if case .connecting = connectionState { return }
         if !isConnected {
             reconnectNow()
-        } else if let sid = activeSessionId {
+        } else {
+            let myMutationGen = timelineMutationGen
             Task { [weak self] in
-                await self?.silentRefreshActiveSession(sessionId: sid)
+                await self?.refreshFleetBadges()
+                if let sid = self?.activeSessionId {
+                    await self?.silentRefreshActiveSession(
+                        sessionId: sid,
+                        expectedMutationGen: myMutationGen
+                    )
+                }
             }
         }
     }
@@ -252,12 +318,15 @@ final class RedstartAppStore {
         connectionEpoch &+= 1
         teardownConnectionTasks(preserveBannerGrace: false)
         connectionState = .disconnected
+        handsFreeCoordinator.onConnectionChanged()
         if manual {
             reconnectBanner = .hidden
         }
     }
 
     func resetSessionScopedState() {
+        timelineMutationGen &+= 1
+        promptQueueGen &+= 1
         timeline = []
         planSteps = []
         pendingPermissions = []
@@ -266,10 +335,18 @@ final class RedstartAppStore {
         usageState = SessionUsageState()
         isGenerating = false
         activeSessionTitle = ""
+        phoneActionBanner = nil
+        pendingExternalUrl = nil
+        pendingWorkspacePreview = nil
+        handsFreeCoordinator.onSessionContextReset()
     }
 
     func resetHostScopedState(nextSessionId: String?) {
         resetSessionScopedState()
+        pendingAttachments = []
+        composerAttachmentGen &+= 1
+        voiceController.finishDictation()
+        voiceController.stopSpeaking()
         configOptions = []
         slashCommands = []
         unifiedSessions = []
@@ -283,11 +360,15 @@ final class RedstartAppStore {
         serverHandshake = nil
         agentName = ""
         isLoadingSession = false
+        fleetBadgesGen &+= 1
+        fleetBadges = FleetBadgeSummary()
+        preferredAttentionScope = .local
         activeSessionId = nextSessionId
     }
 
     private func teardownConnectionTasks(preserveBannerGrace: Bool) {
         sessionSelectGen &+= 1
+        fleetBadgesGen &+= 1
         reconnectScheduledEpoch = nil
         isCreatingSession = false
         isLoadingSession = false

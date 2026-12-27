@@ -573,6 +573,94 @@ jobs:
           RELEASE_URL="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
           echo "Published GitHub Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Update Homebrew tap formula
+        if: ${{ needs.prepare.outputs.is_prerelease == 'false' && needs.prepare.outputs.build_server_binaries == 'true' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAP_TOKEN" ]]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update."
+            exit 0
+          fi
+
+          lookup_sha() {
+            awk -v f="$1" '$2 == f || $2 == "*" f { print tolower($1); exit }' release-dist/SHA256SUMS.txt
+          }
+
+          MAC_ARM_SHA="$(lookup_sha "redstart-server-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz")"
+          MAC_X64_SHA="$(lookup_sha "redstart-server-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz")"
+          LIN_ARM_SHA="$(lookup_sha "redstart-server-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz")"
+          LIN_X64_SHA="$(lookup_sha "redstart-server-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz")"
+
+          for sha in "$MAC_ARM_SHA" "$MAC_X64_SHA" "$LIN_ARM_SHA" "$LIN_X64_SHA"; do
+            if [[ -z "$sha" ]]; then
+              echo "::error::Missing server archive checksum in release-dist/SHA256SUMS.txt"
+              exit 1
+            fi
+          done
+
+          TAP_DIR="${RUNNER_TEMP}/homebrew-tap"
+          rm -rf "$TAP_DIR"
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/bradwestness/homebrew-tap.git" "$TAP_DIR"
+          mkdir -p "${TAP_DIR}/Formula"
+
+          cat > "${TAP_DIR}/Formula/redstart.rb" <<EOF
+          class Redstart < Formula
+            desc "Tailscale-native ACP coding agent host bridge and Web UI"
+            homepage "https://redstart.westness.cc/"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/bradwestness/redstart/releases/download/${RELEASE_TAG}/redstart-server-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
+                sha256 "${MAC_ARM_SHA}"
+              end
+              on_intel do
+                url "https://github.com/bradwestness/redstart/releases/download/${RELEASE_TAG}/redstart-server-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
+                sha256 "${MAC_X64_SHA}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/bradwestness/redstart/releases/download/${RELEASE_TAG}/redstart-server-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
+                sha256 "${LIN_ARM_SHA}"
+              end
+              on_intel do
+                url "https://github.com/bradwestness/redstart/releases/download/${RELEASE_TAG}/redstart-server-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
+                sha256 "${LIN_X64_SHA}"
+              end
+            end
+
+            def install
+              bin.install "redstart-server"
+            end
+
+            service do
+              run [opt_bin/"redstart-server"]
+              keep_alive true
+              log_path var/"log/redstart-server.log"
+              error_log_path var/"log/redstart-server.log"
+            end
+
+            test do
+              assert_match "redstart-server #{version}", shell_output("#{bin}/redstart-server --version")
+            end
+          end
+          EOF
+
+          cd "$TAP_DIR"
+          git config user.name "redstart-release-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/redstart.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "redstart ${VERSION_NAME}"
+            git push origin HEAD
+          fi
+
   deploy-google-play:
     name: Upload to Google Play Console
     runs-on: ubuntu-latest

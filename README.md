@@ -5,9 +5,10 @@
 [![CI](https://github.com/bradwestness/redstart/actions/workflows/ci.yml/badge.svg)](https://github.com/bradwestness/redstart/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-DEA584)](https://www.rust-lang.org/)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84)](https://developer.android.com/compose)
+[![iOS](https://img.shields.io/badge/iOS%20%26%20iPadOS-SwiftUI-0A84FF)](https://developer.apple.com/xcode/swiftui/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/bradwestness/redstart/blob/main/LICENSE)
 
-**Tailscale-native ACP host server, Web UI, and Android Jetpack Compose client powered by Rust and UniFFI.**
+**Tailscale-native ACP host server, Web UI, Android (Jetpack Compose), and iOS/iPadOS (SwiftUI) clients powered by Rust and UniFFI.**
 
 [Website](https://redstart.westness.cc) · [Android Closed Beta](https://redstart.westness.cc/#android-beta) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
@@ -18,6 +19,12 @@ Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdi
 ### Built-in Web UI (Dark & Light Themes, Workspace Diffs & Git Graph)
 
 ![Redstart Web UI Workspace](assets/screenshots/web-workspace.png)
+
+### Native iOS & iPadOS Client (SwiftUI)
+
+| iOS Chat & Push-to-Talk | Workspace & Git Inspector | Unified Multi-Host Menu | iPadOS Split View |
+| :---: | :---: | :---: | :---: |
+| ![iOS Chat](assets/screenshots/ios-chat.png) | ![iOS Workspace](assets/screenshots/ios-workspace.png) | ![iOS Menu](assets/screenshots/ios-menu.png) | ![iPadOS Split View](assets/screenshots/ipad-chat.png) |
 
 ### Native Android Client (Jetpack Compose)
 
@@ -48,8 +55,9 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 
 - `crates/redstart-protocol` — Shared ACP JSON-RPC 2.0 request builders, response parsers, and `$/ping` framing.
 - `crates/redstart-server` — Persistent ACP host server (`redstart-server`) with built-in MASH + Pico CSS Web UI, SQLite + FTS5 session/message store, workspace/host inspector, built-in MCP server, zero-token Tailscale identity, auto-discovered host mesh (`/api/host/manifest`), tailnet-shared MCP Hub, unified cross-host Recents & Smart `+ New` launcher, peer-to-peer Worktree Teleport & Cross-OS Build/Verify Matrix, auto-restart, `Sec-WebSocket-Protocol` negotiation, `$/ping` handling, `/healthz`, and optional bearer token auth.
-- `crates/redstart-core` — Rust WebSocket + ACP client core (`RedstartClient`) exported to Kotlin via Mozilla **UniFFI** (`cdylib` + `uniffi-bindgen`).
+- `crates/redstart-core` — Rust WebSocket + ACP client core (`RedstartClient`) exported to Kotlin and Swift via Mozilla **UniFFI** (`cdylib` + `staticlib` + `uniffi-bindgen`).
 - `android/` — Thin Kotlin + Jetpack Compose Material 3 Android app consuming `uniffi.redstart_core`.
+- `ios/` — Universal SwiftUI iOS & iPadOS 18+ app (`XcodeGen`) consuming `RedstartCore` (`RedstartCoreFFI.xcframework`).
 - `deploy/` — `systemd --user` service template for running `redstart-server` persistently behind `tailscale serve`.
 
 ## Quick Start (Redstart Server)
@@ -59,6 +67,9 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 Run the one-command interactive setup wizard (100% user-level — no `sudo`, Administrator elevation, or Rust toolchain required; downloads and SHA-256-verifies the latest tagged `redstart-server` release binary by default—or builds from source with `--from-source` / inside a local clone—discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
 
 ```bash
+# Homebrew (macOS / Linux)
+brew install bradwestness/tap/redstart && redstart-server setup
+
 # Linux / macOS (zero Rust or git clone required)
 curl -fsSL https://raw.githubusercontent.com/bradwestness/redstart/main/scripts/setup-server.sh | bash
 

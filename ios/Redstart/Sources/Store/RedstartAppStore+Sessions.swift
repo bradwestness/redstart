@@ -27,39 +27,18 @@ extension RedstartAppStore {
         }
     }
 
-    func selectUnifiedSession(_ session: CoreUnifiedSession) {
-        if !session.isSelf {
-            guard let saved = profileStore.upsertHost(
-                serverHostId: session.hostId,
-                name: session.hostName,
-                rawUrl: session.hostWsUrl,
-                token: nil,
-                keepExistingTokenIfEmpty: true,
-                defaultCwd: session.cwd
-            ) else {
-                errorNotice = "Invalid remote host URL."
-                return
-            }
-            reloadHostsFromStore(selectId: saved.id)
-            connect(to: saved, agentId: session.agentId, preferredSessionId: session.sessionId)
-            return
-        }
-
-        if let currentHost = activeHost,
-           !session.agentId.isEmpty,
-           session.agentId != activeAgentId {
-            connect(to: currentHost, agentId: session.agentId, preferredSessionId: session.sessionId)
-            return
-        }
-
-        Task { [weak self] in
-            await self?.openSession(
-                sessionId: session.sessionId,
-                agentId: session.agentId,
-                cwd: session.cwd ?? self?.activeCwd ?? ".",
-                title: session.title
-            )
-        }
+    @discardableResult
+    func selectUnifiedSession(_ session: CoreUnifiedSession) -> Bool {
+        jumpToFleetOrLocalSession(
+            hostId: session.hostId,
+            hostName: session.hostName,
+            hostWsUrl: session.hostWsUrl,
+            agentId: session.agentId,
+            sessionId: session.sessionId,
+            cwd: session.cwd,
+            title: session.title,
+            isSelf: session.isSelf
+        )
     }
 
     func openSession(sessionId: String, agentId: String?, cwd: String, title: String?) async {
@@ -103,20 +82,30 @@ extension RedstartAppStore {
             guard myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId else {
                 return
             }
+            handsFreeCoordinator.onSessionHydrated()
         }
 
+        promptQueueGen &+= 1
+        let myQueueGen = promptQueueGen
         let queue = await Task.detached {
             coreFetchPromptQueue(wsUrl: wsUrl, token: token, sessionId: sessionId)
         }.value
-        if myEpoch == connectionEpoch, myGen == sessionSelectGen, activeHostId == hostId, let queue {
+        if myEpoch == connectionEpoch,
+           myGen == sessionSelectGen,
+           myQueueGen == promptQueueGen,
+           activeHostId == hostId,
+           let queue
+        {
             queuedPrompts = queue
         }
     }
 
-    func silentRefreshActiveSession(sessionId: String) async {
+    func silentRefreshActiveSession(sessionId: String, expectedMutationGen: UInt64? = nil) async {
         guard let host = activeHost, activeSessionId == sessionId else { return }
         let myEpoch = connectionEpoch
         let myGen = sessionSelectGen
+        let myMutationGen = expectedMutationGen ?? timelineMutationGen
+        guard myMutationGen == timelineMutationGen else { return }
         let hostId = host.id
         let wsUrl = host.baseUrl
         let token = activeToken
@@ -129,18 +118,40 @@ extension RedstartAppStore {
                 agentId: targetAgent
             )
         }.value
-        guard myEpoch == connectionEpoch,
-              myGen == sessionSelectGen,
+        guard let snap else { return }
+        _ = applySilentSessionSnapshotIfCurrent(
+            sessionId: sessionId,
+            hostId: hostId,
+            epoch: myEpoch,
+            selectGen: myGen,
+            mutationGen: myMutationGen,
+            snapshot: snap
+        )
+    }
+
+    @discardableResult
+    func applySilentSessionSnapshotIfCurrent(
+        sessionId: String,
+        hostId: String,
+        epoch: UInt64,
+        selectGen: UInt64,
+        mutationGen: UInt64,
+        snapshot: CoreSessionSnapshot
+    ) -> Bool {
+        guard epoch == connectionEpoch,
+              selectGen == sessionSelectGen,
+              mutationGen == timelineMutationGen,
               activeHostId == hostId,
-              activeSessionId == sessionId,
-              let snap
+              activeSessionId == sessionId
         else {
-            return
+            return false
         }
-        applySessionSnapshot(snap)
+        applySessionSnapshot(snapshot)
+        return true
     }
 
     func applySessionSnapshot(_ snap: CoreSessionSnapshot) {
+        timelineMutationGen &+= 1
         timeline = TimelineMutationReducer.mapSnapshotItems(snap.items)
         planSteps = snap.plan
         pendingPermissions = InteractiveSnapshotParser.parsePendingPermissions(
@@ -169,6 +180,7 @@ extension RedstartAppStore {
         } else {
             usageState = SessionUsageState()
         }
+        handsFreeCoordinator.onSessionHydrated()
     }
 
     func togglePin(_ session: CoreUnifiedSession) {
@@ -324,5 +336,6 @@ extension RedstartAppStore {
         activeSessionId = sessionId
         activeSessionTitle = "New Session"
         persistActiveSessionLease(sessionId: sessionId)
+        handsFreeCoordinator.onSessionHydrated()
     }
 }

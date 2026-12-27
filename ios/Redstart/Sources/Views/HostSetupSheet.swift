@@ -26,6 +26,7 @@ struct HostSetupSheet: View {
                 }
                 pairingSection
                 hostEditorSection
+                notificationsAndVoiceSection
                 appearanceSection
             }
             .navigationTitle("Hosts & Settings")
@@ -187,6 +188,26 @@ struct HostSetupSheet: View {
                     .font(.caption)
                     .foregroundStyle(palette.errText)
             }
+        }
+    }
+
+    private var notificationsAndVoiceSection: some View {
+        Section("Notifications & Voice") {
+            Toggle(
+                "Local Notifications",
+                isOn: Binding(
+                    get: { store.notificationManager.isEnabled },
+                    set: { newVal in
+                        Task { await store.notificationManager.setEnabled(newVal) }
+                    }
+                )
+            )
+            if let notifErr = store.notificationManager.lastError, !notifErr.isEmpty {
+                Text(notifErr)
+                    .font(.caption2)
+                    .foregroundStyle(palette.errText)
+            }
+            Toggle("Spoken Agent Replies", isOn: $store.spokenRepliesEnabled)
         }
     }
 
