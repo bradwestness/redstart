@@ -180,6 +180,7 @@ class DynamicPanelsTest {
                 RedstartUiState(url = "ws://127.0.0.1:8765/ws", sessionId = "sess-B", sessionPanels = listOf(panelA)),
             )
             val callNum = AtomicInteger(0)
+            val nullFetchStarted = CountDownLatch(1)
             val firstStarted = CountDownLatch(1)
             val releaseFirst = CountDownLatch(1)
             val client = object : DynamicPanelsClient {
@@ -189,7 +190,10 @@ class DynamicPanelsTest {
                     sessionId: String,
                     cwd: String?,
                 ): List<CoreSessionPanel>? = when (callNum.incrementAndGet()) {
-                    1 -> null
+                    1 -> {
+                        nullFetchStarted.countDown()
+                        null
+                    }
                     2 -> {
                         firstStarted.countDown()
                         releaseFirst.await(3, TimeUnit.SECONDS)
@@ -227,6 +231,7 @@ class DynamicPanelsTest {
 
             // Failed fetch on sess-B still clears stale sess-A panels immediately.
             coord.refreshPanels()
+            assertTrue(nullFetchStarted.await(3, TimeUnit.SECONDS))
             awaitPredicate { state.value.sessionPanels.isEmpty() }
 
             // Start slow fetch #1, supersede with fast fetch #2, then release #1.
