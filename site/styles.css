@@ -1209,19 +1209,93 @@ code {
 }
 
 /* --------------------------------------------------------------------------
-   Hands-Free & Private Shell Feature Showcases
+   Hands-Free, Private Shell & Virtual Browser Feature Showcases
    -------------------------------------------------------------------------- */
 .hands-free-showcase,
-.private-shell-showcase {
+.private-shell-showcase,
+.virtual-browser-showcase {
   display: grid;
-  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
-  align-items: center;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  align-items: start;
   gap: 38px;
 }
 
 .hands-free-copy h2,
-.private-shell-copy h2 {
+.private-shell-copy h2,
+.virtual-browser-copy h2 {
   margin: 0 0 12px;
+}
+
+.spotlight-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.platform-tabs {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.platform-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.platform-tab:hover {
+  color: var(--text);
+}
+
+.platform-tab.active {
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  color: var(--accent);
+}
+
+.platform-panel[hidden] {
+  display: none !important;
+}
+
+.spotlight-phone-single {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.spotlight-phone-single .phone-frame {
+  width: 100%;
+  max-width: 268px;
+}
+
+.spotlight-phone-single .phone-frame img {
+  max-height: 520px;
+}
+
+.spotlight-phone-single figcaption {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
 }
 
 .hands-free-phones {
@@ -1301,9 +1375,14 @@ code {
 
 @media (max-width: 860px) {
   .hands-free-showcase,
-  .private-shell-showcase {
+  .private-shell-showcase,
+  .virtual-browser-showcase {
     grid-template-columns: 1fr;
     gap: 26px;
+  }
+
+  .platform-tabs {
+    align-self: center;
   }
 }
 
