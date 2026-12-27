@@ -149,6 +149,13 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("Context and Account Quota")
 
                 Button {
+                    store.enterHandsFreeMode()
+                } label: {
+                    Image(systemName: "waveform")
+                }
+                .accessibilityLabel("Hands-Free Voice Cockpit")
+
+                Button {
                     store.activeUtilitySheet = .workspaceInspector
                 } label: {
                     Image(systemName: "folder")

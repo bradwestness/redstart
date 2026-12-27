@@ -65,6 +65,7 @@ final class RedstartAppStore {
 
     // MARK: - Voice & Notifications
     let voiceController = VoiceDictationController()
+    let handsFreeCoordinator: HandsFreeCockpitCoordinator
     let notificationManager: LocalNotificationManager
     var spokenRepliesEnabled: Bool = true {
         didSet { UserDefaults.standard.set(spokenRepliesEnabled, forKey: "redstart.ios.spoken_replies") }
@@ -110,11 +111,14 @@ final class RedstartAppStore {
     init(
         profileStore: HostProfileStore = HostProfileStore(),
         notificationManager: LocalNotificationManager? = nil,
-        diagramRenderer: HostDiagramRenderer = .shared
+        diagramRenderer: HostDiagramRenderer = .shared,
+        handsFreeCoordinator: HandsFreeCockpitCoordinator? = nil
     ) {
         self.profileStore = profileStore
         self.notificationManager = notificationManager ?? LocalNotificationManager()
         self.diagramRenderer = diagramRenderer
+        self.handsFreeCoordinator = handsFreeCoordinator
+            ?? HandsFreeCockpitCoordinator(audio: LiveHandsFreeAudioDriver(voiceController: voiceController))
         self.savedHosts = profileStore.loadHosts()
         self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
         self.themePreference = profileStore.themePreference
@@ -123,6 +127,7 @@ final class RedstartAppStore {
         if UserDefaults.standard.object(forKey: "redstart.ios.spoken_replies") != nil {
             self.spokenRepliesEnabled = UserDefaults.standard.bool(forKey: "redstart.ios.spoken_replies")
         }
+        attachHandsFreeBridge()
     }
 
     var activeHost: SavedHostProfile? {
@@ -149,6 +154,7 @@ final class RedstartAppStore {
             || showNewSessionSheet
             || showQRScannerSheet
             || pendingWorkspacePreview != nil
+            || isHandsFreeMode
     }
 
     var hasPresentedSheet: Bool {
@@ -220,6 +226,7 @@ final class RedstartAppStore {
         let myEpoch = connectionEpoch
         let initialSelectGen = sessionSelectGen
         connectionState = .connecting
+        handsFreeCoordinator.onConnectionChanged()
 
         let token = profileStore.safeToken(for: host)
         let bridge = RedstartEventBridge()
@@ -270,6 +277,7 @@ final class RedstartAppStore {
                 guard self.connectionEpoch == myEpoch else { return }
                 let reason = RedstartErrorFormatter.describe(error)
                 self.connectionState = .error(message: reason)
+                self.handsFreeCoordinator.onConnectionChanged()
                 self.scheduleReconnect(reason: reason, epoch: myEpoch)
             }
         }
@@ -310,6 +318,7 @@ final class RedstartAppStore {
         connectionEpoch &+= 1
         teardownConnectionTasks(preserveBannerGrace: false)
         connectionState = .disconnected
+        handsFreeCoordinator.onConnectionChanged()
         if manual {
             reconnectBanner = .hidden
         }
@@ -329,6 +338,7 @@ final class RedstartAppStore {
         phoneActionBanner = nil
         pendingExternalUrl = nil
         pendingWorkspacePreview = nil
+        handsFreeCoordinator.onSessionContextReset()
     }
 
     func resetHostScopedState(nextSessionId: String?) {

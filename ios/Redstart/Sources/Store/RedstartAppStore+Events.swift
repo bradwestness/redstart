@@ -14,6 +14,7 @@ extension RedstartAppStore {
                 return
             }
             connectionState = state
+            handsFreeCoordinator.onConnectionChanged()
             if case .disconnected = state, !manualDisconnect {
                 scheduleReconnect(reason: "Connection closed", epoch: epoch)
             } else if case .error(let msg) = state, !manualDisconnect {
@@ -50,6 +51,7 @@ extension RedstartAppStore {
             timelineMutationGen &+= 1
             isGenerating = true
             TimelineMutationReducer.appendAssistantDelta(&timeline, text: text)
+            handsFreeCoordinator.onAssistantTextDelta(text)
         case .thoughtDelta(let sid, let text):
             guard sid == activeSessionId else { return }
             timelineMutationGen &+= 1
@@ -97,6 +99,7 @@ extension RedstartAppStore {
             guard sid == activeSessionId else { return }
             isGenerating = false
             TimelineMutationReducer.finishStreamingItems(&timeline)
+            handsFreeCoordinator.onTurnFinished()
             Task { [weak self] in
                 await self?.refreshUnifiedSessions()
             }
@@ -113,6 +116,7 @@ extension RedstartAppStore {
             if !pendingPermissions.contains(where: { $0.id == item.id }) {
                 timelineMutationGen &+= 1
                 pendingPermissions.append(item)
+                handsFreeCoordinator.onInteractiveStateChanged()
                 notificationManager.postAlert(
                     identifier: "perm:\(item.id)",
                     title: "Permission Required",
@@ -138,6 +142,7 @@ extension RedstartAppStore {
             if !pendingElicitations.contains(where: { $0.id == item.id }) {
                 timelineMutationGen &+= 1
                 pendingElicitations.append(item)
+                handsFreeCoordinator.onInteractiveStateChanged()
                 notificationManager.postAlert(
                     identifier: "elic:\(item.id)",
                     title: "Input Requested",
@@ -153,6 +158,7 @@ extension RedstartAppStore {
             guard sid == activeSessionId else { return }
             timelineMutationGen &+= 1
             pendingElicitations.removeAll { $0.elicitationId == elicId }
+            handsFreeCoordinator.onInteractiveStateChanged()
         case .interactiveResolved(let sid, let kind, let reqId, let reqJson, let elicId):
             guard sid == activeSessionId else { return }
             timelineMutationGen &+= 1
@@ -165,6 +171,7 @@ extension RedstartAppStore {
                     $0.requestIdJson == reqJson || (elicId != nil && $0.elicitationId == elicId)
                 }
             }
+            handsFreeCoordinator.onInteractiveStateChanged()
         case .promptQueueUpdated(let sid, let items):
             guard sid == activeSessionId else { return }
             promptQueueGen &+= 1
@@ -413,6 +420,7 @@ extension RedstartAppStore {
             pendingPermissions.insert(permission, at: idx)
         }
         errorNotice = errorMessage
+        handsFreeCoordinator.onInteractiveRollback()
     }
 
     func rollbackElicitationOnFailure(
@@ -434,6 +442,7 @@ extension RedstartAppStore {
             pendingElicitations.insert(elicitation, at: idx)
         }
         errorNotice = errorMessage
+        handsFreeCoordinator.onInteractiveRollback()
     }
 
     func deleteQueuedPrompt(id: String) {
