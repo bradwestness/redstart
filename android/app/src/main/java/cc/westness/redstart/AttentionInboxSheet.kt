@@ -58,8 +58,11 @@ internal fun AttentionInboxSheet(
     onResolveParkedWait: (AttentionItemUi, ParkedWaitActionRequest) -> Unit = { _, _ -> },
     onAllHostsSelected: (() -> Unit)? = null,
     allHostsContent: (@Composable () -> Unit)? = null,
+    initialAllHosts: Boolean = false,
 ) {
-    var allHostsScope by remember { mutableStateOf(false) }
+    var allHostsScope by remember(initialAllHosts) {
+        mutableStateOf(initialAllHosts && allHostsContent != null)
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(

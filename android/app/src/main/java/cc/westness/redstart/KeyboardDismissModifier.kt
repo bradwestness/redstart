@@ -38,11 +38,13 @@ internal fun hasComposerKeyboardBlockingOverlay(
     uiState: RedstartUiState,
     modals: RedstartModalState,
     drawerOpeningOrOpen: Boolean,
-): Boolean = modals.hasAnyOverlay(drawerOpeningOrOpen) || listOf(
-    uiState.fleet.isOpen,
+): Boolean = modals.hasAnyOverlay(
+    drawerOpen = drawerOpeningOrOpen,
+    isConnected = uiState.isConnected,
+    hasCwd = uiState.cwd.isNotBlank(),
+) || listOf(
     uiState.showHostManager,
     uiState.showConnectionEditor,
-    uiState.activeFilePreview != null,
     uiState.pendingAuthPrompt != null,
     uiState.errorDialogMessage != null,
     uiState.pendingPairingConfirmation != null,
@@ -67,7 +69,7 @@ internal fun rememberComposerKeyboardDismissState(hasAnyOverlay: Boolean): Compo
             currentKeyboardController?.hide()
         }
     }
-    LaunchedEffect(hasAnyOverlay, state.isComposerFocused) {
+    LaunchedEffect(hasAnyOverlay) {
         if (hasAnyOverlay && state.isComposerFocused) {
             state.dismiss()
         }

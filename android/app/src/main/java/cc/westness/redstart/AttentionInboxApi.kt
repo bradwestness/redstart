@@ -55,17 +55,20 @@ data class AttentionCountsUi(
     val blockingCount: Int get() = permissions + elicitations + interruptedRuns + waitingHuman
 }
 
+internal fun shouldOpenAttentionAllHostsByDefault(state: RedstartUiState): Boolean =
+    state.attentionInbox.counts.total == 0 && state.fleet.inboxItems.any { !it.isSelf }
+
 internal fun openTopBarAttentionInbox(
     state: RedstartUiState,
     vm: RedstartViewModel,
     modals: RedstartModalState,
 ) {
-    if (state.attentionInbox.counts.total == 0 && state.fleet.inboxItems.any { !it.isSelf }) {
-        vm.fleet.open(FleetTab.INBOX)
-    } else {
-        vm.refreshAttentionInbox()
-        modals.showAttentionSheet = true
+    val openAllHosts = shouldOpenAttentionAllHostsByDefault(state)
+    vm.refreshAttentionInbox()
+    if (openAllHosts) {
+        vm.fleet.selectTab(FleetTab.INBOX)
     }
+    modals.openAttention(allHosts = openAllHosts)
 }
 
 internal fun effectiveTopBarAttentionCounts(

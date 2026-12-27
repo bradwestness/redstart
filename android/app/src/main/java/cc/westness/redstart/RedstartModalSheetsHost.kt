@@ -115,7 +115,9 @@ private fun WorkspaceAndUsageSheetsHost(
         )
     }
     if (modals.showAttentionSheet) {
-        RedstartAttentionSheetHost(state = state, vm = vm, onDismiss = { modals.showAttentionSheet = false })
+        RedstartAttentionSheetHost(state, vm, modals.attentionInitialAllHosts) {
+            modals.showAttentionSheet = false; modals.attentionInitialAllHosts = false
+        }
     }
     AgentHubSheetHost(state = state, vm = vm, modals = modals)
     if (modals.showUsageSheet) {

@@ -410,6 +410,7 @@ private fun UnifiedHostsBottomSheet(
 internal fun RedstartAttentionSheetHost(
     state: RedstartUiState,
     vm: RedstartViewModel,
+    initialAllHosts: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     AttentionInboxSheet(
@@ -424,6 +425,7 @@ internal fun RedstartAttentionSheetHost(
         onRespondElicitation = vm::respondAttentionElicitation,
         onDismissUnread = vm::markAttentionSessionRead, onResolveInterruptedRun = vm.attentionCoordinator::resolveInterruptedRun, onResolveParkedWait = vm.attentionCoordinator::resolveParkedWait,
         onAllHostsSelected = { vm.fleet.selectTab(FleetTab.INBOX) },
+        initialAllHosts = initialAllHosts,
         allHostsContent = {
             AllHostsInboxContent(
                 fleet = state.fleet,

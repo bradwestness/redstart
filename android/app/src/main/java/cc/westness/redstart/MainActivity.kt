@@ -249,7 +249,7 @@ fun RedstartApp(
     val nudgeAnchors = remember { NudgeAnchorRegistry() }
     val nudgeController = rememberFeatureNudgeController(state.url, state.token, state.isConnected)
     val nudgePrefs by nudgeController.prefs.collectAsState()
-    val hasAnyOverlay = modals.hasAnyOverlay(drawerState.isOpen)
+    val hasAnyOverlay = modals.hasAnyOverlay(drawerState.isOpen, state.isConnected, state.cwd.isNotBlank())
     val drawerOpeningOrOpen = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
     val keyboardDismissState = rememberComposerKeyboardDismissState(
         hasComposerKeyboardBlockingOverlay(state, modals, drawerOpeningOrOpen),

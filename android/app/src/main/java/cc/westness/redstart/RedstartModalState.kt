@@ -52,6 +52,7 @@ internal class RedstartModalState(
     var showAuthSheet by mutableStateOf(false)
     var showUsageSheet by mutableStateOf(false)
     var showAttentionSheet by mutableStateOf(false)
+    var attentionInitialAllHosts by mutableStateOf(false)
     var showAgentHubSheet by mutableStateOf(false)
     var showMcpHubSheet by mutableStateOf(false)
     var teleportTarget by mutableStateOf<TeleportRequestTarget?>(null)
@@ -132,6 +133,11 @@ internal class RedstartModalState(
         showVirtualBrowser = true
     }
 
+    fun openAttention(allHosts: Boolean = false) {
+        attentionInitialAllHosts = allHosts
+        showAttentionSheet = true
+    }
+
     fun dismissAllForHandsFreeMode() {
         showAttachSheet = false
         showNewSessionRepoSheet = false
@@ -147,6 +153,8 @@ internal class RedstartModalState(
         showAuthSheet = false
         showUsageSheet = false
         showAttentionSheet = false
+        attentionInitialAllHosts = false
+        showAgentHubSheet = false
         teleportTarget = null
         handoffTarget = null
         showMatrixSheet = false
@@ -162,6 +170,8 @@ internal class RedstartModalState(
         worktreeCleanupTarget = null
         showNewSessionRepoSheet = false
         showMcpHubSheet = false
+        showAgentHubSheet = false
+        attentionInitialAllHosts = false
         teleportTarget = null
         handoffTarget = null
         showMatrixSheet = false
@@ -177,12 +187,16 @@ internal class RedstartModalState(
         unifiedFilters = UnifiedFilterState(tab = tab)
     }
 
-    fun hasAnyOverlay(drawerOpen: Boolean): Boolean = listOf(
+    fun hasAnyOverlay(
+        drawerOpen: Boolean,
+        isConnected: Boolean = true,
+        hasCwd: Boolean = true,
+    ): Boolean = listOf(
         drawerOpen,
         showAttachSheet,
         showNewSessionRepoSheet,
         showMcpHubSheet,
-        showMatrixSheet,
+        showMatrixSheet && isConnected && hasCwd,
         showPrivateShell,
         showVirtualBrowser,
         teleportTarget != null,
@@ -198,6 +212,7 @@ internal class RedstartModalState(
         showAuthSheet,
         showUsageSheet,
         showAttentionSheet,
+        showAgentHubSheet,
         pendingChatDownloadPath != null,
     ).any { it }
 }
