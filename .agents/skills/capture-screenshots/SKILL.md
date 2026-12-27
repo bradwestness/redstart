@@ -24,6 +24,18 @@ All 6 showcase PNGs live in `assets/screenshots/`:
 | `android-hands-free-listening.png` | Android | Hands-Free Mode v2 Listening state themed to Qwen Code violet palette |
 | `android-drawer.png` | Android | Navigation drawer with workstation header, multi-agent chips, sessions, bottom 4-button dock |
 | `android-history.png` | Android | Workspace bottom sheet showing native multi-branch Git commit rail graph |
+| `ios-chat.png` / `ios-chat-light.png` | iOS (iPhone 18 Pro) | Native SwiftUI chat timeline with Plan bar, tool cards, code block, config chips, and PTT mic |
+| `ios-workspace.png` / `ios-workspace-light.png` | iOS (iPhone 18 Pro) | Workspace & Git Inspector (`Changes | Files | History`) + 2x2 Private Shell / Browser / Panels / Schedules dock |
+| `ios-menu.png` / `ios-menu-light.png` | iOS (iPhone 18 Pro) | Unified multi-host sidebar (`Recent | All | Pinned`, agent chips, search, Fleet Health / Schedules / Settings) |
+| `ipad-chat.png` / `ipad-chat-light.png` | iPadOS (iPad Pro 13-inch) | Universal `NavigationSplitView` side-by-side sidebar and chat timeline |
+
+### Step 2b — Capture iOS & iPadOS Screenshots (macOS + Xcode Simulator)
+
+Run [capture-ios.sh](./scripts/capture-ios.sh) on macOS with Xcode & `xcodegen` installed. It builds `Redstart.app` for iOS Simulator, boots the isolated `127.0.0.1:19123` demo server (`beacon-api` + mock ACP agents), configures clean `9:41` status bars, captures all 8 Dark & Light iPhone and iPad PNGs into `assets/screenshots/`, and tears everything down automatically:
+
+```bash
+./.agents/skills/capture-screenshots/scripts/capture-ios.sh
+```
 
 ## Prerequisites
 
