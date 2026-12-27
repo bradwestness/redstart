@@ -330,9 +330,12 @@ private func waitUntil(timeoutSeconds: Double = 2.0, _ predicate: @escaping @Mai
 }
 
 private func waitForSemaphore(_ semaphore: DispatchSemaphore) async {
-    await Task.detached {
-        _ = semaphore.wait(timeout: .now() + 2)
-    }.value
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = semaphore.wait(timeout: .now() + 2)
+            continuation.resume()
+        }
+    }
 }
 
 private final class FakePtyHarness: @unchecked Sendable {
