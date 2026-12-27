@@ -10,6 +10,9 @@ import RedstartCore
 final class HandsFreeCockpitCoordinator {
     var isActive: Bool = false
     var isPaused: Bool = false
+    #if DEBUG
+    var debugPhaseOverride: HandsFreePhase?
+    #endif
 
     @ObservationIgnored private let audio: HandsFreeAudioDriver
     @ObservationIgnored private var storeBridge: HandsFreeStoreBridge?
@@ -38,6 +41,11 @@ final class HandsFreeCockpitCoordinator {
     }
 
     var currentPhase: HandsFreePhase {
+        #if DEBUG
+        if let override = debugPhaseOverride {
+            return override
+        }
+        #endif
         let connected = storeBridge?.isConnected() ?? false
         let hasSession = storeBridge?.hasSession() ?? false
         let generating = storeBridge?.isGenerating() ?? false
@@ -75,6 +83,10 @@ final class HandsFreeCockpitCoordinator {
         bargeInMutedTurn = false
         speechChunker.reset()
         audio.setIdleTimerDisabled(true)
+
+        #if DEBUG
+        if debugPhaseOverride != nil { return }
+        #endif
 
         guard storeBridge?.isConnected() == true else { return }
         if let plan = latestInteractivePlan() {
