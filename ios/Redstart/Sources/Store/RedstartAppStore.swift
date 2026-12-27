@@ -105,10 +105,10 @@ final class RedstartAppStore {
 
     init(
         profileStore: HostProfileStore = HostProfileStore(),
-        notificationManager: LocalNotificationManager = LocalNotificationManager()
+        notificationManager: LocalNotificationManager? = nil
     ) {
         self.profileStore = profileStore
-        self.notificationManager = notificationManager
+        self.notificationManager = notificationManager ?? LocalNotificationManager()
         self.savedHosts = profileStore.loadHosts()
         self.activeHostId = profileStore.activeHostId ?? savedHosts.first?.id
         self.themePreference = profileStore.themePreference
