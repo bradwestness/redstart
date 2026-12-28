@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Automated iOS App Store Connect Release Workflow (`.github/workflows/ios-release.yml`, `scripts/`, `ios/`):**
+  - Added `.github/workflows/ios-release.yml` to automatically build device-only `RedstartCoreFFI.xcframework`, import the Apple Distribution `.p12` & `.mobileprovision` into an ephemeral macOS keychain, export a signed `.ipa`, and upload to App Store Connect / TestFlight via `xcrun altool` on `v*` tags and manual `workflow_dispatch`.
+  - Added `--device-only` to [build-ios-core.sh](scripts/build-ios-core.sh) and target-scoped `REDSTART_APP_*` Release signing settings to [project.yml](ios/project.yml) + `--profile` support to [archive-ios.sh](scripts/archive-ios.sh) so manual App Store signing never leaks onto `RedstartCore` SwiftPM targets.
 - **iOS & iPadOS App Store Submission Readiness (`ios/`, `scripts/`, `site/`, `docs/`, `assets/app-store/`):**
   - Added Apple privacy manifests (`PrivacyInfo.xcprivacy` declaring `NSPrivacyTracking = false`, zero collected data, and `UserDefaults` reason `CA92.1`) to both `Redstart.app` and the `RedstartCore` Swift package, wired `Release` archive scheme settings in [project.yml](ios/project.yml), and added `AppStoreReadinessTests` verifying bundled manifest & `Info.plist` compliance on `CI/ios-sim` ([PrivacyInfo.xcprivacy](ios/Redstart/Resources/PrivacyInfo.xcprivacy), [AppStoreReadinessTests.swift](ios/RedstartTests/AppStoreReadinessTests.swift)).
   - Updated [privacy.html](site/privacy.html) to cover iOS & iPadOS alongside Android and Web UI, exported 8 opaque 8-bit RGB App Store screenshots (`1206×2622` iPhone and `2064×2752` iPad) in `assets/app-store/`, and added [archive-ios.sh](scripts/archive-ios.sh) plus the full [App Store Release Guide](docs/App-Store-Release.md).
