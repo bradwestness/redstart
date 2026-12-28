@@ -28,6 +28,8 @@ targets:
     sources:
       - path: Redstart/Sources
       - path: Redstart/Resources/Assets.xcassets
+      - path: Redstart/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: ../android/app/src/main/res/font/inter_variable.ttf
         buildPhase: resources
       - path: ../android/app/src/main/res/font/inter_variable_italic.ttf
@@ -106,3 +108,5 @@ schemes:
     test:
       targets:
         - RedstartTests
+    archive:
+      config: Release

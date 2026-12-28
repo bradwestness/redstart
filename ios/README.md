@@ -35,4 +35,8 @@ Native SwiftUI client (iOS 18.0+, universal iPhone & iPad) sharing the exact sam
 
 - `ios/Packages/RedstartCore/` — Local Swift Package wrapping the generated `RedstartCoreFFI.xcframework` and UniFFI Swift bindings (`redstart_core.swift`).
 - `ios/Redstart/Sources/` — Thin SwiftUI (`@Observable`, `NavigationSplitView`) views, Keychain token storage, host profiles, QR pairing (`redstart://connect?...`), unified multi-host sidebar, and live chat timeline/markdown/interactive cards.
-- `ios/RedstartTests/` — XCTest unit tests covering host/Keychain storage, pairing URIs, timeline reduction, markdown/diff UniFFI round-trips, and unified menu filtering.
+- `ios/RedstartTests/` — XCTest unit tests covering host/Keychain storage, pairing URIs, timeline reduction, markdown/diff UniFFI round-trips, unified menu filtering, and App Store manifest/plist readiness.
+
+## Archiving & App Store Release
+
+See [`docs/App-Store-Release.md`](../docs/App-Store-Release.md) for signing, archiving via [`scripts/archive-ios.sh`](../scripts/archive-ios.sh), TestFlight uploads, and App Store Connect submission assets (`assets/app-store/`).

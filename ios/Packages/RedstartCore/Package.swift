@@ -22,6 +22,9 @@ let package = Package(
             name: "RedstartCore",
             dependencies: ["RedstartCoreFFI"],
             path: "Sources/RedstartCore",
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
+            ],
             linkerSettings: [
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),

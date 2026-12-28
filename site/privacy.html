@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
   <title>Privacy Policy — Redstart</title>
-  <meta name="description" content="Privacy Policy for the Redstart Android app and Web UI: zero developer telemetry, zero cloud relays, self-hosted over your private network." />
+  <meta name="description" content="Privacy Policy for the Redstart iOS, iPadOS, Android apps and Web UI: zero developer telemetry, zero cloud relays, self-hosted over your private network." />
   <link rel="canonical" href="https://redstart.westness.cc/privacy.html" />
   <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f6f3eb" media="(prefers-color-scheme: light)" />
@@ -70,40 +70,40 @@
       <article class="policy-card">
         <div class="field-eyebrow">Privacy &amp; Local-First Guarantee</div>
         <h1>Privacy Policy</h1>
-        <p class="policy-meta">Effective date: December 4, 2026 &middot; Package ID: <code>cc.westness.redstart</code></p>
+        <p class="policy-meta">Effective date: December 28, 2026 &middot; Bundle / Package ID: <code>cc.westness.redstart</code></p>
 
         <div class="policy-highlight">
-          <strong>Short version:</strong> Redstart does not collect, sell, share, or transmit your personal data to the developer or any third-party cloud relay. All prompts, transcripts, files, and voice clips go directly between your Android device and the self-hosted <code>redstart-server</code> you choose to connect to.
+          <strong>Short version:</strong> Redstart does not collect, sell, share, or transmit your personal data to the developer or any third-party cloud relay. All prompts, transcripts, files, and voice clips go directly between your iPhone, iPad, Android device, or browser and the self-hosted <code>redstart-server</code> you choose to connect to.
         </div>
 
         <h2>1. Data Collection &amp; Architecture</h2>
         <p>
-          Redstart is an open-source, self-hosted client for the Agent Client Protocol (ACP). The developer does not operate relay servers, user accounts, analytics endpoints, advertising SDKs, or crash-reporting telemetry for Redstart.
+          Redstart is an open-source, self-hosted client for the Agent Client Protocol (ACP) across iOS, iPadOS, Android, and the built-in Web UI. The developer does not operate relay servers, user accounts, analytics endpoints, advertising SDKs, or crash-reporting telemetry for Redstart.
         </p>
         <ul>
-          <li><strong>No developer-side data collection:</strong> Prompts, agent replies, workspace diffs, host statistics, and authentication tokens stay strictly between your Android device and your own server (typically over your private Tailscale tailnet or local network).</li>
-          <li><strong>Local device storage:</strong> Saved workstation URLs, preferences, authentication tokens, and local search indexes are stored solely on your Android device (with <code>android:allowBackup="false"</code> disabled so credentials are not uploaded to cloud backups).</li>
+          <li><strong>No developer-side data collection:</strong> Prompts, agent replies, workspace diffs, host statistics, and authentication tokens stay strictly between your device and your own server (typically over your private Tailscale tailnet or local network).</li>
+          <li><strong>Local device storage:</strong> Saved workstation URLs, display preferences, and authentication tokens are stored solely on your device—in the iOS/iPadOS Keychain and app-scoped <code>UserDefaults</code> on Apple platforms, and in local private storage on Android (with <code>android:allowBackup="false"</code> disabled so credentials are not uploaded to cloud backups).</li>
         </ul>
 
         <h2>2. Optional Permissions &amp; How They Are Used</h2>
         <p>Every sensitive permission in Redstart is requested only when you explicitly invoke the corresponding feature:</p>
         <ul>
-          <li><strong>Network &amp; Internet (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>):</strong> Connects via WebSocket (<code>wss://</code>) and HTTPS to your self-hosted <code>redstart-server</code> and checks Tailscale VPN reachability.</li>
-          <li><strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used only when you press Push-to-Talk or launch the Quick Settings voice tile—either through Android's on-device/system speech recognizer or to attach a voice clip directly to your own server.</li>
-          <li><strong>Camera (<code>CAMERA</code>):</strong> Used only when you choose to scan a server pairing QR code, capture a photo, scan a whiteboard/document, or run on-device OCR text extraction via Google ML Kit.</li>
-          <li><strong>Approximate Location (<code>ACCESS_COARSE_LOCATION</code>):</strong> Optional and invoked only if you explicitly tap <em>Attach location</em> in the attachment sheet to include coarse coordinates in a prompt sent to your own server.</li>
-          <li><strong>NFC (<code>NFC</code>):</strong> Optional; allows tapping user-written <code>redstart://trigger</code> NFC tags (with an explicit confirmation prompt before dispatching any action).</li>
-          <li><strong>Notifications &amp; Foreground Service (<code>POST_NOTIFICATIONS</code>, <code>FOREGROUND_SERVICE_DATA_SYNC</code>):</strong> Keeps an active agent turn connected while the app is backgrounded and alerts you when an agent finishes a turn or requests tool permission.</li>
+          <li><strong>Network &amp; Local Network (iOS <code>NSLocalNetworkUsageDescription</code>; Android <code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>):</strong> Connects via WebSocket (<code>wss://</code>) and HTTPS to your self-hosted <code>redstart-server</code> on your Tailscale tailnet or local network.</li>
+          <li><strong>Microphone &amp; Speech Recognition (iOS <code>NSMicrophoneUsageDescription</code>, <code>NSSpeechRecognitionUsageDescription</code>; Android <code>RECORD_AUDIO</code>):</strong> Used only when you press Push-to-Talk or enter Hands-Free Mode—transcribing speech on-device (preferring on-device recognition when available) or attaching a voice clip directly to your own server.</li>
+          <li><strong>Camera (iOS <code>NSCameraUsageDescription</code>; Android <code>CAMERA</code>):</strong> Used only when you choose to scan a server pairing QR code (and on Android, to capture a photo, scan a whiteboard/document, or run on-device OCR text extraction via Google ML Kit).</li>
+          <li><strong>Photos &amp; Files (iOS <code>NSPhotoLibraryUsageDescription</code> / system pickers):</strong> Used only when you explicitly pick photos, screenshots, or files to attach to a prompt sent to your own server.</li>
+          <li><strong>Notifications &amp; Background Sync (iOS <code>UNUserNotificationCenter</code>; Android <code>POST_NOTIFICATIONS</code>, <code>FOREGROUND_SERVICE_DATA_SYNC</code>):</strong> Alerts you when an agent finishes a turn or requests tool permission, and on Android keeps an active agent turn connected while backgrounded.</li>
+          <li><strong>Optional Android-Only Permissions (<code>ACCESS_COARSE_LOCATION</code>, <code>NFC</code>):</strong> Invoked only if you explicitly tap <em>Attach location</em> in the Android attachment sheet or tap user-written <code>redstart://trigger</code> NFC tags (with an explicit confirmation prompt before dispatching any action).</li>
         </ul>
 
         <h2>3. Third-Party Services</h2>
         <p>
-          Redstart itself does not bundle third-party advertising or analytics SDKs. When you connect Redstart to your own workstation, any coding agents you run on that workstation (such as Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, Goose, or Antigravity) operate under their respective providers' privacy policies and your own workstation configuration. Optional on-device speech recognition or document scanning uses Android system services / Google Play services on your device.
+          Redstart itself does not bundle third-party advertising, tracking, or analytics SDKs. When you connect Redstart to your own workstation, any coding agents you run on that workstation (such as Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, Goose, or Antigravity) operate under their respective providers' privacy policies and your own workstation configuration. Optional system speech recognition or document scanning uses built-in Apple iOS/iPadOS frameworks or Android system services on your device.
         </p>
 
         <h2>4. Data Deletion</h2>
         <p>
-          Because no data is held by the developer, you remain in complete control of your data. Uninstalling the Redstart Android app or clearing app storage permanently removes all locally cached profiles, tokens, and session indexes from your device. Server-side SQLite history can be deleted at any time from your own workstation.
+          Because no data is held by the developer, you remain in complete control of your data. Deleting a saved host inside Redstart or uninstalling the Redstart app permanently removes locally stored profiles, tokens, and cached state from your device. Server-side SQLite history can be deleted at any time from your own workstation.
         </p>
 
         <h2>5. Contact &amp; Source Code</h2>
@@ -118,7 +118,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>MIT Licensed &middot; Built with Rust, UniFFI &amp; Jetpack Compose &middot; by <a href="https://westness.cc">Brad Westness</a></span>
+      <span>MIT Licensed &middot; Built with Rust, UniFFI, Jetpack Compose &amp; SwiftUI &middot; by <a href="https://westness.cc">Brad Westness</a></span>
       <span>
         <a href="demos.html">Demos</a> &middot;
         <a href="api/">Rust Docs</a> &middot;

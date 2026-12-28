@@ -12,6 +12,9 @@ ios/Redstart/Resources/Info.plist
 ios/Packages/RedstartCore/RedstartCoreFFI.xcframework/
 ios/Packages/RedstartCore/Sources/RedstartCore/redstart_core.swift
 ios/DerivedData/
+ios/build/
+*.xcarchive
+*.ipa
 *.apk
 *.aab
 *.keystore
