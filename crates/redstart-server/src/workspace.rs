@@ -21,6 +21,8 @@ pub struct GitDiffResponse {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<crate::highlight::SemanticHighlight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_size: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +54,8 @@ pub struct WorkspaceFileContentResponse {
     pub size_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<crate::highlight::SemanticHighlight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_size: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,22 +197,38 @@ pub async fn git_file_diff(cwd: &Path, rel_path: &str) -> Result<GitDiffResponse
         }
     }
 
+    let hints = crate::workspace_file_nesting::resolve_file_display_hints(cwd, rel_path).await;
+
     // For untracked files, synthesize a standard unified diff from the file contents.
     if diff_text.trim().is_empty()
         && let Ok(path) = resolve_contained_path_async(cwd, rel_path).await
-        && let Ok((bytes, truncated, _)) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await
     {
-        was_truncated = truncated;
-        diff_text = synthesize_untracked_diff(rel_path, &bytes);
+        if hints.suppress_diff {
+            diff_text = format!(
+                "diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\nBinary files /dev/null and b/{rel_path} differ\n"
+            );
+        } else if let Ok((bytes, truncated, _)) =
+            read_regular_file_bounded(&path, MAX_FILE_BYTES).await
+        {
+            was_truncated = truncated;
+            diff_text = synthesize_untracked_diff(rel_path, &bytes);
+        }
     }
 
     let (diff, extra_truncated) = truncate_utf8(&diff_text, MAX_FILE_BYTES);
-    let highlight = crate::highlight::highlight_path_async(Some(rel_path), true, &diff).await;
+    let highlight = crate::highlight::highlight_path_with_language_async(
+        hints.language_hint.as_deref(),
+        Some(rel_path),
+        true,
+        &diff,
+    )
+    .await;
     Ok(GitDiffResponse {
         path: rel_path.to_owned(),
         diff,
         truncated: was_truncated || extra_truncated,
         highlight,
+        tab_size: hints.tab_size,
     })
 }
 
@@ -218,12 +238,18 @@ pub async fn list_workspace_files(
     query: Option<&str>,
     limit: Option<usize>,
 ) -> WorkspaceFilesResponse {
-    let cap = limit.unwrap_or(DEFAULT_FILE_LIMIT).clamp(1, 2000);
-    let q = query
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase);
+    list_workspace_files_with_options(cwd, query, limit, false).await
+}
 
+/// Lists `.gitignore`-aware files inside `cwd`, honoring `.vscode/settings.json` (`files.exclude`,
+/// `explorer.fileNesting.*`, `explorer.compactFolders`) unless `include_excluded` is `true`.
+pub async fn list_workspace_files_with_options(
+    cwd: &Path,
+    query: Option<&str>,
+    limit: Option<usize>,
+    include_excluded: bool,
+) -> WorkspaceFilesResponse {
+    let cap = limit.unwrap_or(DEFAULT_FILE_LIMIT).clamp(1, 2000);
     let mut ls_cmd = Command::new("git");
     ls_cmd
         .arg("-C")
@@ -242,68 +268,18 @@ pub async fn list_workspace_files(
             .unwrap_or_default()
     };
 
-    let mut matched = Vec::new();
-    let mut truncated = false;
-    for path in all_files {
-        if let Some(ref needle) = q
-            && !path.to_lowercase().contains(needle)
-        {
-            continue;
-        }
-        if matched.len() >= cap {
-            truncated = true;
-            break;
-        }
-        matched.push(path);
-    }
-
-    let nested_children =
-        crate::workspace_file_nesting::compute_workspace_nested_children(cwd, &matched).await;
-
-    WorkspaceFilesResponse {
-        cwd: cwd.display().to_string(),
-        files: matched,
-        truncated,
-        nested_children,
-    }
+    crate::workspace_file_nesting::build_workspace_files_response(
+        cwd,
+        all_files,
+        query,
+        cap,
+        include_excluded,
+    )
+    .await
 }
 
 pub use crate::workspace_media::infer_mime_type;
-
-pub(crate) fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
-    let mime = infer_mime_type(path);
-    if mime.starts_with("image/") && mime != "image/svg+xml" {
-        return true;
-    }
-    if mime.starts_with("audio/")
-        || mime.starts_with("video/")
-        || mime == "application/pdf"
-        || mime == "application/zip"
-        || mime == "application/wasm"
-    {
-        return true;
-    }
-    let sample = &bytes[..bytes.len().min(8192)];
-    sample.contains(&0)
-}
-
-pub(crate) fn synthesize_untracked_diff(rel_path: &str, bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let hdr = format!("diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n");
-    if is_likely_binary(rel_path, bytes) {
-        return format!("{hdr}Binary files /dev/null and b/{rel_path} differ\n");
-    }
-    let preview = String::from_utf8_lossy(bytes);
-    let lines: Vec<&str> = preview.lines().collect();
-    let mut synth = format!("{hdr}--- /dev/null\n+++ b/{rel_path}\n");
-    if !lines.is_empty() {
-        let _ = writeln!(synth, "@@ -0,0 +1,{} @@", lines.len());
-        for line in lines {
-            let _ = writeln!(synth, "+{line}");
-        }
-    }
-    synth
-}
+pub(crate) use crate::workspace_media::{is_likely_binary, synthesize_untracked_diff};
 
 /// Reads a single file strictly contained within `cwd`, detecting binary media vs UTF-8 text.
 pub async fn read_workspace_file(
@@ -324,12 +300,20 @@ pub async fn read_workspace_file(
             mime_type,
             size_bytes,
             highlight: None,
+            tab_size: None,
         });
     }
 
+    let hints = crate::workspace_file_nesting::resolve_file_display_hints(cwd, rel_path).await;
     let content = String::from_utf8_lossy(&bytes).into_owned();
     let line_count = content.lines().count();
-    let highlight = crate::highlight::highlight_path_async(Some(rel_path), false, &content).await;
+    let highlight = crate::highlight::highlight_path_with_language_async(
+        hints.language_hint.as_deref(),
+        Some(rel_path),
+        false,
+        &content,
+    )
+    .await;
     Ok(WorkspaceFileContentResponse {
         path: rel_path.to_owned(),
         content,
@@ -339,6 +323,7 @@ pub async fn read_workspace_file(
         mime_type,
         size_bytes,
         highlight,
+        tab_size: hints.tab_size,
     })
 }
 

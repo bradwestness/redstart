@@ -1,6 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::git_status::{GitFileChange, GitStatusResponse, MAX_GIT_STATUS_FILES, NumstatEntry};
+
+/// Evaluated `.gitattributes` metadata for a single workspace path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GitFileAttrs {
+    pub generated: bool,
+    pub vendored: bool,
+    pub binary_or_no_diff: bool,
+    pub linguist_language: Option<String>,
+}
 
 pub(crate) fn strip_repo_prefix(path: &str, prefix: &str) -> Option<String> {
     if prefix.is_empty() {
@@ -102,6 +111,7 @@ fn build_file_change(code: &str, path: String, old_path: Option<String>) -> Opti
         removed: 0,
         binary: false,
         generated: false,
+        vendored: false,
         old_path: clean_old,
         index_status,
         worktree_status,
@@ -340,10 +350,11 @@ pub(crate) fn parse_name_status_z(bytes: &[u8]) -> HashMap<String, (String, Opti
     out
 }
 
-/// Parses `git check-attr --stdin -z linguist-generated` NUL-delimited triples
-/// (`<path>\0<attr>\0<value>\0`) into the set of paths marked generated (`true` or `set`).
-pub(crate) fn parse_check_attr_z(bytes: &[u8]) -> HashSet<String> {
-    let mut generated = HashSet::new();
+/// Parses `git check-attr --stdin -z ...` NUL-delimited triples (`<path>\0<attr>\0<value>\0`)
+/// into per-path [`GitFileAttrs`] covering `linguist-generated`, `linguist-vendored`,
+/// `linguist-language`, `binary`, and `diff`.
+pub(crate) fn parse_check_attr_z(bytes: &[u8]) -> HashMap<String, GitFileAttrs> {
+    let mut out: HashMap<String, GitFileAttrs> = HashMap::new();
     let mut fields = bytes.split(|&b| b == 0);
     while let Some(raw_path) = fields.next() {
         if raw_path.is_empty() {
@@ -355,16 +366,36 @@ pub(crate) fn parse_check_attr_z(bytes: &[u8]) -> HashSet<String> {
         let Some(raw_val) = fields.next() else {
             break;
         };
-        if raw_attr != b"linguist-generated" {
-            continue;
-        }
         let path = String::from_utf8_lossy(raw_path).into_owned();
         let val = String::from_utf8_lossy(raw_val);
-        if val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case("set") {
-            generated.insert(path);
-        } else {
-            generated.remove(&path);
+        let is_truthy = val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case("set");
+        let is_falsy = val.eq_ignore_ascii_case("false") || val.eq_ignore_ascii_case("unset");
+        let entry = out.entry(path).or_default();
+        match raw_attr {
+            b"linguist-generated" => entry.generated = is_truthy,
+            b"linguist-vendored" => entry.vendored = is_truthy,
+            b"binary" => {
+                if is_truthy {
+                    entry.binary_or_no_diff = true;
+                }
+            }
+            b"diff" => {
+                if is_falsy {
+                    entry.binary_or_no_diff = true;
+                }
+            }
+            b"linguist-language" => {
+                let trimmed = val.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case("unspecified")
+                    && !trimmed.eq_ignore_ascii_case("unset")
+                    && !trimmed.eq_ignore_ascii_case("set")
+                {
+                    entry.linguist_language = Some(trimmed.to_owned());
+                }
+            }
+            _ => {}
         }
     }
-    generated
+    out
 }

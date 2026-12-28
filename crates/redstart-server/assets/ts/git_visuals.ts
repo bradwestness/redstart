@@ -16,6 +16,7 @@ export interface GitStatusSummary {
     added?: number;
     removed?: number;
     generated?: boolean;
+    vendored?: boolean;
   }>;
 }
 
@@ -87,6 +88,7 @@ function nestDirectoryFiles(
 export function buildFileTree(
   paths: readonly string[],
   nestedChildren?: Readonly<Record<string, readonly string[]>>,
+  compactFolders = true,
 ): TreeNode {
   const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
   for (const rawPath of paths) {
@@ -112,7 +114,7 @@ export function buildFileTree(
     const fileCount = sortedFiles.length + dirs.reduce((acc, c) => acc + c.fileCount, 0);
     const files = nestDirectoryFiles(sortedFiles, nestedChildren);
     const only = dirs[0];
-    if (!isRoot && !files.length && dirs.length === 1 && only) {
+    if (compactFolders && !isRoot && !files.length && dirs.length === 1 && only) {
       return { ...only, name: `${d.name}/${only.name}` };
     }
     return { name: d.name, path: d.path, dirs, files, fileCount };

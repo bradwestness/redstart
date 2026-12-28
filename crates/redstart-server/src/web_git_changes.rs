@@ -131,7 +131,12 @@ fn format_file_tooltip(f: &GitFileChange, kind: GitChangeKind) -> String {
     } else {
         kind.label()
     };
-    let prefix = if f.generated { "Generated · " } else { "" };
+    let prefix = match (f.generated, f.vendored) {
+        (true, true) => "Generated · Vendored · ",
+        (true, false) => "Generated · ",
+        (false, true) => "Vendored · ",
+        (false, false) => "",
+    };
     match f.old_path.as_deref() {
         Some(old) => format!("{prefix}{status_desc}: {old} → {}", f.path),
         None => format!("{prefix}{status_desc}: {}", f.path),
@@ -142,7 +147,8 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
     let kind = GitChangeKind::from_status(&f.status);
     let (dir_part, file_name) = split_leading_path(&f.path);
     let tooltip = format_file_tooltip(f, kind);
-    let row_class = if f.generated {
+    let is_secondary = f.generated || f.vendored;
+    let row_class = if is_secondary {
         "rs-file-row rs-file-generated"
     } else {
         "rs-file-row"
@@ -159,6 +165,7 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
             data-git-removed=(f.removed)
             data-git-binary=(if f.binary { "1" } else { "0" })
             data-git-generated=(if f.generated { "1" } else { "0" })
+            data-git-vendored=(if f.vendored { "1" } else { "0" })
             data-git-old-path=[f.old_path.as_deref()] {
             span class=(format!("rs-git-icon {}", kind.css_class()))
                 aria-label=(kind.label()) {
@@ -177,6 +184,9 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
                 @if f.generated {
                     span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes" { "GEN" }
                 }
+                @if f.vendored {
+                    span class="rs-diff-gen" title="Marked linguist-vendored in .gitattributes" { "VENDOR" }
+                }
                 @if f.binary {
                     span class="rs-diff-bin" { "BIN" }
                 } @else {
@@ -193,8 +203,13 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
 }
 
 fn summarize_git_changes(files: &[GitFileChange]) -> (String, u32, u32) {
-    let primary: Vec<&GitFileChange> = files.iter().filter(|f| !f.generated).collect();
-    let generated_count = files.len().saturating_sub(primary.len());
+    let primary: Vec<&GitFileChange> = files
+        .iter()
+        .filter(|f| !f.generated && !f.vendored)
+        .collect();
+    let gen_count = files.iter().filter(|f| f.generated).count();
+    let vendor_count = files.iter().filter(|f| f.vendored && !f.generated).count();
+    let secondary_count = files.len().saturating_sub(primary.len());
     let (added, removed) = if primary.is_empty() {
         files.iter().fold((0u32, 0u32), |(a, r), f| {
             (a.saturating_add(f.added), r.saturating_add(f.removed))
@@ -204,20 +219,26 @@ fn summarize_git_changes(files: &[GitFileChange]) -> (String, u32, u32) {
             (a.saturating_add(f.added), r.saturating_add(f.removed))
         })
     };
-    let label = if generated_count == 0 {
+    let secondary_noun = match (gen_count > 0, vendor_count > 0) {
+        (true, true) => "generated/vendored",
+        (false, true) => "vendored",
+        _ => "generated",
+    };
+    let label = if secondary_count == 0 {
         format!(
             "{} {}",
             files.len(),
             if files.len() == 1 { "file" } else { "files" }
         )
     } else if primary.is_empty() {
-        format!("{generated_count} generated")
+        format!("{secondary_count} {secondary_noun}")
     } else {
         format!(
-            "{} {} ({} generated)",
+            "{} {} ({} {})",
             primary.len(),
             if primary.len() == 1 { "file" } else { "files" },
-            generated_count
+            secondary_count,
+            secondary_noun
         )
     };
     (label, added, removed)

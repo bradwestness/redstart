@@ -31,7 +31,7 @@ import uniffi.redstart_core.coreFetchHostStats
 import uniffi.redstart_core.coreFetchRawMedia
 import uniffi.redstart_core.coreFetchSchedules
 import uniffi.redstart_core.coreFetchSessionMeta
-import uniffi.redstart_core.coreFetchWorkspaceFiles
+import uniffi.redstart_core.coreFetchWorkspaceFilesWithOptions
 import uniffi.redstart_core.coreHttpGetJson
 import uniffi.redstart_core.coreHttpPostJson
 import uniffi.redstart_core.coreRunScheduleNow
@@ -83,6 +83,7 @@ private fun CoreGitStatus.toUi(): GitStatusUi = GitStatusUi(
             removed = it.removed,
             binary = it.binary,
             generated = it.generated,
+            vendored = it.vendored,
             oldPath = it.oldPath,
             indexStatus = it.indexStatus,
             worktreeStatus = it.worktreeStatus,
@@ -140,6 +141,7 @@ private fun CoreFilePreview.toUi(): FilePreviewUi = FilePreviewUi(
     rawBytes = rawBytes,
     commitDetail = commitDetail?.toUi(),
     highlight = highlight?.toUi(),
+    tabSize = tabSize,
 )
 
 private fun CoreDirectoryList.toUi(): DirectoryListUi = DirectoryListUi(
@@ -179,6 +181,9 @@ private fun CoreWorkspaceFiles.toUi(): WorkspaceFilesUi = WorkspaceFilesUi(
     files = files,
     truncated = truncated,
     nestedChildren = nestedChildren.associateTo(LinkedHashMap()) { it.parent to it.children },
+    compactFolders = compactFolders,
+    nestedExpandDefault = nestedExpandDefault,
+    excludedCount = excludedCount,
 )
 
 private fun CoreActiveTurn.toUi(): ActiveTurnUi = ActiveTurnUi(agentId, sessionId, label, startedAt)
@@ -223,8 +228,14 @@ object WorkspaceClient {
     fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? =
         withCancellableCore { coreFetchGitDiff(wsUrl, token, cwd, path)?.toUi() }
 
-    fun fetchWorkspaceFiles(wsUrl: String, token: String?, cwd: String, query: String): WorkspaceFilesUi? =
-        withCancellableCore { coreFetchWorkspaceFiles(wsUrl, token, cwd, query)?.toUi() }
+    fun fetchWorkspaceFiles(
+        wsUrl: String,
+        token: String?,
+        cwd: String,
+        query: String,
+        includeExcluded: Boolean = false,
+    ): WorkspaceFilesUi? =
+        withCancellableCore { coreFetchWorkspaceFilesWithOptions(wsUrl, token, cwd, query, includeExcluded)?.toUi() }
 
     fun fetchFiles(wsUrl: String, token: String?, cwd: String, query: String): List<String>? =
         withCancellableCore { coreFetchFiles(wsUrl, token, cwd, query) }

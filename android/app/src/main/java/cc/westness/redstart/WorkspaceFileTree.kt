@@ -67,6 +67,7 @@ object WorkspaceFileTree {
     fun build(
         paths: List<String>,
         nestedChildren: Map<String, List<String>> = emptyMap(),
+        compactFolders: Boolean = true,
     ): FileTreeNode.Directory {
         val root = MutableDir(name = "", path = "")
         for (raw in paths) {
@@ -82,7 +83,7 @@ object WorkspaceFileTree {
             }
             cursor.files.add(FileTreeNode.File(name = parts.last(), path = norm))
         }
-        return finalize(root, isRoot = true, nestedChildren = nestedChildren)
+        return finalize(root, isRoot = true, nestedChildren = nestedChildren, compactFolders = compactFolders)
     }
 
     private fun collectNestedChildren(
@@ -127,10 +128,11 @@ object WorkspaceFileTree {
         dir: MutableDir,
         isRoot: Boolean,
         nestedChildren: Map<String, List<String>>,
+        compactFolders: Boolean,
     ): FileTreeNode.Directory {
         val sortedDirs = dir.dirs.values
             .sortedBy { it.name.lowercase() }
-            .map { finalize(it, isRoot = false, nestedChildren = nestedChildren) }
+            .map { finalize(it, isRoot = false, nestedChildren = nestedChildren, compactFolders = compactFolders) }
         val sortedFiles = dir.files.sortedBy { it.name.lowercase() }
         val count = sortedFiles.size + sortedDirs.sumOf { it.fileCount }
         val nestedFiles = nestDirectoryFiles(sortedFiles, nestedChildren)
@@ -141,7 +143,7 @@ object WorkspaceFileTree {
             files = nestedFiles,
             fileCount = count,
         )
-        return if (!isRoot && node.files.isEmpty() && node.dirs.size == 1) {
+        return if (compactFolders && !isRoot && node.files.isEmpty() && node.dirs.size == 1) {
             val only = node.dirs.first()
             FileTreeNode.Directory(
                 name = "${node.name}/${only.name}",
@@ -167,12 +169,15 @@ object WorkspaceFileTree {
         return out
     }
 
+    @Suppress("LongParameterList")
     fun flatten(
         root: FileTreeNode.Directory,
         expandedDirs: Set<String>,
         expandAll: Boolean,
         gitStatusByPath: Map<String, String> = emptyMap(),
         expandedNestedFiles: Set<String> = emptySet(),
+        nestedExpandDefault: Boolean = false,
+        collapsedNestedFiles: Set<String> = emptySet(),
     ): List<FlattenedTreeRow> {
         val dirtyDirs = HashSet<String>()
         for (rawPath in gitStatusByPath.keys) {
@@ -206,7 +211,10 @@ object WorkspaceFileTree {
             }
             for (file in node.files) {
                 val hasNested = file.nested.isNotEmpty()
-                val nestedExpanded = hasNested && (expandAll || file.path in expandedNestedFiles)
+                val nestedExpanded = hasNested && (
+                    expandAll ||
+                        if (nestedExpandDefault) file.path !in collapsedNestedFiles else file.path in expandedNestedFiles
+                    )
                 rows.add(
                     FlattenedTreeRow.FileRow(
                         key = "f:${file.path}",

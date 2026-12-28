@@ -158,3 +158,49 @@ Deno.test('git_visuals & inspector_files: nests VS Code sibling files and auto-e
     assert(expandedHtml.includes('rs-tree-nested-child:src/App.Extra.g.cs'));
   });
 });
+
+Deno.test('changes_panel & git_visuals: supports linguist-vendored, compactFolders=false, and nestedExpandDefault', async () => {
+  resetAllClientState();
+  resetChangesPanelState();
+  resetInspectorFilesForTest();
+
+  const vendorOnly = groupChangeSections([
+    mkItem({ path: 'src/app.ts' }),
+    mkItem({ path: 'vendor/htmx.min.js', vendored: true }),
+  ]);
+  assertStrictEqual(vendorOnly.length, 2);
+  assertStrictEqual(vendorOnly[1]?.key, 'generated');
+  assertStrictEqual(vendorOnly[1]?.label, 'Vendored');
+
+  const bothSecondary = groupChangeSections([
+    mkItem({ path: 'plates/std/.trn/math.trn', generated: true }),
+    mkItem({ path: 'vendor/htmx.min.js', vendored: true }),
+  ]);
+  assertStrictEqual(bothSecondary.length, 1);
+  assertStrictEqual(bothSecondary[0]?.label, 'Generated & Vendored');
+
+  const uncompacted = buildFileTree(['a/b/c/file.rs'], undefined, false);
+  assertStrictEqual(uncompacted.dirs.length, 1);
+  assertStrictEqual(uncompacted.dirs[0]?.name, 'a');
+  assertStrictEqual(uncompacted.dirs[0]?.dirs[0]?.name, 'b');
+
+  const doc = makeMockDocument({});
+  const body = makeMockEl('div', 'rs-inspector-panel-files');
+  state.cwd = '/repo/floorplan';
+  state.wsFiles = ['src/App.cs.v.md', 'src/App.g.cs'];
+  state.wsNestedChildren = { 'src/App.cs.v.md': ['src/App.g.cs'] };
+  state.wsNestedExpandDefault = true;
+  state.wsExcludedCount = 4;
+  state.wsExpandedDirs = new Set(['src']);
+
+  await withBrowserEnv({ document: doc }, () => {
+    renderFilesPanel(body as unknown as HTMLElement);
+    const listWrap = body.children[1] as MockElement;
+    const html = listWrap.children.map((c) => `${c.className}:${c.title}`).join('\n');
+    assert(html.includes('rs-tree-nested-child:src/App.g.cs'));
+    const toolbar = body.children[0] as MockElement;
+    const exclBtn = toolbar.children[1] as MockElement;
+    assertStrictEqual(exclBtn.hidden, false);
+    assert(exclBtn.title.includes('4 excluded files'));
+  });
+});

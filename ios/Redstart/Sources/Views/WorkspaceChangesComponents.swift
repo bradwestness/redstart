@@ -163,7 +163,9 @@ struct WorkspaceGitChangeRow: View {
                         Text(split.fileName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(
-                                item.file.generated ? palette.primaryText.opacity(0.78) : palette.primaryText
+                                (item.file.generated || item.file.vendored)
+                                    ? palette.primaryText.opacity(0.78)
+                                    : palette.primaryText
                             )
                             .lineLimit(1)
                         if !split.directory.isEmpty {
@@ -179,6 +181,14 @@ struct WorkspaceGitChangeRow: View {
 
                     if item.file.generated {
                         Text("GEN")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(palette.tonalFill, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    if item.file.vendored {
+                        Text("VENDOR")
                             .font(.caption2.monospaced().weight(.semibold))
                             .foregroundStyle(palette.secondaryText)
                             .padding(.horizontal, 4)

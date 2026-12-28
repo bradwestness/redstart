@@ -15,6 +15,7 @@ final class WorkspaceGitTests: XCTestCase {
                 removed: 1,
                 binary: false,
                 generated: false,
+                vendored: false,
                 oldPath: nil,
                 indexStatus: "M",
                 worktreeStatus: nil
@@ -27,6 +28,7 @@ final class WorkspaceGitTests: XCTestCase {
                 removed: 2,
                 binary: false,
                 generated: false,
+                vendored: false,
                 oldPath: nil,
                 indexStatus: "M",
                 worktreeStatus: "M"
@@ -39,6 +41,7 @@ final class WorkspaceGitTests: XCTestCase {
                 removed: 0,
                 binary: false,
                 generated: false,
+                vendored: false,
                 oldPath: nil,
                 indexStatus: nil,
                 worktreeStatus: "M"
@@ -51,6 +54,7 @@ final class WorkspaceGitTests: XCTestCase {
                 removed: 0,
                 binary: false,
                 generated: false,
+                vendored: false,
                 oldPath: nil,
                 indexStatus: nil,
                 worktreeStatus: "?"
@@ -63,6 +67,20 @@ final class WorkspaceGitTests: XCTestCase {
                 removed: 6,
                 binary: false,
                 generated: true,
+                vendored: false,
+                oldPath: nil,
+                indexStatus: nil,
+                worktreeStatus: "M"
+            ),
+            CoreGitFileChange(
+                path: "vendor/lib.js",
+                status: "M",
+                staged: false,
+                added: 5,
+                removed: 1,
+                binary: false,
+                generated: false,
+                vendored: true,
                 oldPath: nil,
                 indexStatus: nil,
                 worktreeStatus: "M"
@@ -73,8 +91,9 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(buckets.staged.map(\.file.path), ["src/staged_only.rs", "src/partial.rs"])
         XCTAssertEqual(buckets.unstaged.map(\.file.path), ["src/partial.rs", "src/unstaged.rs"])
         XCTAssertEqual(buckets.untracked.map(\.file.path), ["docs/new.md"])
-        XCTAssertEqual(buckets.generated.map(\.file.path), ["plates/std/.trn/math.trn"])
-        XCTAssertEqual(buckets.totalUniqueFiles, 5)
+        XCTAssertEqual(buckets.generated.map(\.file.path), ["plates/std/.trn/math.trn", "vendor/lib.js"])
+        XCTAssertEqual(buckets.generatedSectionTitle, "Generated & Vendored")
+        XCTAssertEqual(buckets.totalUniqueFiles, 6)
         XCTAssertFalse(buckets.isEmpty)
         XCTAssertFalse(buckets.allGeneratedStaged)
         XCTAssertEqual(buckets.generated.first?.canStage, true)
@@ -274,6 +293,24 @@ final class WorkspaceGitTests: XCTestCase {
         )
         XCTAssertEqual(expanded[1].isNestedChild, true)
         XCTAssertEqual(expanded[2].isNestedChild, true)
+
+        let defaultExpanded = WorkspaceFileNesting.flatten(
+            files: files,
+            nestedGroups: groups,
+            expandedParents: [],
+            expandAll: false,
+            nestedExpandDefault: true
+        )
+        XCTAssertEqual(defaultExpanded.count, 4)
+        let manualCollapsed = WorkspaceFileNesting.flatten(
+            files: files,
+            nestedGroups: groups,
+            expandedParents: [],
+            expandAll: false,
+            nestedExpandDefault: true,
+            collapsedParents: ["src/App.cs.v.md"]
+        )
+        XCTAssertEqual(manualCollapsed.map(\.path), ["src/App.cs.v.md", "README.md"])
     }
 
     func testGitPushPlanHonorsConfiguredUpstreamAndSetsUpstreamWhenMissing() {

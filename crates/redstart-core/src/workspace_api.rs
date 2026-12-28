@@ -48,6 +48,7 @@ pub fn core_fetch_git_status(
                         removed: opt_i32(o, "removed", 0),
                         binary: opt_bool(o, "binary", false),
                         generated: opt_bool(o, "generated", false),
+                        vendored: opt_bool(o, "vendored", false),
                         old_path: opt_non_blank(o, "old_path"),
                         index_status: opt_non_blank(o, "index_status"),
                         worktree_status: opt_non_blank(o, "worktree_status"),
@@ -196,6 +197,7 @@ pub fn core_fetch_commit_diff(
         highlight: obj
             .get("highlight")
             .and_then(parse_semantic_highlight_value),
+        tab_size: None,
     })
 }
 
@@ -278,23 +280,32 @@ pub fn core_fetch_git_diff(
         highlight: obj
             .get("highlight")
             .and_then(parse_semantic_highlight_value),
+        tab_size: obj
+            .get("tab_size")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .filter(|&v| (1..=16).contains(&v)),
     })
 }
 
-/// Fetches `/workspace/files` file search results along with optional VS Code file-nesting groups.
+/// Fetches `/workspace/files` file search results along with VS Code file-nesting & explorer options.
 #[uniffi::export]
 #[must_use]
-pub fn core_fetch_workspace_files(
+pub fn core_fetch_workspace_files_with_options(
     ws_url: &str,
     token: Option<String>,
     cwd: &str,
     query: &str,
+    include_excluded: bool,
 ) -> Option<CoreWorkspaceFiles> {
     let mut qs = format!("cwd={}", percent_encode(cwd));
     let q = query.trim();
     if !q.is_empty() {
         qs.push_str("&q=");
         qs.push_str(&percent_encode(q));
+    }
+    if include_excluded {
+        qs.push_str("&include_excluded=1");
     }
     let raw = core_http_get_json(
         ws_url,
@@ -306,6 +317,9 @@ pub fn core_fetch_workspace_files(
     let obj: Value = serde_json::from_str(&raw).ok()?;
     let files = parse_string_list(&obj, "files");
     let truncated = opt_bool(&obj, "truncated", false);
+    let compact_folders = opt_bool(&obj, "compact_folders", true);
+    let nested_expand_default = opt_bool(&obj, "nested_expand_default", false);
+    let excluded_count = opt_i32(&obj, "excluded_count", 0).max(0);
     let mut nested_children = obj
         .get("nested_children")
         .and_then(Value::as_object)
@@ -337,7 +351,22 @@ pub fn core_fetch_workspace_files(
         files,
         truncated,
         nested_children,
+        compact_folders,
+        nested_expand_default,
+        excluded_count,
     })
+}
+
+/// Fetches `/workspace/files` file search results along with optional VS Code file-nesting groups.
+#[uniffi::export]
+#[must_use]
+pub fn core_fetch_workspace_files(
+    ws_url: &str,
+    token: Option<String>,
+    cwd: &str,
+    query: &str,
+) -> Option<CoreWorkspaceFiles> {
+    core_fetch_workspace_files_with_options(ws_url, token, cwd, query, false)
 }
 
 /// Fetches `/workspace/files` file search results.
@@ -391,6 +420,11 @@ pub fn core_fetch_file_content(
         highlight: obj
             .get("highlight")
             .and_then(parse_semantic_highlight_value),
+        tab_size: obj
+            .get("tab_size")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .filter(|&v| (1..=16).contains(&v)),
     })
 }
 

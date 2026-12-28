@@ -152,4 +152,43 @@ class WorkspaceFileTreeTest {
         assertEquals(listOf("plates/std/.trn/math.trn"), sections[1].files.map { it.path })
         assertTrue("generated" in GitChangesTabState().collapsedSections)
     }
+
+    @Test
+    fun respectsCompactFoldersFalseNestedExpandDefaultAndVendoredGrouping() {
+        val uncompacted = WorkspaceFileTree.build(
+            paths = listOf("a/b/c/file.rs"),
+            compactFolders = false,
+        )
+        assertEquals(listOf("a"), uncompacted.dirs.map { it.name })
+        assertEquals(listOf("b"), uncompacted.dirs.single().dirs.map { it.name })
+
+        val nestedTree = WorkspaceFileTree.build(
+            paths = listOf("src/App.cs.v.md", "src/App.g.cs"),
+            nestedChildren = mapOf("src/App.cs.v.md" to listOf("src/App.g.cs")),
+        )
+        val expandedByDefault = WorkspaceFileTree.flatten(
+            root = nestedTree,
+            expandedDirs = setOf("src"),
+            expandAll = false,
+            nestedExpandDefault = true,
+        ).filterIsInstance<FlattenedTreeRow.FileRow>()
+        assertEquals(listOf("src/App.cs.v.md", "src/App.g.cs"), expandedByDefault.map { it.path })
+
+        val collapsedManually = WorkspaceFileTree.flatten(
+            root = nestedTree,
+            expandedDirs = setOf("src"),
+            expandAll = false,
+            nestedExpandDefault = true,
+            collapsedNestedFiles = setOf("src/App.cs.v.md"),
+        ).filterIsInstance<FlattenedTreeRow.FileRow>()
+        assertEquals(listOf("src/App.cs.v.md"), collapsedManually.map { it.path })
+
+        val vendoredSections = groupGitChangeSections(
+            listOf(
+                GitFileChangeUi(path = "src/app.kt", status = "M", staged = false, added = 1, removed = 0),
+                GitFileChangeUi(path = "vendor/lib.js", status = "M", staged = false, added = 5, removed = 0, vendored = true),
+            ),
+        )
+        assertEquals(listOf("Changes", "Vendored"), vendoredSections.map { it.label })
+    }
 }

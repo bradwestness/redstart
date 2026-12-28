@@ -11,8 +11,8 @@ use crate::highlight_dialects::{
     DialectEnrichment, classify_scope_stack, push_dialect_enriched_slice, resolve_syntax,
     tokenize_toml_line,
 };
-pub use crate::highlight_diff::highlight_unified_diff;
 use crate::highlight_diff::looks_like_unified_diff;
+pub use crate::highlight_diff::{highlight_unified_diff, highlight_unified_diff_with_language};
 use crate::highlight_folds::compute_source_folds;
 use crate::highlight_terrane::tokenize_terrane_line;
 use crate::highlight_terrane_spec::{TerraneSpecFence, tokenize_terrane_spec_line};
@@ -183,7 +183,7 @@ pub fn highlight_cached(
         return Some(hit);
     }
     let computed = if is_diff || looks_like_unified_diff(language_hint, path_hint, code) {
-        highlight_unified_diff(path_hint.or(language_hint), code)
+        highlight_unified_diff_with_language(language_hint, path_hint, code)
     } else {
         highlight_source(language_hint, path_hint, code)
     };
@@ -257,11 +257,21 @@ pub async fn highlight_path_async(
     is_diff: bool,
     code: &str,
 ) -> Option<SemanticHighlight> {
+    highlight_path_with_language_async(None, path_hint, is_diff, code).await
+}
+
+/// Highlights non-empty text with an optional explicit language hint overriding path detection.
+pub async fn highlight_path_with_language_async(
+    language_hint: Option<&str>,
+    path_hint: Option<&str>,
+    is_diff: bool,
+    code: &str,
+) -> Option<SemanticHighlight> {
     if code.is_empty() {
         return None;
     }
     highlight_cached_async(
-        None,
+        language_hint.map(ToOwned::to_owned),
         path_hint.map(ToOwned::to_owned),
         is_diff,
         code.to_owned(),

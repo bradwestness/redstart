@@ -13,6 +13,10 @@ struct WorkspaceFilesTab: View {
     @State private var files: [String] = []
     @State private var nestedGroups: [CoreFileNestingGroup] = []
     @State private var expandedNestedParents: Set<String> = []
+    @State private var collapsedNestedParents: Set<String> = []
+    @State private var nestedExpandDefault = false
+    @State private var excludedCount = 0
+    @State private var includeExcluded = false
     @State private var lastLoadedCwd: String?
     @State private var loadFence = SheetLoadFence()
     @State private var loadFailed = false
@@ -24,7 +28,9 @@ struct WorkspaceFilesTab: View {
             files: files,
             nestedGroups: nestedGroups,
             expandedParents: expandedNestedParents,
-            expandAll: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            expandAll: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            nestedExpandDefault: nestedExpandDefault,
+            collapsedParents: collapsedNestedParents
         )
     }
 
@@ -88,7 +94,7 @@ struct WorkspaceFilesTab: View {
                 }
             }
         }
-        .task(id: "\(store.connectionEpoch):\(cwd):\(refreshToken):\(query)") {
+        .task(id: "\(store.connectionEpoch):\(cwd):\(refreshToken):\(includeExcluded):\(query)") {
             await loadFiles(debounced: !query.isEmpty)
         }
     }
@@ -110,6 +116,20 @@ struct WorkspaceFilesTab: View {
                 }
                 .buttonStyle(.plain)
             }
+            if excludedCount > 0 || includeExcluded {
+                Button {
+                    includeExcluded.toggle()
+                } label: {
+                    Image(systemName: includeExcluded ? "eye" : "eye.slash")
+                        .foregroundStyle(includeExcluded ? palette.primary : palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    includeExcluded
+                        ? "Hide \(excludedCount) excluded files"
+                        : "Show \(excludedCount) excluded files"
+                )
+            }
             if loadFence.isLoading {
                 ProgressView().controlSize(.mini)
             }
@@ -127,7 +147,13 @@ struct WorkspaceFilesTab: View {
         return HStack(spacing: 8) {
             if row.hasNestedChildren {
                 Button {
-                    if expandedNestedParents.contains(row.path) {
+                    if nestedExpandDefault {
+                        if collapsedNestedParents.contains(row.path) {
+                            collapsedNestedParents.remove(row.path)
+                        } else {
+                            collapsedNestedParents.insert(row.path)
+                        }
+                    } else if expandedNestedParents.contains(row.path) {
                         expandedNestedParents.remove(row.path)
                     } else {
                         expandedNestedParents.insert(row.path)
@@ -193,6 +219,8 @@ struct WorkspaceFilesTab: View {
     private func loadFiles(debounced: Bool) async {
         if lastLoadedCwd != nil && lastLoadedCwd != cwd {
             expandedNestedParents = []
+            collapsedNestedParents = []
+            includeExcluded = false
         }
         lastLoadedCwd = cwd
         if debounced {
@@ -210,9 +238,16 @@ struct WorkspaceFilesTab: View {
         let token = store.activeToken
         let cwd = cwd
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldIncludeExcluded = includeExcluded
 
         let fetched = await Task.detached {
-            coreFetchWorkspaceFiles(wsUrl: wsUrl, token: token, cwd: cwd, query: trimmedQuery)
+            coreFetchWorkspaceFilesWithOptions(
+                wsUrl: wsUrl,
+                token: token,
+                cwd: cwd,
+                query: trimmedQuery,
+                includeExcluded: shouldIncludeExcluded
+            )
         }.value
 
         guard !Task.isCancelled, store.connectionEpoch == epoch else {
@@ -224,6 +259,8 @@ struct WorkspaceFilesTab: View {
         if let fetched {
             files = fetched.files
             nestedGroups = fetched.nestedChildren
+            nestedExpandDefault = fetched.nestedExpandDefault
+            excludedCount = Int(fetched.excludedCount)
             loadFailed = false
         } else {
             loadFailed = true

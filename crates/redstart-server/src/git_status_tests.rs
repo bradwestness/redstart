@@ -365,13 +365,16 @@ async fn git_status_summary_marks_linguist_generated_paths_respecting_overrides(
 
     std::fs::write(
         dir.join(".gitattributes"),
-        "**/.trn/**/*.trn linguist-generated=true\n*.lock linguist-generated\nkeep.lock linguist-generated=false\n",
+        "**/.trn/**/*.trn linguist-generated=true\n*.lock linguist-generated\nkeep.lock linguist-generated=false\nvendor/** linguist-vendored=true\n*.snap -diff\n*.custom linguist-language=Rust\n",
     )
     .expect("write .gitattributes");
+    std::fs::create_dir_all(dir.join("vendor")).expect("mkdir vendor");
     std::fs::write(dir.join("plates/std/math.trn.v.md"), "# math\n").expect("write spec");
     std::fs::write(dir.join("plates/std/.trn/math.trn"), "(module std/math)\n").expect("write trn");
     std::fs::write(dir.join("Cargo.lock"), "v1\n").expect("write lock");
     std::fs::write(dir.join("keep.lock"), "v1\n").expect("write keep.lock");
+    std::fs::write(dir.join("vendor/lib.js"), "console.log(1);\n").expect("write vendor");
+    std::fs::write(dir.join("test.custom"), "fn main() {}\n").expect("write custom");
     run(&["add", "."]);
     run(&["commit", "-m", "init"]);
 
@@ -383,15 +386,33 @@ async fn git_status_summary_marks_linguist_generated_paths_respecting_overrides(
     .expect("edit trn");
     std::fs::write(dir.join("Cargo.lock"), "v2\n").expect("edit lock");
     std::fs::write(dir.join("keep.lock"), "v2\n").expect("edit keep.lock");
+    std::fs::write(dir.join("vendor/lib.js"), "console.log(2);\n").expect("edit vendor");
+    std::fs::write(dir.join("untracked.snap"), "line1\nline2\n").expect("write untracked snap");
 
     let summary = git_status_summary(&dir).await;
     let sub_summary = git_status_summary(&dir.join("plates/std")).await;
+    let snap_diff = crate::workspace::git_file_diff(&dir, "untracked.snap")
+        .await
+        .expect("snap diff");
+    let custom_file = crate::workspace::read_workspace_file(&dir, "test.custom")
+        .await
+        .expect("read custom");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(!find_change(&summary.files, "plates/std/math.trn.v.md").generated);
     assert!(find_change(&summary.files, "plates/std/.trn/math.trn").generated);
     assert!(find_change(&summary.files, "Cargo.lock").generated);
     assert!(!find_change(&summary.files, "keep.lock").generated);
+    assert!(find_change(&summary.files, "vendor/lib.js").vendored);
+    assert!(!find_change(&summary.files, "vendor/lib.js").generated);
+    let snap = find_change(&summary.files, "untracked.snap");
+    assert!(snap.binary, "expected -diff untracked file to be binary");
+    assert_eq!(snap.added, 0);
+    assert!(snap_diff.diff.contains("Binary files /dev/null"));
+    assert_eq!(
+        custom_file.highlight.as_ref().map(|h| h.language.as_str()),
+        Some("Rust")
+    );
 
     // Subdirectory cwd resolves paths relative to cwd and still evaluates root .gitattributes.
     assert!(!find_change(&sub_summary.files, "math.trn.v.md").generated);

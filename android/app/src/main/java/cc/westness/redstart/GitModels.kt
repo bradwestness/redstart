@@ -8,6 +8,7 @@ data class GitFileChangeUi(
     val removed: Int,
     val binary: Boolean = false,
     val generated: Boolean = false,
+    val vendored: Boolean = false,
     val oldPath: String? = null,
     val indexStatus: String? = null,
     val worktreeStatus: String? = null,
@@ -17,6 +18,16 @@ data class WorkspaceFilesUi(
     val files: List<String>,
     val truncated: Boolean = false,
     val nestedChildren: Map<String, List<String>> = emptyMap(),
+    val compactFolders: Boolean = true,
+    val nestedExpandDefault: Boolean = false,
+    val excludedCount: Int = 0,
+)
+
+data class WorkspaceFilesMetaUi(
+    val compactFolders: Boolean = true,
+    val nestedExpandDefault: Boolean = false,
+    val excludedCount: Int = 0,
+    val includeExcluded: Boolean = false,
 )
 
 data class GitStatusUi(

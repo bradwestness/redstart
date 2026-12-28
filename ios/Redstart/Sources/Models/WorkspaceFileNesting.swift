@@ -18,7 +18,9 @@ enum WorkspaceFileNesting {
         files: [String],
         nestedGroups: [CoreFileNestingGroup],
         expandedParents: Set<String>,
-        expandAll: Bool
+        expandAll: Bool,
+        nestedExpandDefault: Bool = false,
+        collapsedParents: Set<String> = []
     ) -> [WorkspaceFileRowItem] {
         guard !files.isEmpty else { return [] }
         guard !nestedGroups.isEmpty else {
@@ -69,7 +71,9 @@ enum WorkspaceFileNesting {
         for path in files {
             if claimed.contains(path) { continue }
             let children = childrenByParent[path] ?? []
-            let expanded = !children.isEmpty && (expandAll || expandedParents.contains(path))
+            let expanded = !children.isEmpty && (
+                expandAll || (nestedExpandDefault ? !collapsedParents.contains(path) : expandedParents.contains(path))
+            )
             rows.append(
                 WorkspaceFileRowItem(
                     path: path,

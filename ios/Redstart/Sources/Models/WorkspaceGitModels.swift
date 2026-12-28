@@ -77,6 +77,13 @@ struct GitChangeBuckets: Equatable, Sendable {
         !generated.isEmpty && generated.allSatisfy(\.canUnstage)
     }
 
+    var generatedSectionTitle: String {
+        let hasGen = generated.contains { $0.file.generated }
+        let hasVendor = generated.contains { $0.file.vendored }
+        if hasGen && hasVendor { return "Generated & Vendored" }
+        return hasVendor ? "Vendored" : "Generated"
+    }
+
     static func partition(_ files: [CoreGitFileChange]) -> GitChangeBuckets {
         var staged: [GitChangeRowItem] = []
         var unstaged: [GitChangeRowItem] = []
@@ -89,7 +96,7 @@ struct GitChangeBuckets: Equatable, Sendable {
             let raw = file.status.trimmingCharacters(in: .whitespaces)
             let isUntracked = raw == "??" || raw == "?" || (wt == "?" && idx.isEmpty && !file.staged)
 
-            if file.generated {
+            if file.generated || file.vendored {
                 let code = isUntracked ? "?" : (!wt.isEmpty ? wt : (!idx.isEmpty ? idx : (raw.isEmpty ? "M" : raw)))
                 generated.append(GitChangeRowItem(section: .generated, file: file, badgeCode: code))
                 continue
