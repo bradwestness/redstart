@@ -16,6 +16,7 @@ export interface ChangeFileItem {
   removed: number;
   binary: boolean;
   generated?: boolean;
+  vendored?: boolean;
   oldPath: string | null;
   tooltip: string;
 }
@@ -92,6 +93,8 @@ export function getChangesFileItems(): readonly ChangeFileItem[] {
   return lastChangesItems;
 }
 
+const isSecondaryChange = (f: ChangeFileItem): boolean => Boolean(f.generated || f.vendored);
+
 /** Resolves explicit file paths for scoped section bulk stage/unstage, or null for `--all`. */
 export function resolveScopedBulkPaths(
   items: readonly ChangeFileItem[],
@@ -99,13 +102,13 @@ export function resolveScopedBulkPaths(
   op: string | undefined,
 ): string[] | null {
   if (scope !== 'generated' && scope !== 'primary') return null;
-  const wantGen = scope === 'generated';
+  const wantSecondary = scope === 'generated';
   const unstage = op === 'unstage-all';
   const paths = Array.from(
     new Set(
       items
         .filter((f) =>
-          Boolean(f.generated) === wantGen &&
+          isSecondaryChange(f) === wantSecondary &&
           (unstage
             ? Boolean(f.indexStatus) || (f.staged && f.status !== '??')
             : Boolean(f.worktreeStatus) || !f.staged || f.status === '??')
@@ -129,6 +132,7 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
       const removed = Number.parseInt(row.dataset.gitRemoved || '0', 10) || 0;
       const binary = row.dataset.gitBinary === '1';
       const generated = row.dataset.gitGenerated === '1';
+      const vendored = row.dataset.gitVendored === '1';
       const oldPath = row.dataset.gitOldPath || null;
       return {
         path,
@@ -140,6 +144,7 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
         removed,
         binary,
         generated,
+        vendored,
         oldPath,
         tooltip: row.title || path,
       };
@@ -154,9 +159,9 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
  */
 export function groupChangeSections(items: readonly ChangeFileItem[]): ChangeSection[] {
   const primary: ChangeFileItem[] = [];
-  const generated: ChangeFileItem[] = [];
+  const secondary: ChangeFileItem[] = [];
   for (const item of items) {
-    if (item.generated) generated.push(item);
+    if (isSecondaryChange(item)) secondary.push(item);
     else primary.push(item);
   }
   const sections: ChangeSection[] = [];
@@ -178,8 +183,15 @@ export function groupChangeSections(items: readonly ChangeFileItem[]): ChangeSec
       sections.push({ key: 'all', label: 'Changes', items: primary });
     }
   }
-  if (generated.length > 0) {
-    sections.push({ key: 'generated', label: 'Generated', items: generated });
+  if (secondary.length > 0) {
+    const hasGen = secondary.some((f) => f.generated);
+    const hasVendor = secondary.some((f) => f.vendored);
+    const label = hasGen && hasVendor
+      ? 'Generated & Vendored'
+      : hasVendor
+      ? 'Vendored'
+      : 'Generated';
+    sections.push({ key: 'generated', label, items: secondary });
   }
   return sections;
 }
@@ -246,6 +258,16 @@ function renderFileActionButtonsHtml(f: ChangeFileItem, sectionKey: string): str
   );
 }
 
+function renderSecondaryBadgesHtml(f: ChangeFileItem): string {
+  const gen = f.generated
+    ? '<span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes">GEN</span>'
+    : '';
+  const vendor = f.vendored
+    ? '<span class="rs-diff-gen" title="Marked linguist-vendored in .gitattributes">VENDOR</span>'
+    : '';
+  return gen + vendor;
+}
+
 function renderFlatRowHtml(f: ChangeFileItem, sectionKey: string): string {
   const statusForSection = sectionKey === 'staged'
     ? (f.indexStatus || f.status)
@@ -253,18 +275,18 @@ function renderFlatRowHtml(f: ChangeFileItem, sectionKey: string): string {
     ? (f.worktreeStatus || f.status)
     : f.status;
   const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.binary);
-  const genBadge = f.generated
-    ? '<span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes">GEN</span>'
-    : '';
-  const rowCls = f.generated ? 'rs-file-row rs-file-generated' : 'rs-file-row';
+  const badgesHtml = renderSecondaryBadgesHtml(f);
+  const rowCls = isSecondaryChange(f) ? 'rs-file-row rs-file-generated' : 'rs-file-row';
   const oldAttr = f.oldPath ? ` data-git-old-path="${escapeHtml(f.oldPath)}"` : '';
   return `<div class="${rowCls}" title="${escapeHtml(f.tooltip)}" data-preview-diff="${
     escapeHtml(f.path)
   }" data-git-status="${escapeHtml(f.status)}" data-git-staged="${
     f.staged ? '1' : '0'
-  }" data-git-generated="${f.generated ? '1' : '0'}"${oldAttr}>${
-    renderGitFileIconHtml(statusForSection, 14)
-  }${renderLeadingPathHtml(f.path)}<span class="rs-file-stats">${genBadge}${countsHtml}</span>${
+  }" data-git-generated="${f.generated ? '1' : '0'}" data-git-vendored="${
+    f.vendored ? '1' : '0'
+  }"${oldAttr}>${renderGitFileIconHtml(statusForSection, 14)}${
+    renderLeadingPathHtml(f.path)
+  }<span class="rs-file-stats">${badgesHtml}${countsHtml}</span>${
     renderFileActionButtonsHtml(f, sectionKey)
   }</div>`;
 }
@@ -303,21 +325,21 @@ function renderTreeNodesHtml(
       : f.status;
     const leaf = f.path.split('/').pop() || f.path;
     const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.binary);
-    const genBadge = f.generated
-      ? '<span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes">GEN</span>'
-      : '';
-    const rowCls = f.generated
+    const badgesHtml = renderSecondaryBadgesHtml(f);
+    const rowCls = isSecondaryChange(f)
       ? 'rs-tree-row rs-tree-file rs-file-row rs-file-generated'
       : 'rs-tree-row rs-tree-file rs-file-row';
     out += `<div class="${rowCls}" title="${escapeHtml(f.tooltip)}" data-preview-diff="${
       escapeHtml(f.path)
     }" data-git-status="${escapeHtml(f.status)}" data-git-generated="${
       f.generated ? '1' : '0'
+    }" data-git-vendored="${
+      f.vendored ? '1' : '0'
     }">${guides}<span class="rs-tree-chev"></span><span class="rs-tree-icon">${
       renderGitFileIconHtml(statusForSection, 14)
     }</span><span class="rs-tree-label">${
       escapeHtml(leaf)
-    }</span><span class="rs-file-stats">${genBadge}${countsHtml}</span>${
+    }</span><span class="rs-file-stats">${badgesHtml}${countsHtml}</span>${
       renderFileActionButtonsHtml(f, sectionKey)
     }</div>`;
   }

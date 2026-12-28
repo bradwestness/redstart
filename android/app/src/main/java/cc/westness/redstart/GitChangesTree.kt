@@ -36,36 +36,49 @@ internal fun filterGitChanges(files: List<GitFileChangeUi>, query: String): List
     }
 }
 
+internal fun isSecondaryGitChange(file: GitFileChangeUi): Boolean = file.generated || file.vendored
+
+private fun secondarySectionLabel(secondary: List<GitFileChangeUi>): String {
+    val hasGen = secondary.any { it.generated }
+    val hasVendor = secondary.any { it.vendored }
+    return when {
+        hasGen && hasVendor -> "Generated & Vendored"
+        hasVendor -> "Vendored"
+        else -> "Generated"
+    }
+}
+
+private fun buildPrimaryChangeSections(primary: List<GitFileChangeUi>): List<GitChangeSection> {
+    if (primary.isEmpty()) return emptyList()
+    val staged = ArrayList<GitFileChangeUi>()
+    val unstaged = ArrayList<GitFileChangeUi>()
+    for (file in primary) {
+        val hasIndex = !file.indexStatus.isNullOrBlank() || (file.staged && file.status != "??")
+        val hasWorktree = !file.worktreeStatus.isNullOrBlank() || !hasIndex
+        if (hasIndex) staged.add(file)
+        if (hasWorktree) unstaged.add(file)
+    }
+    return if (staged.isNotEmpty() && unstaged.isNotEmpty()) {
+        listOf(
+            GitChangeSection(key = "staged", label = "Staged", files = staged),
+            GitChangeSection(key = "unstaged", label = "Changes", files = unstaged),
+        )
+    } else {
+        listOf(GitChangeSection(key = "all", label = "Changes", files = primary))
+    }
+}
+
 /**
  * Splits changed files into Staged and Unstaged sections when both kinds exist; otherwise keeps
- * a single ungrouped section. Files marked `linguist-generated` in `.gitattributes` are placed in
- * a dedicated Generated section so primary changes stay focused.
+ * a single ungrouped section. Files marked `linguist-generated` or `linguist-vendored` in
+ * `.gitattributes` are placed in a dedicated collapsed section so primary changes stay focused.
  */
 internal fun groupGitChangeSections(files: List<GitFileChangeUi>): List<GitChangeSection> {
-    val primary = ArrayList<GitFileChangeUi>()
-    val generated = ArrayList<GitFileChangeUi>()
-    for (file in files) {
-        if (file.generated) generated.add(file) else primary.add(file)
-    }
+    val (secondary, primary) = files.partition(::isSecondaryGitChange)
     val sections = ArrayList<GitChangeSection>(3)
-    if (primary.isNotEmpty()) {
-        val staged = ArrayList<GitFileChangeUi>()
-        val unstaged = ArrayList<GitFileChangeUi>()
-        for (file in primary) {
-            val hasIndex = !file.indexStatus.isNullOrBlank() || (file.staged && file.status != "??")
-            val hasWorktree = !file.worktreeStatus.isNullOrBlank() || !hasIndex
-            if (hasIndex) staged.add(file)
-            if (hasWorktree) unstaged.add(file)
-        }
-        if (staged.isNotEmpty() && unstaged.isNotEmpty()) {
-            sections.add(GitChangeSection(key = "staged", label = "Staged", files = staged))
-            sections.add(GitChangeSection(key = "unstaged", label = "Changes", files = unstaged))
-        } else {
-            sections.add(GitChangeSection(key = "all", label = "Changes", files = primary))
-        }
-    }
-    if (generated.isNotEmpty()) {
-        sections.add(GitChangeSection(key = "generated", label = "Generated", files = generated))
+    sections.addAll(buildPrimaryChangeSections(primary))
+    if (secondary.isNotEmpty()) {
+        sections.add(GitChangeSection(key = "generated", label = secondarySectionLabel(secondary), files = secondary))
     }
     return sections
 }

@@ -40,6 +40,26 @@ export interface CommitFileStat {
   old_path?: string;
 }
 
+export interface GitDiffResponse {
+  path?: string;
+  diff?: string;
+  truncated?: boolean;
+  highlight?: SemanticHighlight | null;
+  tab_size?: number | null;
+}
+
+export interface WorkspaceFileContentResponse {
+  path?: string;
+  content?: string;
+  line_count: number;
+  truncated?: boolean;
+  is_binary: boolean;
+  mime_type: string;
+  size_bytes: number;
+  highlight?: SemanticHighlight | null;
+  tab_size?: number | null;
+}
+
 export interface GitCommitDetailResponse {
   path?: string;
   diff?: string;

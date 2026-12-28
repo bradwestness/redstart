@@ -58,7 +58,18 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
                             "added": 4,
                             "removed": 1,
                             "binary": false,
-                            "generated": true
+                            "generated": true,
+                            "vendored": false
+                        },
+                        {
+                            "path": "vendor/lib.js",
+                            "status": "M",
+                            "staged": false,
+                            "added": 2,
+                            "removed": 0,
+                            "binary": false,
+                            "generated": false,
+                            "vendored": true
                         }
                     ]
                 }))
@@ -148,7 +159,7 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
                 if !check_auth(&headers) {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
-                Json(json!({ "path": "src/lib.rs", "diff": "+x", "truncated": false }))
+                Json(json!({ "path": "src/lib.rs", "diff": "+x", "truncated": false, "tab_size": 2 }))
                     .into_response()
             }),
         )
@@ -161,6 +172,9 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
                 Json(json!({
                     "files": ["Cargo.toml", "Cargo.lock", "src/lib.rs"],
                     "truncated": false,
+                    "compact_folders": false,
+                    "nested_expand_default": true,
+                    "excluded_count": 3,
                     "nested_children": {
                         "Cargo.toml": ["Cargo.lock"]
                     }
@@ -305,6 +319,7 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
     (format!("ws://127.0.0.1:{}/acp", addr.port()), handle)
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
     let rt = tokio::runtime::Runtime::new().expect("rt");
@@ -317,11 +332,16 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
     let git = core_fetch_git_status(&ws_url, tok.clone(), "/repo").expect("git");
     assert!(git.is_repo);
     assert_eq!(git.branch.as_deref(), Some("main"));
-    assert_eq!(git.files.len(), 2);
+    assert_eq!(git.files.len(), 3);
     assert_eq!(git.files[0].path, "src/lib.rs");
     assert!(!git.files[0].generated);
+    assert!(!git.files[0].vendored);
     assert_eq!(git.files[1].path, "plates/std/.trn/core.trn");
     assert!(git.files[1].generated);
+    assert!(!git.files[1].vendored);
+    assert_eq!(git.files[2].path, "vendor/lib.js");
+    assert!(!git.files[2].generated);
+    assert!(git.files[2].vendored);
 
     let hist = core_fetch_git_history(&ws_url, tok.clone(), "/repo", None, false).expect("history");
     assert_eq!(hist.commits.len(), 1);
@@ -341,6 +361,7 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
 
     let diff = core_fetch_git_diff(&ws_url, tok.clone(), "/repo", "src/lib.rs").expect("diff");
     assert_eq!(diff.content, "+x");
+    assert_eq!(diff.tab_size, Some(2));
 
     let files = core_fetch_files(&ws_url, tok.clone(), "/repo", "lib").expect("files");
     assert_eq!(files, vec!["Cargo.toml", "Cargo.lock", "src/lib.rs"]);
@@ -352,6 +373,9 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
         vec!["Cargo.toml", "Cargo.lock", "src/lib.rs"]
     );
     assert!(!ws_files.truncated);
+    assert!(!ws_files.compact_folders);
+    assert!(ws_files.nested_expand_default);
+    assert_eq!(ws_files.excluded_count, 3);
     assert_eq!(ws_files.nested_children.len(), 1);
     assert_eq!(ws_files.nested_children[0].parent, "Cargo.toml");
     assert_eq!(ws_files.nested_children[0].children, vec!["Cargo.lock"]);

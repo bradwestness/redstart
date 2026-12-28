@@ -176,6 +176,7 @@ private fun CoreGitFileChange.toUiChange(): GitFileChangeUi = GitFileChangeUi(
     removed = removed,
     binary = binary,
     generated = generated,
+    vendored = vendored,
     oldPath = oldPath,
     indexStatus = indexStatus,
     worktreeStatus = worktreeStatus,

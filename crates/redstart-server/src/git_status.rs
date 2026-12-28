@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use axum::Json;
@@ -9,8 +9,9 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 pub(crate) use crate::git_status_parse::{
-    count_text_lines, normalize_status_paths_for_prefix, parse_check_attr_z, parse_name_status_z,
-    parse_numstat_z, parse_porcelain_z_status, strip_repo_prefix, trim_incomplete_nul_record,
+    GitFileAttrs, count_text_lines, normalize_status_paths_for_prefix, parse_check_attr_z,
+    parse_name_status_z, parse_numstat_z, parse_porcelain_z_status, strip_repo_prefix,
+    trim_incomplete_nul_record,
 };
 #[cfg(test)]
 pub(crate) use crate::git_status_parse::{parse_numstat, parse_porcelain_status};
@@ -25,6 +26,7 @@ pub(crate) const MAX_GIT_STATUS_FILES: usize = 2_000;
 const MAX_UNTRACKED_STAT_FILES: usize = 128;
 const MAX_UNTRACKED_LINE_BYTES: usize = 256 * 1024;
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct GitFileChange {
     pub path: String,
@@ -36,6 +38,8 @@ pub struct GitFileChange {
     pub binary: bool,
     #[serde(default)]
     pub generated: bool,
+    #[serde(default)]
+    pub vendored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,15 +164,22 @@ pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
         return parsed;
     }
 
-    let (numstats, generated_paths) = tokio::join!(
+    let (numstats, attrs_by_path) = tokio::join!(
         fetch_git_numstats(cwd, &prefix),
-        fetch_git_linguist_generated(cwd, &parsed.files),
+        fetch_git_file_attributes(cwd, &parsed.files),
     );
 
     let mut untracked_inspected = 0usize;
     for file in &mut parsed.files {
-        file.generated = generated_paths.contains(&file.path);
-        if file.status == "??" {
+        let attrs = attrs_by_path.get(&file.path);
+        file.generated = attrs.is_some_and(|a| a.generated);
+        file.vendored = attrs.is_some_and(|a| a.vendored);
+        let forced_binary = attrs.is_some_and(|a| a.binary_or_no_diff);
+        if forced_binary {
+            file.binary = true;
+            file.added = 0;
+            file.removed = 0;
+        } else if file.status == "??" {
             if untracked_inspected < MAX_UNTRACKED_STAT_FILES {
                 untracked_inspected += 1;
                 if let Some((added, binary)) = count_untracked_file_stats(cwd, &file.path).await {
@@ -185,9 +196,12 @@ pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
     parsed
 }
 
-async fn fetch_git_linguist_generated(cwd: &Path, files: &[GitFileChange]) -> HashSet<String> {
+async fn fetch_git_file_attributes(
+    cwd: &Path,
+    files: &[GitFileChange],
+) -> HashMap<String, GitFileAttrs> {
     if files.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
     let mut stdin_bytes = Vec::with_capacity(files.len() * 32);
     for file in files {
@@ -197,12 +211,18 @@ async fn fetch_git_linguist_generated(cwd: &Path, files: &[GitFileChange]) -> Ha
         }
     }
     if stdin_bytes.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(cwd)
-        .args(["check-attr", "--stdin", "-z", "linguist-generated"]);
+    cmd.arg("-C").arg(cwd).args([
+        "check-attr",
+        "--stdin",
+        "-z",
+        "linguist-generated",
+        "linguist-vendored",
+        "binary",
+        "diff",
+    ]);
     let Ok((stdout, truncated)) = run_command_stdout_with_stdin_bounded(
         cmd,
         stdin_bytes,
@@ -211,7 +231,7 @@ async fn fetch_git_linguist_generated(cwd: &Path, files: &[GitFileChange]) -> Ha
     )
     .await
     else {
-        return HashSet::new();
+        return HashMap::new();
     };
     let usable = if truncated {
         trim_incomplete_nul_record(&stdout)
@@ -219,6 +239,39 @@ async fn fetch_git_linguist_generated(cwd: &Path, files: &[GitFileChange]) -> Ha
         stdout.as_slice()
     };
     parse_check_attr_z(usable)
+}
+
+/// Evaluates `linguist-language`, `binary`, and `diff` attributes for a single workspace path.
+pub(crate) async fn fetch_git_single_file_attrs(cwd: &Path, rel_path: &str) -> GitFileAttrs {
+    if rel_path.is_empty() || rel_path.contains('\0') {
+        return GitFileAttrs::default();
+    }
+    let mut stdin_bytes = Vec::with_capacity(rel_path.len() + 1);
+    stdin_bytes.extend_from_slice(rel_path.as_bytes());
+    stdin_bytes.push(0);
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(cwd).args([
+        "check-attr",
+        "--stdin",
+        "-z",
+        "linguist-language",
+        "binary",
+        "diff",
+    ]);
+    let Ok((stdout, truncated)) =
+        run_command_stdout_with_stdin_bounded(cmd, stdin_bytes, 64 * 1024, GIT_COMMAND_TIMEOUT)
+            .await
+    else {
+        return GitFileAttrs::default();
+    };
+    let usable = if truncated {
+        trim_incomplete_nul_record(&stdout)
+    } else {
+        stdout.as_slice()
+    };
+    parse_check_attr_z(usable)
+        .remove(rel_path)
+        .unwrap_or_default()
 }
 
 async fn count_untracked_file_stats(cwd: &Path, rel_path: &str) -> Option<(u32, bool)> {

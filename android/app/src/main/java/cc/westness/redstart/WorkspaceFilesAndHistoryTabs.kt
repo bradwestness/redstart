@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,9 +58,11 @@ internal fun WorkspaceFilesTab(
     cwd: String,
     files: List<String>,
     nestedFiles: Map<String, List<String>> = emptyMap(),
+    filesMeta: WorkspaceFilesMetaUi = WorkspaceFilesMetaUi(),
     gitStatus: GitStatusUi?,
     query: String,
     onSearchChange: (String) -> Unit,
+    onToggleIncludeExcluded: () -> Unit = {},
     onOpenFile: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
     onDownloadFile: (String) -> Unit,
@@ -66,18 +70,31 @@ internal fun WorkspaceFilesTab(
 ) {
     var expandedDirs by remember(cwd) { mutableStateOf(emptySet<String>()) }
     var expandedNestedFiles by remember(cwd) { mutableStateOf(emptySet<String>()) }
-    val tree = remember(files, nestedFiles) { WorkspaceFileTree.build(files, nestedFiles) }
+    var collapsedNestedFiles by remember(cwd) { mutableStateOf(emptySet<String>()) }
+    val tree = remember(files, nestedFiles, filesMeta.compactFolders) {
+        WorkspaceFileTree.build(files, nestedFiles, compactFolders = filesMeta.compactFolders)
+    }
     val allDirPaths = remember(tree) { WorkspaceFileTree.collectAllDirPaths(tree) }
     val gitStatusByPath = remember(gitStatus) { resolveGitStatusByPath(gitStatus) }
     val isSearching = query.isNotBlank()
     val anyExpanded = remember(allDirPaths, expandedDirs) { allDirPaths.any { it in expandedDirs } }
-    val rows = remember(tree, expandedDirs, expandedNestedFiles, isSearching, gitStatusByPath) {
+    val rows = remember(
+        tree,
+        expandedDirs,
+        expandedNestedFiles,
+        collapsedNestedFiles,
+        filesMeta.nestedExpandDefault,
+        isSearching,
+        gitStatusByPath,
+    ) {
         WorkspaceFileTree.flatten(
             root = tree,
             expandedDirs = expandedDirs,
             expandAll = isSearching,
             gitStatusByPath = gitStatusByPath,
             expandedNestedFiles = expandedNestedFiles,
+            nestedExpandDefault = filesMeta.nestedExpandDefault,
+            collapsedNestedFiles = collapsedNestedFiles,
         )
     }
 
@@ -86,8 +103,11 @@ internal fun WorkspaceFilesTab(
             query = query,
             showFoldToggle = allDirPaths.isNotEmpty() && !isSearching,
             anyExpanded = anyExpanded,
+            excludedCount = filesMeta.excludedCount,
+            includeExcluded = filesMeta.includeExcluded,
             onSearchChange = onSearchChange,
             onToggleExpandAll = { expandedDirs = if (anyExpanded) emptySet() else allDirPaths },
+            onToggleIncludeExcluded = onToggleIncludeExcluded,
         )
 
         if (rows.isEmpty()) {
@@ -121,10 +141,18 @@ internal fun WorkspaceFilesTab(
                         row = row,
                         onToggleNested = if (row.hasNestedChildren) {
                             {
-                                expandedNestedFiles = if (row.path in expandedNestedFiles) {
-                                    expandedNestedFiles - row.path
+                                if (filesMeta.nestedExpandDefault) {
+                                    collapsedNestedFiles = if (row.path in collapsedNestedFiles) {
+                                        collapsedNestedFiles - row.path
+                                    } else {
+                                        collapsedNestedFiles + row.path
+                                    }
                                 } else {
-                                    expandedNestedFiles + row.path
+                                    expandedNestedFiles = if (row.path in expandedNestedFiles) {
+                                        expandedNestedFiles - row.path
+                                    } else {
+                                        expandedNestedFiles + row.path
+                                    }
                                 }
                             }
                         } else {
@@ -141,13 +169,17 @@ internal fun WorkspaceFilesTab(
     }
 }
 
+@Suppress("LongParameterList")
 @Composable
 private fun WorkspaceFilesFilterRow(
     query: String,
     showFoldToggle: Boolean,
     anyExpanded: Boolean,
+    excludedCount: Int,
+    includeExcluded: Boolean,
     onSearchChange: (String) -> Unit,
     onToggleExpandAll: () -> Unit,
+    onToggleIncludeExcluded: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -194,6 +226,20 @@ private fun WorkspaceFilesFilterRow(
                         Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
                     }
                 }
+            }
+        }
+        if (excludedCount > 0 || includeExcluded) {
+            IconButton(onClick = onToggleIncludeExcluded, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (includeExcluded) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                    contentDescription = if (includeExcluded) {
+                        "Hide $excludedCount excluded files"
+                    } else {
+                        "Show $excludedCount excluded files"
+                    },
+                    tint = if (includeExcluded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         if (showFoldToggle) {

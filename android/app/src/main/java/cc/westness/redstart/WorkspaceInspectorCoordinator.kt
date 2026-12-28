@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -13,8 +12,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.redstart_core.CoreDomainSlots
 import uniffi.redstart_core.PromptResourceAttachment
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates workspace/git inspector queries, file/diff previews, and server schedule CRUD
@@ -34,8 +31,13 @@ internal class WorkspaceInspectorCoordinator(
     private var fileSearchJob: Job? = null
     private var historyJob: Job? = null
     private var previewJob: Job? = null
-    private var schedulesJob: Job? = null
-    private val scheduleMutationJobs = Collections.newSetFromMap(ConcurrentHashMap<Job, Boolean>())
+    private val schedulesCoordinator = WorkspaceSchedulesCoordinator(
+        scope = scope,
+        state = state,
+        currentEpoch = currentEpoch,
+        slots = slots,
+        isStateCurrent = ::isStateCurrent,
+    )
 
     fun cancelAll() {
         val toCancel = synchronized(jobsLock) {
@@ -46,9 +48,7 @@ internal class WorkspaceInspectorCoordinator(
                 fileSearchJob?.let(::add); fileSearchJob = null
                 historyJob?.let(::add); historyJob = null
                 previewJob?.let(::add); previewJob = null
-                schedulesJob?.let(::add); schedulesJob = null
-                addAll(scheduleMutationJobs)
-                scheduleMutationJobs.clear()
+                addAll(schedulesCoordinator.cancelAll())
             }
         }
         toCancel.forEach { it.cancel() }
@@ -108,20 +108,6 @@ internal class WorkspaceInspectorCoordinator(
         prev?.cancel(); job.start(); return true
     }
 
-    private fun launchScheduleMutation(expectedGen: Long, expectedEpoch: Long, block: suspend () -> Unit): Boolean {
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { block() }
-        val registered = synchronized(jobsLock) {
-            if (!slots.isHostCurrent(expectedGen) || expectedEpoch != currentEpoch()) {
-                job.cancel(); false
-            } else {
-                scheduleMutationJobs.add(job); true
-            }
-        }
-        if (!registered) return false
-        job.invokeOnCompletion { synchronized(jobsLock) { scheduleMutationJobs.remove(job) } }
-        job.start(); return true
-    }
-
     private fun isStateCurrent(cur: RedstartUiState, reqEpoch: Long, reqHostId: String, reqUrl: String): Boolean =
         reqEpoch == currentEpoch() &&
             cur.activeHostId == reqHostId &&
@@ -153,6 +139,13 @@ internal class WorkspaceInspectorCoordinator(
         gitHistory = history ?: cur.gitHistory,
         workspaceFiles = files?.files ?: cur.workspaceFiles,
         workspaceNestedFiles = files?.nestedChildren ?: cur.workspaceNestedFiles,
+        workspaceFilesMeta = files?.let {
+            cur.workspaceFilesMeta.copy(
+                compactFolders = it.compactFolders,
+                nestedExpandDefault = it.nestedExpandDefault,
+                excludedCount = it.excludedCount,
+            )
+        } ?: cur.workspaceFilesMeta,
         hostStats = host ?: cur.hostStats,
         workspaceLoading = false,
     )
@@ -171,12 +164,13 @@ internal class WorkspaceInspectorCoordinator(
         val reqCwd = s.cwd
         val reqToken = s.token
         val reqFileQuery = s.workspaceFileQuery
+        val reqIncludeExcluded = s.workspaceFilesMeta.includeExcluded
         val reqGitPath = s.gitHistoryPath
         val reqCheckpoints = s.gitHistoryIncludeCheckpoints
         if (reqUrl.isEmpty() || !setLoadingIfCurrent(gen, myEpoch, reqHostId, reqUrl)) return
         val launched = launchSingleJob(gen, myEpoch, { next -> refreshJob.also { refreshJob = next } }) {
             val git = WorkspaceClient.fetchGitStatus(reqUrl, reqToken, reqCwd)
-            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, reqFileQuery)
+            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, reqFileQuery, reqIncludeExcluded)
             val history = WorkspaceClient.fetchGitHistory(reqUrl, reqToken, reqCwd, reqGitPath, reqCheckpoints)
             val host = WorkspaceClient.fetchHostStats(reqUrl, reqToken, reqCwd)
             val remoteMeta = WorkspaceClient.fetchSessionMeta(reqUrl, reqToken)
@@ -214,29 +208,40 @@ internal class WorkspaceInspectorCoordinator(
         }
     }
 
-    fun searchWorkspaceFiles(query: String) {
+    fun searchWorkspaceFiles(query: String, includeExcluded: Boolean? = null) {
         val gen = currentCancelGen()
         val myEpoch = currentEpoch()
-        state.update { it.copy(workspaceFileQuery = query) }
+        state.update { cur ->
+            val nextMeta = includeExcluded?.let { cur.workspaceFilesMeta.copy(includeExcluded = it) }
+                ?: cur.workspaceFilesMeta
+            cur.copy(workspaceFileQuery = query, workspaceFilesMeta = nextMeta)
+        }
         val s = state.value
         val reqUrl = s.url.trim()
         val reqHostId = s.activeHostId
         val reqCwd = s.cwd
         val reqToken = s.token
+        val reqIncludeExcluded = s.workspaceFilesMeta.includeExcluded
         if (reqUrl.isEmpty()) return
         launchSingleJob(gen, myEpoch, { next -> fileSearchJob.also { fileSearchJob = next } }) {
             delay(150)
             if (!isActive || !isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchSingleJob
-            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, query)
+            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, query, reqIncludeExcluded)
             if (files != null && isActive) {
                 state.update { cur ->
                     if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl) &&
                         cur.workspaceFileQuery == query &&
+                        cur.workspaceFilesMeta.includeExcluded == reqIncludeExcluded &&
                         cur.cwd == reqCwd
                     ) {
                         cur.copy(
                             workspaceFiles = files.files,
                             workspaceNestedFiles = files.nestedChildren,
+                            workspaceFilesMeta = cur.workspaceFilesMeta.copy(
+                                compactFolders = files.compactFolders,
+                                nestedExpandDefault = files.nestedExpandDefault,
+                                excludedCount = files.excludedCount,
+                            ),
                         )
                     } else {
                         cur
@@ -415,86 +420,8 @@ internal class WorkspaceInspectorCoordinator(
         }
     }
 
-    fun refreshSchedules(expectedEpoch: Long? = null) {
-        val gen = currentCancelGen(); val myEpoch = resolveActiveEpoch(expectedEpoch) ?: return
-        val s = state.value; val reqUrl = s.url.trim()
-        if (reqUrl.isEmpty() || myEpoch != currentEpoch()) return
-        launchSingleJob(gen, myEpoch, { next -> schedulesJob.also { schedulesJob = next } }) {
-            val fetched = WorkspaceClient.fetchSchedules(reqUrl, s.token)
-            if (!isActive || fetched == null) return@launchSingleJob
-            updateIfHostCurrent(myEpoch, s.activeHostId, reqUrl) { it.copy(schedules = fetched, scheduleError = null) }
-        }
-    }
-
-    private inline fun updateIfHostCurrent(
-        myEpoch: Long,
-        reqHostId: String,
-        reqUrl: String,
-        crossinline transform: (RedstartUiState) -> RedstartUiState,
-    ) {
-        state.update { cur -> if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl)) transform(cur) else cur }
-    }
-
-    private fun launchScheduleAction(
-        block: suspend (epoch: Long, hostId: String, url: String, token: String?) -> Unit,
-    ): Boolean {
-        val gen = currentCancelGen(); val myEpoch = currentEpoch(); val s = state.value
-        val reqUrl = s.url.trim()
-        if (reqUrl.isEmpty()) return false
-        return launchScheduleMutation(gen, myEpoch) { block(myEpoch, s.activeHostId, reqUrl, s.token) }
-    }
-
-    fun saveSchedule(req: SaveScheduleRequest, onResult: ((Boolean) -> Unit)? = null) {
-        val launched = launchScheduleAction { myEpoch, reqHostId, reqUrl, reqToken ->
-            var ok = false
-            try {
-                val res = WorkspaceClient.saveSchedule(
-                    wsUrl = reqUrl, token = reqToken, id = req.id, name = req.name, prompt = req.prompt,
-                    cronExpr = req.cronExpr, agentId = req.agentId, cwd = req.cwd,
-                    reuseSession = req.reuseSession, enabled = req.enabled,
-                )
-                if (!isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchScheduleAction
-                res.onSuccess {
-                    ok = true
-                    updateIfHostCurrent(myEpoch, reqHostId, reqUrl) {
-                        it.withBanner("Saved schedule \"${req.name}\"").copy(scheduleError = null)
-                    }
-                    if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
-                }.onFailure { err ->
-                    updateIfHostCurrent(myEpoch, reqHostId, reqUrl) {
-                        it.copy(scheduleError = err.message ?: "Failed saving schedule")
-                    }
-                }
-            } finally {
-                if (onResult != null) withContext(NonCancellable + Dispatchers.Main.immediate) { onResult(ok) }
-            }
-        }
-        if (!launched) onResult?.invoke(false)
-    }
-
-    fun deleteSchedule(id: String) {
-        launchScheduleAction { myEpoch, reqHostId, reqUrl, reqToken ->
-            val ok = WorkspaceClient.deleteSchedule(reqUrl, reqToken, id)
-            if (!isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchScheduleAction
-            if (ok) refreshSchedules(expectedEpoch = myEpoch)
-            else updateIfHostCurrent(myEpoch, reqHostId, reqUrl) { it.copy(scheduleError = "Failed deleting schedule") }
-        }
-    }
-
-    fun runScheduleNow(id: String) {
-        launchScheduleAction { myEpoch, reqHostId, reqUrl, reqToken ->
-            val res = WorkspaceClient.runScheduleNow(reqUrl, reqToken, id)
-            if (!isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchScheduleAction
-            res.onSuccess { task ->
-                updateIfHostCurrent(myEpoch, reqHostId, reqUrl) {
-                    it.withBanner("Running \"${task.name}\"…").copy(scheduleError = null)
-                }
-                if (isStillCurrent(myEpoch, reqHostId, reqUrl)) refreshSchedules(expectedEpoch = myEpoch)
-            }.onFailure { err ->
-                updateIfHostCurrent(myEpoch, reqHostId, reqUrl) {
-                    it.copy(scheduleError = err.message ?: "Failed running schedule")
-                }
-            }
-        }
-    }
+    fun refreshSchedules(expectedEpoch: Long? = null) = schedulesCoordinator.refreshSchedules(expectedEpoch)
+    fun saveSchedule(req: SaveScheduleRequest, onResult: ((Boolean) -> Unit)? = null) = schedulesCoordinator.saveSchedule(req, onResult)
+    fun deleteSchedule(id: String) = schedulesCoordinator.deleteSchedule(id)
+    fun runScheduleNow(id: String) = schedulesCoordinator.runScheduleNow(id)
 }

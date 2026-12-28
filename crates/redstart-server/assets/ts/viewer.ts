@@ -29,8 +29,10 @@ import {
 import {
   type CommitFileStat,
   type GitCommitDetailResponse,
+  type GitDiffResponse,
   renderCommitDetailHtml,
   renderWorkingTreeDiffHtml,
+  type WorkspaceFileContentResponse,
 } from '@rs/diff_table';
 import { classifyGitStatus } from '@rs/git_visuals';
 import { renderCodeCard, renderMarkdown, wireCopyCodeButtons } from '@rs/markdown';
@@ -42,9 +44,14 @@ import {
   resolveWorkspaceFileHref,
 } from '@rs/workspace_download';
 import { teardownMediaElements } from '@rs/workspace_media';
-import type { SemanticHighlight } from '@rs/types';
 
-export type { CommitFileStat, GitCommitDetailResponse, ResolvedWorkspaceFileHref };
+export type {
+  CommitFileStat,
+  GitCommitDetailResponse,
+  GitDiffResponse,
+  ResolvedWorkspaceFileHref,
+  WorkspaceFileContentResponse,
+};
 export {
   buildWorkspaceDownloadUrl,
   downloadWorkspaceFile,
@@ -57,24 +64,7 @@ export interface ViewerDialogOptions {
   subtitle?: string;
   actionsHtml?: string;
   bodyHtml?: string;
-}
-
-export interface GitDiffResponse {
-  path?: string;
-  diff?: string;
-  truncated?: boolean;
-  highlight?: SemanticHighlight | null;
-}
-
-export interface WorkspaceFileContentResponse {
-  path?: string;
-  content?: string;
-  line_count: number;
-  truncated?: boolean;
-  is_binary: boolean;
-  mime_type: string;
-  size_bytes: number;
-  highlight?: SemanticHighlight | null;
+  tabSize?: number | null;
 }
 
 const boundViewerDialogs = new WeakSet<HTMLElement>();
@@ -122,6 +112,7 @@ export function openViewerDialog(options: ViewerDialogOptions): HTMLElement | nu
   if (body) {
     revokeViewerBlobUrls(body);
     body.innerHTML = bodyHtml;
+    if (body.style) body.style.tabSize = options.tabSize ? String(options.tabSize) : '';
     body.scrollTop = 0;
   }
   if (dlg && !dlg.open) dlg.showModal();
@@ -298,6 +289,7 @@ export async function previewDiff(path: string): Promise<void> {
         activeLayout,
         path,
       ),
+      tabSize: data.tab_size ?? null,
     });
     registerSingleDiffNav(reqCwd, path, orderedPaths, (nextPath) => {
       void previewDiff(nextPath);
@@ -457,6 +449,7 @@ export async function previewWorkspaceFile(path: string): Promise<void> {
       bodyHtml: isPatchFile
         ? renderCodeCard(ext, data.content || '', true, data.highlight ?? null, true)
         : renderFoldableFileHtml(ext, data.content || '', data.highlight ?? null),
+      tabSize: data.tab_size ?? null,
     });
     if (!isPatchFile) wireFoldableTables(body);
     wireCommonFileViewerActions(path, reqCwd);

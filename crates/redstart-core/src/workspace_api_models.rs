@@ -1,6 +1,7 @@
 //! Typed `UniFFI` DTOs shared across Android, iOS, and future native Redstart clients
 //! for workspace, git, schedules, semantic highlighting, and session-state REST endpoints.
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CoreGitFileChange {
     pub path: String,
@@ -10,6 +11,7 @@ pub struct CoreGitFileChange {
     pub removed: i32,
     pub binary: bool,
     pub generated: bool,
+    pub vendored: bool,
     pub old_path: Option<String>,
     pub index_status: Option<String>,
     pub worktree_status: Option<String>,
@@ -35,6 +37,9 @@ pub struct CoreWorkspaceFiles {
     pub files: Vec<String>,
     pub truncated: bool,
     pub nested_children: Vec<CoreFileNestingGroup>,
+    pub compact_folders: bool,
+    pub nested_expand_default: bool,
+    pub excluded_count: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -190,6 +195,7 @@ pub struct CoreFilePreview {
     pub raw_bytes: Option<Vec<u8>>,
     pub commit_detail: Option<CoreCommitDetail>,
     pub highlight: Option<CoreSemanticHighlight>,
+    pub tab_size: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

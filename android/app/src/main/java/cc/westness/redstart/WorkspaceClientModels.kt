@@ -54,6 +54,7 @@ data class FilePreviewUi(
     val commitDetail: CommitDetailUi? = null,
     val allChanges: GitAllChangesUi? = null,
     val highlight: SemanticHighlightUi? = null,
+    val tabSize: Int? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -68,7 +69,8 @@ data class FilePreviewUi(
             rawBytes.contentEquals(other.rawBytes) &&
             commitDetail == other.commitDetail &&
             allChanges == other.allChanges &&
-            highlight == other.highlight
+            highlight == other.highlight &&
+            tabSize == other.tabSize
     }
 
     override fun hashCode(): Int {
@@ -83,6 +85,7 @@ data class FilePreviewUi(
         result = 31 * result + (commitDetail?.hashCode() ?: 0)
         result = 31 * result + (allChanges?.hashCode() ?: 0)
         result = 31 * result + (highlight?.hashCode() ?: 0)
+        result = 31 * result + (tabSize ?: 0)
         return result
     }
 }

@@ -193,9 +193,11 @@ impl LspClientHandle {
             .await
             .map_err(|e| format!("failed reading file: {e}"))?;
         let text = String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_owned())?;
-        let lang_id = detect_language_from_path(&abs_path.to_string_lossy())
-            .unwrap_or(&self.language)
-            .to_owned();
+        let lang_id =
+            crate::lsp_catalog::resolve_vscode_associated_language(&self.workspace_root, abs_path)
+                .or_else(|| detect_language_from_path(&abs_path.to_string_lossy()))
+                .unwrap_or(&self.language)
+                .to_owned();
         let rel = file_uri_to_relative_path(&uri, &self.workspace_root);
         self.lock_shared().record_doc_sync(&rel);
 

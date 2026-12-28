@@ -13,12 +13,24 @@ use crate::highlight_terrane_spec::TerraneSpecFence;
 /// while lexing added/removed/context code lines in each file's own grammar.
 #[must_use]
 pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> SemanticHighlight {
-    let mut active = resolve_syntax(&SYNTAX_SET, None, path_hint, "");
+    highlight_unified_diff_with_language(None, path_hint, diff_text)
+}
+
+/// Highlights a unified diff with an optional explicit language override (e.g. from
+/// `.vscode/settings.json` `files.associations` or `.gitattributes` `linguist-language`).
+#[must_use]
+pub fn highlight_unified_diff_with_language(
+    language_hint: Option<&str>,
+    path_hint: Option<&str>,
+    diff_text: &str,
+) -> SemanticHighlight {
+    let mut active = resolve_syntax(&SYNTAX_SET, language_hint, path_hint, "");
     let mut state = ParseState::new(active.syntax);
     let mut scope_stack = ScopeStack::new();
     let mut spec_fence = TerraneSpecFence::None;
     let mut lines = Vec::new();
     let mut seen_file_lang: Option<&'static str> = path_hint
+        .or(language_hint)
         .and_then(|_| (active.display_name != "Plain Text").then_some(active.display_name));
 
     let raw_lines: Vec<&str> = diff_text
@@ -48,7 +60,10 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
         }
         if old_rem == 0 && new_rem == 0 {
             if let Some(next_path) = extract_diff_header_path(line) {
-                active = resolve_syntax(&SYNTAX_SET, None, Some(next_path), "");
+                let header_lang = language_hint.filter(|_| {
+                    path_hint.is_some_and(|p| p == next_path || next_path.ends_with(p))
+                });
+                active = resolve_syntax(&SYNTAX_SET, header_lang, Some(next_path), "");
                 state = ParseState::new(active.syntax);
                 scope_stack = ScopeStack::new();
                 spec_fence = TerraneSpecFence::None;

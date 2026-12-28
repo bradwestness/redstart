@@ -452,3 +452,38 @@ fn range_not_satisfiable(total_len: u64) -> Response {
         .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp
 }
+
+pub(crate) fn is_likely_binary(path: &str, bytes: &[u8]) -> bool {
+    let mime = infer_mime_type(path);
+    if mime.starts_with("image/") && mime != "image/svg+xml" {
+        return true;
+    }
+    if mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/pdf"
+        || mime == "application/zip"
+        || mime == "application/wasm"
+    {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(8192)];
+    sample.contains(&0)
+}
+
+pub(crate) fn synthesize_untracked_diff(rel_path: &str, bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let hdr = format!("diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n");
+    if is_likely_binary(rel_path, bytes) {
+        return format!("{hdr}Binary files /dev/null and b/{rel_path} differ\n");
+    }
+    let preview = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = preview.lines().collect();
+    let mut synth = format!("{hdr}--- /dev/null\n+++ b/{rel_path}\n");
+    if !lines.is_empty() {
+        let _ = writeln!(synth, "@@ -0,0 +1,{} @@", lines.len());
+        for line in lines {
+            let _ = writeln!(synth, "+{line}");
+        }
+    }
+    synth
+}

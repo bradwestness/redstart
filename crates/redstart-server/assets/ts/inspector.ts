@@ -34,6 +34,7 @@ import {
 import {
   extractFilesArray,
   extractNestedChildrenMap,
+  extractWorkspaceFilesMeta,
   filesPanelSignature,
   renderFilesPanel,
   resetInspectorFilesForTest,
@@ -375,8 +376,11 @@ export async function refreshInspector(): Promise<void> {
   void syncDynamicPanelsForSession();
   await ps.panelEffects.runLatest(ps.PANEL_EFFECT_SLOTS.WS_FILES, async (ctx) => {
     try {
+      const inclPart = state.wsFilesCwd === reqCwd && state.wsIncludeExcluded
+        ? '&include_excluded=1'
+        : '';
       const res = await apiGet<unknown>(
-        `/workspace/files?cwd=${encodeURIComponent(reqCwd)}`,
+        `/workspace/files?cwd=${encodeURIComponent(reqCwd)}${inclPart}`,
         { signal: ctx.signal },
       ).catch(() => ({ files: [] }));
       if (!ctx.isCurrent() || state.cwd !== reqCwd) return;
@@ -384,9 +388,15 @@ export async function refreshInspector(): Promise<void> {
         state.wsFilesCwd = reqCwd;
         state.wsExpandedDirs = new Set();
         state.wsExpandedNestedFiles = new Set();
+        state.wsCollapsedNestedFiles = new Set();
+        state.wsIncludeExcluded = false;
       }
       state.wsFiles = extractFilesArray(res) ?? [];
       state.wsNestedChildren = extractNestedChildrenMap(res);
+      const wsMeta = extractWorkspaceFilesMeta(res);
+      state.wsCompactFolders = wsMeta.compactFolders;
+      state.wsNestedExpandDefault = wsMeta.nestedExpandDefault;
+      state.wsExcludedCount = wsMeta.excludedCount;
       renderSlashPopup();
       maybeRenderFilesPanel();
     } catch { /* ignore transient inspector refresh errors */ }

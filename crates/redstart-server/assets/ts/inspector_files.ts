@@ -30,12 +30,35 @@ export function extractNestedChildrenMap(res: unknown): Record<string, string[]>
   return out;
 }
 
+export interface WorkspaceFilesMeta {
+  compactFolders: boolean;
+  nestedExpandDefault: boolean;
+  excludedCount: number;
+}
+
+export function extractWorkspaceFilesMeta(res: unknown): WorkspaceFilesMeta {
+  if (!isRecord(res)) {
+    return { compactFolders: true, nestedExpandDefault: false, excludedCount: 0 };
+  }
+  return {
+    compactFolders: typeof res.compact_folders === 'boolean' ? res.compact_folders : true,
+    nestedExpandDefault: res.nested_expand_default === true,
+    excludedCount: typeof res.excluded_count === 'number' && Number.isFinite(res.excluded_count)
+      ? Math.max(0, Math.floor(res.excluded_count))
+      : 0,
+  };
+}
+
 export function filesPanelSignature(): string {
   const first = state.wsFiles[0] || '';
   const last = state.wsFiles[state.wsFiles.length - 1] || '';
   const nestedCount = Object.keys(state.wsNestedChildren || {}).length;
   const git = state.gitStatus?.files?.map((f) => `${f.path}:${f.status}`).join('|') || '';
-  return `files:${state.cwd}:${state.wsFiles.length}:${nestedCount}:${first}:${last}:${git}`;
+  return `files:${state.cwd}:${state.wsFiles.length}:${nestedCount}:${
+    state.wsCompactFolders ? 1 : 0
+  }:${state.wsNestedExpandDefault ? 1 : 0}:${state.wsExcludedCount}:${
+    state.wsIncludeExcluded ? 1 : 0
+  }:${first}:${last}:${git}`;
 }
 
 function buildGitFileMaps(): { gitMap: Map<string, string>; dirtyDirs: Set<string> } {
@@ -75,11 +98,15 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     placeholder: 'Filter workspace files…',
     value: state.wsFileQuery || '',
   });
+  const toggleExcludedBtn = Object.assign(document.createElement('button'), {
+    type: 'button',
+    className: 'rs-mini-icon-btn',
+  });
   const toggleAllBtn = Object.assign(document.createElement('button'), {
     type: 'button',
     className: 'rs-mini-icon-btn',
   });
-  toolbar.append(searchInp, toggleAllBtn);
+  toolbar.append(searchInp, toggleExcludedBtn, toggleAllBtn);
 
   const listWrap = Object.assign(document.createElement('div'), { className: 'rs-tree-wrap' });
   const { gitMap, dirtyDirs } = buildGitFileMaps();
@@ -90,20 +117,65 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
   };
   let currentFiles: string[] = [];
   let currentNested: Record<string, string[]> = state.wsNestedChildren || {};
+  let currentMeta: WorkspaceFilesMeta = {
+    compactFolders: state.wsCompactFolders,
+    nestedExpandDefault: state.wsNestedExpandDefault,
+    excludedCount: state.wsExcludedCount,
+  };
+
+  const buildFilesUrl = (reqCwd: string, reqQuery: string): string => {
+    const qPart = reqQuery ? `&q=${encodeURIComponent(reqQuery)}` : '';
+    const exPart = state.wsIncludeExcluded ? '&include_excluded=1' : '';
+    return `/workspace/files?cwd=${encodeURIComponent(reqCwd)}${qPart}${exPart}`;
+  };
 
   const renderTree = (
     files: string[],
     nestedMap: Record<string, string[]> = state.wsNestedChildren || {},
+    meta: WorkspaceFilesMeta = currentMeta,
   ): void => {
     currentFiles = files;
     currentNested = nestedMap;
+    currentMeta = meta;
+    const showExcludedToggle = meta.excludedCount > 0 || state.wsIncludeExcluded;
+    toggleExcludedBtn.hidden = !showExcludedToggle;
+    toggleExcludedBtn.classList.toggle('active', state.wsIncludeExcluded);
+    const exclNoun = meta.excludedCount === 1 ? 'excluded file' : 'excluded files';
+    toggleExcludedBtn.title = state.wsIncludeExcluded
+      ? `Hide ${meta.excludedCount} ${exclNoun} (files.exclude)`
+      : `Show ${meta.excludedCount} ${exclNoun} (files.exclude)`;
+    toggleExcludedBtn.setAttribute('aria-label', toggleExcludedBtn.title);
+    toggleExcludedBtn.innerHTML = lucideSvg(state.wsIncludeExcluded ? 'eye' : 'eyeOff', 14);
+    toggleExcludedBtn.onclick = async () => {
+      const reqCwd = state.cwd;
+      const reqQuery = (state.wsFileQuery || '').trim();
+      state.wsIncludeExcluded = !state.wsIncludeExcluded;
+      const reqSeq = ++wsFileSearchSeq;
+      try {
+        const res = await apiGet<unknown>(buildFilesUrl(reqCwd, reqQuery));
+        if (!listWrap.isConnected || reqSeq !== wsFileSearchSeq || state.cwd !== reqCwd) return;
+        const nextFiles = extractFilesArray(res);
+        const nextNested = extractNestedChildrenMap(res);
+        const nextMeta = extractWorkspaceFilesMeta(res);
+        if (nextFiles) {
+          if (!reqQuery) {
+            state.wsFiles = nextFiles;
+            state.wsNestedChildren = nextNested;
+          }
+          state.wsCompactFolders = nextMeta.compactFolders;
+          state.wsNestedExpandDefault = nextMeta.nestedExpandDefault;
+          state.wsExcludedCount = nextMeta.excludedCount;
+          renderTree(nextFiles, nextNested, nextMeta);
+        }
+      } catch { /* ignore remote file toggle errors */ }
+    };
     listWrap.innerHTML = '';
     if (!files.length) {
       toggleAllBtn.hidden = true;
       listWrap.innerHTML = '<div class="rs-muted">No matching files.</div>';
       return;
     }
-    const tree = buildFileTree(files, nestedMap);
+    const tree = buildFileTree(files, nestedMap, meta.compactFolders);
     const allDirs = collectDirPaths(tree);
     const isSearching = Boolean((state.wsFileQuery || '').trim());
     const anyExpanded = allDirs.some((p) => state.wsExpandedDirs.has(p));
@@ -114,7 +186,7 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     toggleAllBtn.onclick = () => {
       if (anyExpanded) state.wsExpandedDirs.clear();
       else for (const p of allDirs) state.wsExpandedDirs.add(p);
-      renderTree(currentFiles, currentNested);
+      renderTree(currentFiles, currentNested, currentMeta);
     };
     const guidesFor = (depth: number): string =>
       depth > 0
@@ -122,13 +194,18 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
           '<span class="rs-tree-guide"></span>'.repeat(depth)
         }</span>`
         : '';
+    const isParentExpanded = (path: string): boolean =>
+      isSearching ||
+      (meta.nestedExpandDefault
+        ? !state.wsCollapsedNestedFiles.has(path)
+        : state.wsExpandedNestedFiles.has(path));
     const appendFileRow = (f: TreeFile, depth: number, isNestedChild: boolean): void => {
       const st = gitMap.get(f.path);
       const kind = classifyGitStatus(st);
       const iconHtml = renderGitFileIconHtml(st, 14);
       const safe = escapeHtml(f.name);
       const hasNested = Boolean(f.nested?.length);
-      const nestedExp = hasNested && (isSearching || state.wsExpandedNestedFiles.has(f.path));
+      const nestedExp = hasNested && isParentExpanded(f.path);
       const rowCls = [
         'rs-tree-row',
         'rs-tree-file',
@@ -160,9 +237,14 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
       if (nestBtn) {
         nestBtn.onclick = (ev: MouseEvent) => {
           ev.stopPropagation();
-          if (state.wsExpandedNestedFiles.has(f.path)) state.wsExpandedNestedFiles.delete(f.path);
-          else state.wsExpandedNestedFiles.add(f.path);
-          renderTree(currentFiles, currentNested);
+          if (meta.nestedExpandDefault) {
+            if (state.wsCollapsedNestedFiles.has(f.path)) {
+              state.wsCollapsedNestedFiles.delete(f.path);
+            } else state.wsCollapsedNestedFiles.add(f.path);
+          } else if (state.wsExpandedNestedFiles.has(f.path)) {
+            state.wsExpandedNestedFiles.delete(f.path);
+          } else state.wsExpandedNestedFiles.add(f.path);
+          renderTree(currentFiles, currentNested, currentMeta);
         };
       }
       const dlBtn = row.querySelector<HTMLButtonElement>('.rs-tree-dl-btn');
@@ -194,7 +276,7 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
         row.onclick = () => {
           if (state.wsExpandedDirs.has(d.path)) state.wsExpandedDirs.delete(d.path);
           else state.wsExpandedDirs.add(d.path);
-          renderTree(currentFiles, currentNested);
+          renderTree(currentFiles, currentNested, currentMeta);
         };
         listWrap.appendChild(row);
         if (exp) appendNode(d, depth + 1);
@@ -208,7 +290,7 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     state.wsFileQuery = searchInp.value;
     const reqQuery = state.wsFileQuery.trim();
     const reqCwd = state.cwd;
-    renderTree(filterLocal(state.wsFileQuery), state.wsNestedChildren || {});
+    renderTree(filterLocal(state.wsFileQuery), state.wsNestedChildren || {}, currentMeta);
     if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
     const reqSeq = ++wsFileSearchSeq;
     state.wsFileSearchTimer = setTimeout(async () => {
@@ -217,17 +299,16 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
         state.cwd === reqCwd && state.wsFileQuery.trim() === reqQuery;
       if (!isCurrent()) return;
       try {
-        const qPart = reqQuery ? `&q=${encodeURIComponent(reqQuery)}` : '';
-        const res = await apiGet<unknown>(
-          `/workspace/files?cwd=${encodeURIComponent(reqCwd)}${qPart}`,
-        );
+        const res = await apiGet<unknown>(buildFilesUrl(reqCwd, reqQuery));
         const files = extractFilesArray(res);
-        if (isCurrent() && files) renderTree(files, extractNestedChildrenMap(res));
+        if (isCurrent() && files) {
+          renderTree(files, extractNestedChildrenMap(res), extractWorkspaceFilesMeta(res));
+        }
       } catch { /* ignore remote file search errors */ }
     }, 160);
   };
   body.append(toolbar, listWrap);
-  renderTree(filterLocal(state.wsFileQuery || ''), state.wsNestedChildren || {});
+  renderTree(filterLocal(state.wsFileQuery || ''), state.wsNestedChildren || {}, currentMeta);
 }
 
 export function resetInspectorFilesForTest(): void {

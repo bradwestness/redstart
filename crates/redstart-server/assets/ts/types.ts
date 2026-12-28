@@ -452,6 +452,11 @@ export interface WebState {
   wsExpandedDirs: Set<string>;
   wsNestedChildren: Record<string, string[]>;
   wsExpandedNestedFiles: Set<string>;
+  wsCollapsedNestedFiles: Set<string>;
+  wsCompactFolders: boolean;
+  wsNestedExpandDefault: boolean;
+  wsExcludedCount: number;
+  wsIncludeExcluded: boolean;
   gitHistory: unknown;
   historyPath: string | null;
   historyIncludeCheckpoints?: boolean;

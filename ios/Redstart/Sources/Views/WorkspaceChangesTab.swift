@@ -292,7 +292,7 @@ struct WorkspaceChangesTab: View {
                     let genPaths = buckets.generated.map(\.file.path)
                     let genAllStaged = buckets.allGeneratedStaged
                     changeSection(
-                        title: "Generated (\(buckets.generated.count))",
+                        title: "\(buckets.generatedSectionTitle) (\(buckets.generated.count))",
                         items: showGenerated ? buckets.generated : [],
                         bulkTitle: genAllStaged ? "Unstage All" : "Stage All",
                         collapsibleExpanded: showGenerated,

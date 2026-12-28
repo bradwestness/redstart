@@ -256,10 +256,11 @@ internal fun GitChangesSummaryBar(
     delColor: Color,
     workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     generatedCount: Int = 0,
+    generatedNoun: String = "generated",
 ) {
     val fileSummaryText = when {
-        generatedCount > 0 && fileCount == 0 -> "$generatedCount generated"
-        generatedCount > 0 -> "$fileCount file${if (fileCount == 1) "" else "s"} ($generatedCount generated)"
+        generatedCount > 0 && fileCount == 0 -> "$generatedCount $generatedNoun"
+        generatedCount > 0 -> "$fileCount file${if (fileCount == 1) "" else "s"} ($generatedCount $generatedNoun)"
         else -> "$fileCount file${if (fileCount == 1) "" else "s"}"
     }
     Surface(
@@ -379,7 +380,7 @@ internal fun GitChangeTreeFileRow(
             color = MaterialTheme.colorScheme.onSurface.copy(
                 alpha = when {
                     isDeleted -> 0.72f
-                    row.file.generated -> 0.78f
+                    isSecondaryGitChange(row.file) -> 0.78f
                     else -> 1f
                 },
             ),
@@ -446,21 +447,10 @@ internal fun GitFileStatTrailing(
     delColor: Color,
 ) {
     if (file.generated) {
-        Surface(
-            shape = RoundedCornerShape(4.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        ) {
-            Text(
-                text = "GEN",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-            )
-        }
+        GitSecondaryPill("GEN")
+    }
+    if (file.vendored) {
+        GitSecondaryPill("VENDOR")
     }
     if (file.binary) {
         Surface(
@@ -485,5 +475,24 @@ internal fun GitFileStatTrailing(
     }
     if (file.removed > 0) {
         Text("-${file.removed}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = delColor)
+    }
+}
+
+@Composable
+private fun GitSecondaryPill(label: String) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+        )
     }
 }

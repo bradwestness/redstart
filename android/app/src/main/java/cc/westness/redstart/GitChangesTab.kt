@@ -261,8 +261,15 @@ internal fun GitChangesTab(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
         } else {
-            val primaryFiles = displayStatus.files.filterNot { it.generated }
-            val generatedCount = displayStatus.files.size - primaryFiles.size
+            val primaryFiles = displayStatus.files.filterNot(::isSecondaryGitChange)
+            val secondaryCount = displayStatus.files.size - primaryFiles.size
+            val hasGen = displayStatus.files.any { it.generated }
+            val hasVendor = displayStatus.files.any { it.vendored }
+            val secondaryNoun = when {
+                hasGen && hasVendor -> "generated/vendored"
+                hasVendor -> "vendored"
+                else -> "generated"
+            }
             val summaryFiles = if (primaryFiles.isNotEmpty()) primaryFiles else displayStatus.files
             GitChangesSummaryBar(
                 fileCount = primaryFiles.size,
@@ -271,7 +278,8 @@ internal fun GitChangesTab(
                 addColor = addColor,
                 delColor = delColor,
                 workspaceDiagnostics = workspaceDiagnostics,
-                generatedCount = generatedCount,
+                generatedCount = secondaryCount,
+                generatedNoun = secondaryNoun,
             )
             GitChangesFilterToolbar(
                 query = filterQuery,

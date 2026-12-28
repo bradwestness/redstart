@@ -13,6 +13,22 @@ pub(crate) fn canonicalize_dir(path: &Path) -> Option<PathBuf> {
     canon.is_dir().then_some(canon)
 }
 
+/// Resolves a canonical LSP language ID override from `.vscode/settings.json` `files.associations`.
+#[must_use]
+pub(crate) fn resolve_vscode_associated_language(
+    root: &Path,
+    abs_file: &Path,
+) -> Option<&'static str> {
+    let rel = abs_file
+        .strip_prefix(root)
+        .unwrap_or(abs_file)
+        .to_string_lossy();
+    let settings = crate::workspace_vscode_settings::load_vscode_settings(root);
+    settings
+        .resolve_file_association(&rel)
+        .and_then(normalize_language_id)
+}
+
 /// Resolves the effective canonical language for a workspace/file query.
 #[must_use]
 pub(crate) fn resolve_language(
@@ -23,10 +39,13 @@ pub(crate) fn resolve_language(
     if let Some(hint) = language_hint.and_then(normalize_language_id) {
         return Some(hint);
     }
-    if let Some(file) = abs_file
-        && let Some(lang) = detect_language_from_path(&file.to_string_lossy())
-    {
-        return Some(lang);
+    if let Some(file) = abs_file {
+        if let Some(lang) = resolve_vscode_associated_language(root, file) {
+            return Some(lang);
+        }
+        if let Some(lang) = detect_language_from_path(&file.to_string_lossy()) {
+            return Some(lang);
+        }
     }
     infer_workspace_language(root)
 }
