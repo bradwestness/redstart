@@ -25,7 +25,15 @@ final class AppStoreReadinessTests: XCTestCase {
     }
 
     func testRequiredInfoPlistDeclarationsArePresent() throws {
-        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        let infoUrl = try XCTUnwrap(
+            Bundle.main.url(forResource: "Info", withExtension: "plist"),
+            "Info.plist must be bundled in Redstart.app"
+        )
+        let infoData = try Data(contentsOf: infoUrl)
+        let info = try XCTUnwrap(
+            try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any],
+            "Info.plist must parse as a plist dictionary"
+        )
 
         for key in [
             "NSCameraUsageDescription",
