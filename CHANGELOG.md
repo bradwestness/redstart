@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-27
+
+### Changed
+- **Platform-Neutral QR Pairing & Mobile Copy (`redstart-server`, Web UI, Docs & Site):** Updated QR pairing dialogs, preferences, `/pair` page, `redstart-server setup` wizard, MCP tool descriptions, and docs/site copy to reflect both iOS and Android clients ([web.rs](crates/redstart-server/src/web.rs), [web_prefs.rs](crates/redstart-server/src/web_prefs.rs), [pairing.rs](crates/redstart-server/src/pairing.rs), [setup.rs](crates/redstart-server/src/setup.rs)).
+
 ## [0.11.1] - 2026-12-27
 
 ### Added
