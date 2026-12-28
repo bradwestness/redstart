@@ -12,7 +12,7 @@
 
 [Website](https://redstart.westness.cc) · [Android Closed Beta](https://redstart.westness.cc/#android-beta) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
-Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
+Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser, iPhone/iPad, or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
 
 ## Screenshots
 
@@ -64,7 +64,7 @@ A **redstart** is a small songbird known for its bright flame-orange tail. Its n
 
 > Looking for a complete step-by-step guide (Tailscale MagicDNS & HTTPS setup, background services on Linux/macOS/Windows, multi-agent discovery, and troubleshooting)? See the full **[Getting Started Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started)**.
 
-Run the one-command interactive setup wizard (100% user-level — no `sudo`, Administrator elevation, or Rust toolchain required; downloads and SHA-256-verifies the latest tagged `redstart-server` release binary by default—or builds from source with `--from-source` / inside a local clone—discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your Android QR code & Web UI unlock URL):
+Run the one-command interactive setup wizard (100% user-level — no `sudo`, Administrator elevation, or Rust toolchain required; downloads and SHA-256-verifies the latest tagged `redstart-server` release binary by default—or builds from source with `--from-source` / inside a local clone—discovers all installed ACP agents, generates a 256-bit `REDSTART_TOKEN`, optionally configures private Tailscale HTTPS + a persistent user-level `systemd` / `launchd` / Task Scheduler service, and prints your mobile pairing QR code & Web UI unlock URL):
 
 ```bash
 # Homebrew (macOS / Linux)

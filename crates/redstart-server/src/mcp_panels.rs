@@ -62,7 +62,7 @@ pub fn panel_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "remove_panel",
-            "description": "Removes one dynamic panel by `panel_id` (or pass `panel_id: \"*\"` to clear all panels for the session) and syncs connected Web and Android clients live.",
+            "description": "Removes one dynamic panel by `panel_id` (or pass `panel_id: \"*\"` to clear all panels for the session) and syncs connected Web and mobile clients live.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

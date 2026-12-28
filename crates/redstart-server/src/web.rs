@@ -417,8 +417,8 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
         }
         dialog id="rs-pair-dialog" {
             article style="max-width: 400px; text-align: center;" {
-                (render_dialog_header("Pair Android Phone", "rs-pair-close"))
-                p class="rs-muted" { "Scan with the Redstart Android app to connect your phone, or continue straight into the Web UI." }
+                (render_dialog_header("Pair Mobile App", "rs-pair-close"))
+                p class="rs-muted" { "Scan with the Redstart mobile app (iOS or Android) to connect your device, or continue straight into the Web UI." }
                 img id="rs-pair-qr-img" alt="Redstart Pairing QR" style="width: 260px; height: 260px; border-radius: 0.75rem; background: #fff; padding: 0.5rem;";
                 footer style="display: flex; justify-content: center; margin-top: 0.75rem;" {
                     button type="button" class="rs-primary-btn" style="flex: 0 0 auto; width: auto; min-width: 220px; padding: 0.55rem 1.4rem; white-space: nowrap; font-weight: 600;" id="rs-pair-done" { "Continue to Web UI" }
@@ -433,7 +433,7 @@ fn render_dialogs(favicon_href: &str, schedules_post_url: &str, base_prefix: &st
                     h3 style="margin:0.35rem 0 0.1rem;font-size:1.25rem;" { "Redstart" }
                     div class="rs-muted rs-mono" style="font-size:0.8rem;" { "Version " (crate::SERVER_VERSION) }
                     p class="rs-muted" style="margin:0.45rem 0 0;font-size:0.86rem;max-width:360px;" {
-                        "Tailscale-native ACP host server, Web UI, and Android client."
+                        "Tailscale-native ACP host server, Web UI, and native iOS & Android clients."
                     }
                 }
                 div class="rs-about-etymology" style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;" {
