@@ -102,14 +102,13 @@ class TypographyPreferencesTest {
                 observedFont = active.fontPreference
                 observedSize = active.sizePreference
                 Column {
-                    AppearanceAndAboutSection(
+                    AppearanceSettingsSection(
                         appearance = AppearancePreferencesUi(
                             chatFont = font,
                             chatTextSize = size,
                             onChatFontChange = { font = it },
                             onChatTextSizeChange = { size = it },
                         ),
-                        onOpenAbout = {},
                     )
                     Text("Sample", style = active.bodyStyle)
                 }

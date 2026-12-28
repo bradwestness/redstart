@@ -800,7 +800,7 @@
   color: #5ec287;
 }
 
-/* 3-Tab Preferences Dialog (Flush Rows, Zero Nested Cards) */
+/* 5-Tab Preferences Dialog (Flush Rows, Zero Nested Cards) */
 .rs-prefs-article {
   max-width: 520px;
   width: 94vw;
@@ -835,6 +835,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.85rem;
+  width: 100%;
   margin: 0;
   padding: 0.78rem 1rem;
   border: 0;
@@ -842,6 +843,18 @@
   border-radius: 0;
   background: transparent;
   cursor: pointer;
+}
+/* Override Pico's `label:has([type=checkbox],[type=radio]) { width: fit-content }` so switch rows span full width */
+label.rs-pref-row,
+label.rs-pref-row:has([type="checkbox"], [type="radio"]) {
+  width: 100%;
+  margin-bottom: 0;
+}
+.rs-pref-row > input[type="checkbox"][role="switch"],
+.rs-pref-inline-ctrl input[type="checkbox"][role="switch"] {
+  flex-shrink: 0;
+  margin: 0;
+  margin-inline-end: 0;
 }
 .rs-pref-row:hover { background: rgba(255, 255, 255, 0.02); }
 [data-theme="light"] .rs-pref-row:hover { background: rgba(15, 23, 42, 0.02); }

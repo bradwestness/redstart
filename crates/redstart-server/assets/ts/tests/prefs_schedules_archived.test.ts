@@ -42,21 +42,31 @@ Deno.test('pickPreferredSession skips archived saved/tab sessions and returns nu
   });
 });
 
-Deno.test('Preferences 3-tab switcher toggles panels and collapses TTS controls when off', async () => {
+Deno.test('Preferences 5-tab switcher toggles panels and collapses TTS controls when off', async () => {
   const dialog = makeMockEl('dialog', 'rs-prefs-dialog');
   const tabs = makeMockEl('div', 'rs-prefs-tabs');
   const tabGen = makeMockEl('button', 'rs-prefs-tab-general');
   tabGen.dataset.prefsTab = 'general';
+  const tabDisplay = makeMockEl('button', 'rs-prefs-tab-display');
+  tabDisplay.dataset.prefsTab = 'display';
+  const tabAlerts = makeMockEl('button', 'rs-prefs-tab-alerts');
+  tabAlerts.dataset.prefsTab = 'alerts';
   const tabVoice = makeMockEl('button', 'rs-prefs-tab-voice');
   tabVoice.dataset.prefsTab = 'voice';
   const tabAuth = makeMockEl('button', 'rs-prefs-tab-auth');
   tabAuth.dataset.prefsTab = 'auth';
   tabs.appendChild(tabGen);
+  tabs.appendChild(tabDisplay);
+  tabs.appendChild(tabAlerts);
   tabs.appendChild(tabVoice);
   tabs.appendChild(tabAuth);
 
   const panelGen = makeMockEl('div', 'rs-prefs-panel-general');
   panelGen.dataset.prefsPanel = 'general';
+  const panelDisplay = makeMockEl('div', 'rs-prefs-panel-display');
+  panelDisplay.dataset.prefsPanel = 'display';
+  const panelAlerts = makeMockEl('div', 'rs-prefs-panel-alerts');
+  panelAlerts.dataset.prefsPanel = 'alerts';
   const panelVoice = makeMockEl('div', 'rs-prefs-panel-voice');
   panelVoice.dataset.prefsPanel = 'voice';
   const panelAuth = makeMockEl('div', 'rs-prefs-panel-auth');
@@ -66,6 +76,8 @@ Deno.test('Preferences 3-tab switcher toggles panels and collapses TTS controls 
 
   dialog.appendChild(tabs);
   dialog.appendChild(panelGen);
+  dialog.appendChild(panelDisplay);
+  dialog.appendChild(panelAlerts);
   dialog.appendChild(panelVoice);
   dialog.appendChild(panelAuth);
 
@@ -73,9 +85,13 @@ Deno.test('Preferences 3-tab switcher toggles panels and collapses TTS controls 
     'rs-prefs-dialog': dialog,
     'rs-prefs-tabs': tabs,
     'rs-prefs-tab-general': tabGen,
+    'rs-prefs-tab-display': tabDisplay,
+    'rs-prefs-tab-alerts': tabAlerts,
     'rs-prefs-tab-voice': tabVoice,
     'rs-prefs-tab-auth': tabAuth,
     'rs-prefs-panel-general': panelGen,
+    'rs-prefs-panel-display': panelDisplay,
+    'rs-prefs-panel-alerts': panelAlerts,
     'rs-prefs-panel-voice': panelVoice,
     'rs-prefs-panel-auth': panelAuth,
     'rs-pref-tts-controls': ttsControls,
@@ -90,12 +106,24 @@ Deno.test('Preferences 3-tab switcher toggles panels and collapses TTS controls 
     prefs.voiceReplies = false;
     openPrefsDialog('general');
     assertStrictEqual(panelGen.hidden, false);
+    assertStrictEqual(panelDisplay.hidden, true);
+    assertStrictEqual(panelAlerts.hidden, true);
     assertStrictEqual(panelVoice.hidden, true);
     assertStrictEqual(panelAuth.hidden, true);
     assertStrictEqual(ttsControls.hidden, true);
 
-    selectPrefsTab('voice');
+    selectPrefsTab('display');
     assertStrictEqual(panelGen.hidden, true);
+    assertStrictEqual(panelDisplay.hidden, false);
+    assertStrictEqual(tabDisplay.getAttribute('aria-selected'), 'true');
+
+    selectPrefsTab('alerts');
+    assertStrictEqual(panelDisplay.hidden, true);
+    assertStrictEqual(panelAlerts.hidden, false);
+    assertStrictEqual(tabAlerts.getAttribute('aria-selected'), 'true');
+
+    selectPrefsTab('voice');
+    assertStrictEqual(panelAlerts.hidden, true);
     assertStrictEqual(panelVoice.hidden, false);
     assertStrictEqual(tabVoice.getAttribute('aria-selected'), 'true');
 

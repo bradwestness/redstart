@@ -26,8 +26,9 @@ struct HostSetupSheet: View {
                 }
                 pairingSection
                 hostEditorSection
-                notificationsAndVoiceSection
-                appearanceSection
+                displaySection
+                alertsSection
+                voiceSection
             }
             .navigationTitle("Hosts & Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -191,28 +192,8 @@ struct HostSetupSheet: View {
         }
     }
 
-    private var notificationsAndVoiceSection: some View {
-        Section("Notifications & Voice") {
-            Toggle(
-                "Local Notifications",
-                isOn: Binding(
-                    get: { store.notificationManager.isEnabled },
-                    set: { newVal in
-                        Task { await store.notificationManager.setEnabled(newVal) }
-                    }
-                )
-            )
-            if let notifErr = store.notificationManager.lastError, !notifErr.isEmpty {
-                Text(notifErr)
-                    .font(.caption2)
-                    .foregroundStyle(palette.errText)
-            }
-            Toggle("Spoken Agent Replies", isOn: $store.spokenRepliesEnabled)
-        }
-    }
-
-    private var appearanceSection: some View {
-        Section("Appearance & Typography") {
+    private var displaySection: some View {
+        Section("Display") {
             Picker("Theme", selection: $store.themePreference) {
                 ForEach(ThemePreference.allCases) { pref in
                     Text(pref.label).tag(pref)
@@ -228,6 +209,31 @@ struct HostSetupSheet: View {
                     Text(size.label).tag(size)
                 }
             }
+        }
+    }
+
+    private var alertsSection: some View {
+        Section("Alerts") {
+            Toggle(
+                "Local Notifications",
+                isOn: Binding(
+                    get: { store.notificationManager.isEnabled },
+                    set: { newVal in
+                        Task { await store.notificationManager.setEnabled(newVal) }
+                    }
+                )
+            )
+            if let notifErr = store.notificationManager.lastError, !notifErr.isEmpty {
+                Text(notifErr)
+                    .font(.caption2)
+                    .foregroundStyle(palette.errText)
+            }
+        }
+    }
+
+    private var voiceSection: some View {
+        Section("Voice") {
+            Toggle("Spoken Agent Replies", isOn: $store.spokenRepliesEnabled)
         }
     }
 

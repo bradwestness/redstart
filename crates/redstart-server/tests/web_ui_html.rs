@@ -336,32 +336,31 @@ fn maud_git_changes_partial_renders_semantic_icons_and_summary() {
 }
 
 #[test]
-fn prefs_three_tab_dialog_and_list_first_schedule_wizard_render() {
+fn prefs_five_tab_dialog_and_list_first_schedule_wizard_render() {
     let html = render_web_ui("devbox", "/tmp", "/acp").into_string();
     assert!(
         html.contains("rs-prefs-tabs"),
-        "Preferences dialog should render the 3-tab bar"
+        "Preferences dialog should render the 5-tab bar"
     );
     let doc = Html::parse_document(&html);
     assert_eq!(
         doc.select(&sel("#rs-prefs-tabs [data-prefs-tab]")).count(),
-        3,
-        "Preferences should expose General, Voice, and Auth tabs"
+        5,
+        "Preferences should expose General, Display, Alerts, Voice, and Auth tabs"
     );
+    for panel in ["general", "display", "alerts", "voice", "auth"] {
+        assert_eq!(
+            doc.select(&sel(&format!("#rs-prefs-panel-{panel}")))
+                .count(),
+            1,
+            "{panel} preferences panel should exist"
+        );
+    }
     assert_eq!(
-        doc.select(&sel("#rs-prefs-panel-general")).count(),
+        doc.select(&sel("#rs-prefs-panel-general #rs-pref-enter-send"))
+            .count(),
         1,
-        "General preferences panel should exist"
-    );
-    assert_eq!(
-        doc.select(&sel("#rs-prefs-panel-voice")).count(),
-        1,
-        "Voice preferences panel should exist"
-    );
-    assert_eq!(
-        doc.select(&sel("#rs-prefs-panel-auth")).count(),
-        1,
-        "Auth preferences panel should exist"
+        "General preferences should expose Send on Enter toggle"
     );
     assert_eq!(
         doc.select(&sel("#rs-prefs-panel-general #rs-pref-tips-enabled"))
@@ -374,6 +373,24 @@ fn prefs_three_tab_dialog_and_list_first_schedule_wizard_render() {
             .count(),
         1,
         "General preferences should expose Reset tips button"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-display #rs-theme-chips"))
+            .count(),
+        1,
+        "Display preferences should expose Appearance theme chips"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-alerts #rs-pref-notifications"))
+            .count(),
+        1,
+        "Alerts preferences should expose Browser Notifications toggle"
+    );
+    assert_eq!(
+        doc.select(&sel("#rs-prefs-panel-alerts #rs-pref-push-add-toggle"))
+            .count(),
+        1,
+        "Alerts preferences should expose Wake-Up Push Notifications controls"
     );
     assert_eq!(
         doc.select(&sel("#rs-sched-new-btn")).count(),
@@ -1818,14 +1835,14 @@ fn maud_web_ui_embeds_vendored_fonts_and_typography_preferences() {
 
     let font_opts: Vec<&str> = doc
         .select(&sel(
-            "#rs-prefs-panel-general #rs-pref-chat-font button[data-chat-font]",
+            "#rs-prefs-panel-display #rs-pref-chat-font button[data-chat-font]",
         ))
         .filter_map(|el| el.value().attr("data-chat-font"))
         .collect();
     assert_eq!(font_opts, vec!["sans", "serif", "mono"]);
     let default_font = doc
         .select(&sel(
-            "#rs-prefs-panel-general #rs-pref-chat-font button.active",
+            "#rs-prefs-panel-display #rs-pref-chat-font button.active",
         ))
         .next()
         .and_then(|el| el.value().attr("data-chat-font"));
@@ -1833,9 +1850,15 @@ fn maud_web_ui_embeds_vendored_fonts_and_typography_preferences() {
 
     let size_opts: Vec<&str> = doc
         .select(&sel(
-            "#rs-prefs-panel-general #rs-pref-chat-size button[data-chat-size]",
+            "#rs-prefs-panel-display #rs-pref-chat-size button[data-chat-size]",
         ))
         .filter_map(|el| el.value().attr("data-chat-size"))
         .collect();
     assert_eq!(size_opts, vec!["small", "medium", "large"]);
+
+    let css = web_assets::web_css_source();
+    assert!(
+        css.contains(r#"label.rs-pref-row:has([type="checkbox"], [type="radio"])"#),
+        "CSS must override Pico fit-content label width so switch rows stay full width"
+    );
 }

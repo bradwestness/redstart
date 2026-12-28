@@ -248,10 +248,18 @@ export function setVoiceRepliesEnabled(next: unknown): void {
   void pushFleetPrefs({ voice_replies: prefs.voiceReplies ? 'true' : 'false' });
 }
 
-export type PrefsTabId = 'general' | 'voice' | 'auth';
+export type PrefsTabId = 'general' | 'display' | 'alerts' | 'voice' | 'auth';
+
+const VALID_PREFS_TABS: ReadonlySet<string> = new Set<PrefsTabId>([
+  'general',
+  'display',
+  'alerts',
+  'voice',
+  'auth',
+]);
 
 export function selectPrefsTab(tab: PrefsTabId): void {
-  const normalized: PrefsTabId = tab === 'voice' || tab === 'auth' ? tab : 'general';
+  const normalized: PrefsTabId = VALID_PREFS_TABS.has(tab) ? tab : 'general';
   $('rs-prefs-tabs')?.querySelectorAll<HTMLElement>('[data-prefs-tab]').forEach((btn) => {
     const active = btn.dataset.prefsTab === normalized;
     btn.classList.toggle('active', active);
