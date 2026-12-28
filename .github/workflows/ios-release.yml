@@ -1,0 +1,279 @@
+name: Redstart iOS Release (App Store Connect)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      upload_to_app_store:
+        description: 'Upload signed .ipa to App Store Connect / TestFlight'
+        required: false
+        default: true
+        type: boolean
+      version_name:
+        description: 'Optional MARKETING_VERSION override (default: tag without leading v, or ios/project.yml)'
+        required: false
+        default: ''
+        type: string
+      build_number:
+        description: 'Optional positive integer CFBundleVersion override (default: run_number + 10)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-release:
+    name: Build, Sign & Upload iOS Release
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version and upload settings
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_UPLOAD: ${{ inputs.upload_to_app_store }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+
+          PROJECT_VERSION="$(python3 - <<'PY'
+          import re
+          with open("ios/project.yml", "r", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', text)
+          print(m.group(1) if m else "0.12.1")
+          PY
+          )"
+
+          if [[ -n "$INPUT_VERSION_NAME" ]]; then
+            VERSION_NAME="${INPUT_VERSION_NAME#v}"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            VERSION_NAME="${REF_NAME#v}"
+          else
+            VERSION_NAME="$PROJECT_VERSION"
+          fi
+
+          # Strip any pre-release suffix (e.g. 0.12.2-beta.1 -> 0.12.2) because Apple CFBundleShortVersionString
+          # strictly requires 1-3 dot-separated integers.
+          VERSION_NAME="${VERSION_NAME%%-*}"
+          if ! [[ "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::Resolved MARKETING_VERSION '$VERSION_NAME' is not a valid Apple version string (X.Y or X.Y.Z)."
+            exit 1
+          fi
+
+          if [[ -n "$INPUT_BUILD_NUMBER" ]]; then
+            BUILD_NUMBER="$INPUT_BUILD_NUMBER"
+          else
+            BUILD_NUMBER="$((RUN_NUMBER + 10))"
+          fi
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || (( BUILD_NUMBER <= 0 )); then
+            echo "::error::Resolved build_number '$BUILD_NUMBER' must be a positive integer."
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            UPLOAD="${INPUT_UPLOAD:-true}"
+          else
+            UPLOAD="true"
+          fi
+
+          {
+            echo "version_name=$VERSION_NAME"
+            echo "build_number=$BUILD_NUMBER"
+            echo "upload_to_app_store=$UPLOAD"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved iOS release: version=$VERSION_NAME build=$BUILD_NUMBER upload=$UPLOAD"
+
+      - name: Validate Apple signing and upload secrets
+        env:
+          UPLOAD: ${{ steps.meta.outputs.upload_to_app_store }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_ASC_API_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_API_KEY_P8_BASE64 }}
+          APPLE_ASC_API_KEY_ID: ${{ secrets.APPLE_ASC_API_KEY_ID }}
+          APPLE_ASC_API_ISSUER_ID: ${{ secrets.APPLE_ASC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in APPLE_TEAM_ID APPLE_DIST_CERT_P12_BASE64 APPLE_DIST_CERT_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64; do
+            if [[ -z "${!var:-}" ]]; then
+              missing+=("$var")
+            fi
+          done
+          if [[ "$UPLOAD" == "true" ]]; then
+            for var in APPLE_ASC_API_KEY_P8_BASE64 APPLE_ASC_API_KEY_ID APPLE_ASC_API_ISSUER_ID; do
+              if [[ -z "${!var:-}" ]]; then
+                missing+=("$var")
+              fi
+            done
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Select newest Xcode 16+ toolchain
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install Rust toolchain (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-release
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Install signing certificate and provisioning profile
+        id: signing
+        env:
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_ASC_API_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_API_KEY_P8_BASE64 }}
+          APPLE_ASC_API_KEY_ID: ${{ secrets.APPLE_ASC_API_KEY_ID }}
+          UPLOAD: ${{ steps.meta.outputs.upload_to_app_store }}
+        run: |
+          set -euo pipefail
+
+          CERT_PATH="$RUNNER_TEMP/redstart-dist.p12"
+          PROFILE_PATH="$RUNNER_TEMP/redstart.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/redstart-profile.plist"
+          KEYCHAIN_PATH="$RUNNER_TEMP/redstart-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          python3 - <<'PY'
+          import base64, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "redstart-dist.p12"), "wb") as f:
+              f.write(base64.b64decode(os.environ["APPLE_DIST_CERT_P12_BASE64"]))
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "redstart.mobileprovision"), "wb") as f:
+              f.write(base64.b64decode(os.environ["APPLE_PROVISIONING_PROFILE_BASE64"]))
+          PY
+          chmod 600 "$CERT_PATH" "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          # Prepend our ephemeral keychain while keeping system/login keychains accessible.
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%\"}"
+            kc="${kc#\"}"
+            [[ -n "$kc" ]] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")"
+          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")"
+          echo "Installed provisioning profile: name='$PROFILE_NAME' uuid='$PROFILE_UUID'"
+
+          for dir in \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+            "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$PROFILE_PATH" "$dir/${PROFILE_UUID}.mobileprovision"
+          done
+
+          if [[ "$UPLOAD" == "true" ]]; then
+            ASC_DIR="$HOME/.appstoreconnect/private_keys"
+            mkdir -p "$ASC_DIR"
+            chmod 700 "$ASC_DIR"
+            python3 -c 'import base64, os; p = os.path.join(os.environ["HOME"], ".appstoreconnect", "private_keys", "AuthKey_" + os.environ["APPLE_ASC_API_KEY_ID"].strip() + ".p8"); open(p, "wb").write(base64.b64decode(os.environ["APPLE_ASC_API_KEY_P8_BASE64"])); os.chmod(p, 0o600)'
+          fi
+
+          {
+            echo "profile_name=$PROFILE_NAME"
+            echo "profile_uuid=$PROFILE_UUID"
+            echo "keychain_path=$KEYCHAIN_PATH"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Archive, export signed IPA, and upload to App Store Connect
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ASC_API_KEY_ID: ${{ secrets.APPLE_ASC_API_KEY_ID }}
+          APPLE_ASC_API_ISSUER_ID: ${{ secrets.APPLE_ASC_API_ISSUER_ID }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          UPLOAD: ${{ steps.meta.outputs.upload_to_app_store }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --team "$APPLE_TEAM_ID"
+            --profile "$PROFILE_NAME"
+            --version "$VERSION_NAME"
+            --build-number "$BUILD_NUMBER"
+            --device-only
+          )
+          if [[ "$UPLOAD" == "true" ]]; then
+            ARGS+=(
+              --upload
+              --asc-key-id "$APPLE_ASC_API_KEY_ID"
+              --asc-issuer-id "$APPLE_ASC_API_ISSUER_ID"
+            )
+          else
+            ARGS+=(--export)
+          fi
+          ./scripts/archive-ios.sh "${ARGS[@]}"
+
+      - name: Record iOS release summary
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          UPLOAD: ${{ steps.meta.outputs.upload_to_app_store }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+        run: |
+          {
+            echo "### Redstart iOS Release"
+            echo ""
+            echo "- **Version:** \`$VERSION_NAME\` (build \`$BUILD_NUMBER\`)"
+            echo "- **Provisioning Profile:** \`$PROFILE_NAME\`"
+            echo "- **Uploaded to App Store Connect:** \`$UPLOAD\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up ephemeral signing credentials
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/redstart-dist.p12" "$RUNNER_TEMP/redstart.mobileprovision" "$RUNNER_TEMP/redstart-profile.plist"
+          rm -rf "$HOME/.appstoreconnect/private_keys"
+          if [[ -n "${PROFILE_UUID:-}" ]]; then
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision" \
+                  "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi

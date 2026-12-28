@@ -25,17 +25,17 @@ This guide covers signing, archiving, uploading to **TestFlight**, and submittin
 
 ## 2. Archive & Upload from macOS
 
-### Option A: CLI Archive + Xcode Organizer (Recommended for first release)
+### Option A: CLI Archive + Xcode Organizer (Manual App Store Profile)
 
-On macOS with Xcode 16+, `xcodegen` (`brew install xcodegen`), and Rust installed:
+On macOS with Xcode 16+, `xcodegen` (`brew install xcodegen`), and Rust installed (after installing your `Redstart App Store` distribution profile via **Xcode → Settings → Accounts → Download Manual Profiles**):
 
 ```bash
-./scripts/archive-ios.sh --team YOUR_TEAM_ID --build-number 1 --open
+./scripts/archive-ios.sh --team YOUR_TEAM_ID --profile "Redstart App Store" --build-number 1 --device-only --open
 ```
 
 This script:
-1. Compiles `RedstartCoreFFI.xcframework` in Release mode for `aarch64-apple-ios` + simulator (`./scripts/build-ios-core.sh`).
-2. Regenerates `ios/Redstart.xcodeproj` from `ios/project.yml` (bundling `PrivacyInfo.xcprivacy`, `AppIcon`, fonts, and `Info.plist`).
+1. Compiles `RedstartCoreFFI.xcframework` in Release mode for `aarch64-apple-ios` (`./scripts/build-ios-core.sh --device-only`).
+2. Regenerates `ios/Redstart.xcodeproj` from `ios/project.yml` (bundling `PrivacyInfo.xcprivacy`, `AppIcon`, fonts, and `Info.plist`, with manual signing scoped strictly to the `Redstart` app target so `RedstartCore` SwiftPM targets stay untouched).
 3. Runs `xcodebuild archive` (`Release`, `generic/platform=iOS`) to `ios/build/Redstart.xcarchive`.
 4. Opens the archive in **Xcode Organizer**, where you can click **Validate App** → **Distribute App** → **App Store Connect → Upload**.
 
@@ -47,7 +47,9 @@ This script:
 ```bash
 ./scripts/archive-ios.sh \
   --team YOUR_TEAM_ID \
-  --build-number 1 \
+  --profile "Redstart App Store" \
+  --build-number 2 \
+  --device-only \
   --upload \
   --asc-key-path ~/Downloads/AuthKey_XXXX.p8 \
   --asc-key-id XXXX \
@@ -55,6 +57,22 @@ This script:
 ```
 
 > Increment `--build-number` (or `CURRENT_PROJECT_VERSION` in `ios/project.yml`) for every upload sharing the same `MARKETING_VERSION`.
+
+### Option C: Automated GitHub Actions Releases (`.github/workflows/ios-release.yml`)
+
+[`.github/workflows/ios-release.yml`](../.github/workflows/ios-release.yml) automatically builds `RedstartCoreFFI.xcframework` (`--device-only`), imports the distribution certificate & provisioning profile into an ephemeral macOS keychain, archives & exports a signed `.ipa`, and uploads it to **App Store Connect / TestFlight** on every `v*` tag push (or on demand via **Actions → Redstart iOS Release (App Store Connect) → Run workflow**).
+
+Configure these 7 repository secrets once under **Settings → Secrets and variables → Actions** (or via `gh secret set`):
+
+| Secret Name | Purpose |
+|---|---|
+| `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
+| `APPLE_DIST_CERT_P12_BASE64` | Base64-encoded Apple Distribution `.p12` exported from Keychain Access |
+| `APPLE_DIST_CERT_PASSWORD` | Export password for the `.p12` certificate |
+| `APPLE_PROVISIONING_PROFILE_BASE64` | Base64-encoded App Store Connect `.mobileprovision` profile |
+| `APPLE_ASC_API_KEY_P8_BASE64` | Base64-encoded App Store Connect API `AuthKey_<ID>.p8` private key (`App Manager` role) |
+| `APPLE_ASC_API_KEY_ID` | 10-character App Store Connect API Key ID |
+| `APPLE_ASC_API_ISSUER_ID` | App Store Connect API Issuer UUID |
 
 ---
 
