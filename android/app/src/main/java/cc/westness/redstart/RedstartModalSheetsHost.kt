@@ -201,6 +201,7 @@ private fun WorkspaceSheetHost(
         gitHistoryPath = state.gitHistoryPath,
         gitHistoryIncludeCheckpoints = state.gitHistoryIncludeCheckpoints,
         files = state.workspaceFiles,
+        nestedFiles = state.workspaceNestedFiles,
         fileQuery = state.workspaceFileQuery,
         hostStats = state.hostStats,
         workspaceDiagnostics = state.workspaceDiagnostics,

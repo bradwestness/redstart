@@ -7,8 +7,9 @@ use crate::http_client::{
     percent_encode,
 };
 use crate::workspace_api_models::{
-    CoreCommitDetail, CoreCommitFileStat, CoreDirectoryEntry, CoreDirectoryList, CoreFilePreview,
-    CoreGitFileChange, CoreGitGraphCommit, CoreGitHistory, CoreGitStatus,
+    CoreCommitDetail, CoreCommitFileStat, CoreDirectoryEntry, CoreDirectoryList,
+    CoreFileNestingGroup, CoreFilePreview, CoreGitFileChange, CoreGitGraphCommit, CoreGitHistory,
+    CoreGitStatus, CoreWorkspaceFiles,
 };
 use crate::workspace_api_parse::{
     opt_bool, opt_i32, opt_i64, opt_non_blank, opt_str_or, parse_edges, parse_i32_list,
@@ -46,6 +47,7 @@ pub fn core_fetch_git_status(
                         added: opt_i32(o, "added", 0),
                         removed: opt_i32(o, "removed", 0),
                         binary: opt_bool(o, "binary", false),
+                        generated: opt_bool(o, "generated", false),
                         old_path: opt_non_blank(o, "old_path"),
                         index_status: opt_non_blank(o, "index_status"),
                         worktree_status: opt_non_blank(o, "worktree_status"),
@@ -279,15 +281,15 @@ pub fn core_fetch_git_diff(
     })
 }
 
-/// Fetches `/workspace/files` file search results.
+/// Fetches `/workspace/files` file search results along with optional VS Code file-nesting groups.
 #[uniffi::export]
 #[must_use]
-pub fn core_fetch_files(
+pub fn core_fetch_workspace_files(
     ws_url: &str,
     token: Option<String>,
     cwd: &str,
     query: &str,
-) -> Option<Vec<String>> {
+) -> Option<CoreWorkspaceFiles> {
     let mut qs = format!("cwd={}", percent_encode(cwd));
     let q = query.trim();
     if !q.is_empty() {
@@ -302,7 +304,52 @@ pub fn core_fetch_files(
         DEFAULT_READ_TIMEOUT_MS,
     )?;
     let obj: Value = serde_json::from_str(&raw).ok()?;
-    Some(parse_string_list(&obj, "files"))
+    let files = parse_string_list(&obj, "files");
+    let truncated = opt_bool(&obj, "truncated", false);
+    let mut nested_children = obj
+        .get("nested_children")
+        .and_then(Value::as_object)
+        .map_or_default(|map| {
+            map.iter()
+                .filter_map(|(parent, val)| {
+                    if parent.trim().is_empty() {
+                        return None;
+                    }
+                    let children: Vec<String> = val
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if children.is_empty() {
+                        return None;
+                    }
+                    Some(CoreFileNestingGroup {
+                        parent: parent.clone(),
+                        children,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+    nested_children.sort_by(|a, b| a.parent.cmp(&b.parent));
+    Some(CoreWorkspaceFiles {
+        files,
+        truncated,
+        nested_children,
+    })
+}
+
+/// Fetches `/workspace/files` file search results.
+#[uniffi::export]
+#[must_use]
+pub fn core_fetch_files(
+    ws_url: &str,
+    token: Option<String>,
+    cwd: &str,
+    query: &str,
+) -> Option<Vec<String>> {
+    core_fetch_workspace_files(ws_url, token, cwd, query).map(|res| res.files)
 }
 
 /// Fetches `/workspace/file` (and `/workspace/raw` for raster images).

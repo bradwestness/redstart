@@ -14,6 +14,8 @@ use crate::highlight_dialects::{
 pub use crate::highlight_diff::highlight_unified_diff;
 use crate::highlight_diff::looks_like_unified_diff;
 use crate::highlight_folds::compute_source_folds;
+use crate::highlight_terrane::tokenize_terrane_line;
+use crate::highlight_terrane_spec::{TerraneSpecFence, tokenize_terrane_spec_line};
 
 /// Maximum input source bytes accepted for semantic syntax highlighting (256 KiB).
 pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
@@ -277,6 +279,7 @@ pub fn highlight_source(
     let resolved = resolve_syntax(&SYNTAX_SET, language_hint, path_hint, code);
     let mut state = ParseState::new(resolved.syntax);
     let mut scope_stack = ScopeStack::new();
+    let mut spec_fence = TerraneSpecFence::None;
     let raw_lines: Vec<&str> = code
         .split('\n')
         .take(MAX_HIGHLIGHT_LINES)
@@ -284,7 +287,13 @@ pub fn highlight_source(
         .collect();
     let mut lines = Vec::with_capacity(raw_lines.len());
     for &line in &raw_lines {
-        let spans = tokenize_line_with_state(line, &mut state, &mut scope_stack, resolved.dialect);
+        let spans = tokenize_line_with_state(
+            line,
+            &mut state,
+            &mut scope_stack,
+            resolved.dialect,
+            &mut spec_fence,
+        );
         lines.push(spans);
     }
     let folds = compute_source_folds(resolved.display_name, &raw_lines, &lines);
@@ -301,12 +310,16 @@ pub(crate) fn tokenize_line_with_state(
     state: &mut ParseState,
     scope_stack: &mut ScopeStack,
     dialect: DialectEnrichment,
+    spec_fence: &mut TerraneSpecFence,
 ) -> Vec<[u32; 3]> {
     if line.is_empty() || line.len() > MAX_LINE_TOKENIZE_BYTES {
         return Vec::new();
     }
-    if dialect == DialectEnrichment::Toml {
-        return tokenize_toml_line(line);
+    match dialect {
+        DialectEnrichment::Toml => return tokenize_toml_line(line),
+        DialectEnrichment::Terrane => return tokenize_terrane_line(line),
+        DialectEnrichment::TerraneSpec => return tokenize_terrane_spec_line(line, spec_fence),
+        DialectEnrichment::None | DialectEnrichment::Kotlin | DialectEnrichment::TypeScript => {}
     }
     let with_nl = format!("{line}\n");
     let Ok(ops) = state.parse_line(&with_nl, &SYNTAX_SET) else {

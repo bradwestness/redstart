@@ -45,7 +45,7 @@ internal class GitChangesTabState(
     var filterQuery by mutableStateOf("")
     val treeView: Boolean
         get() = treeViewState.value
-    var collapsedSections by mutableStateOf(emptySet<String>())
+    var collapsedSections by mutableStateOf(setOf("generated"))
     var collapsedTreeDirs by mutableStateOf(emptySet<String>())
 
     fun toggleTreeView() {
@@ -261,13 +261,17 @@ internal fun GitChangesTab(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
         } else {
+            val primaryFiles = displayStatus.files.filterNot { it.generated }
+            val generatedCount = displayStatus.files.size - primaryFiles.size
+            val summaryFiles = if (primaryFiles.isNotEmpty()) primaryFiles else displayStatus.files
             GitChangesSummaryBar(
-                fileCount = displayStatus.files.size,
-                totalAdded = displayStatus.files.sumOf { it.added },
-                totalRemoved = displayStatus.files.sumOf { it.removed },
+                fileCount = primaryFiles.size,
+                totalAdded = summaryFiles.sumOf { it.added },
+                totalRemoved = summaryFiles.sumOf { it.removed },
                 addColor = addColor,
                 delColor = delColor,
                 workspaceDiagnostics = workspaceDiagnostics,
+                generatedCount = generatedCount,
             )
             GitChangesFilterToolbar(
                 query = filterQuery,
@@ -286,6 +290,7 @@ internal fun GitChangesTab(
                 )
             } else {
                 val sections = remember(filtered) { groupGitChangeSections(filtered) }
+                val hasGeneratedSection = remember(sections) { sections.any { it.key == "generated" } }
                 val isFiltering = filterQuery.isNotBlank()
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     sections.forEach { section ->
@@ -310,10 +315,16 @@ internal fun GitChangesTab(
                                     actionLabel = bulkLabel,
                                     onActionClick = gitActionsHost?.let { host ->
                                         {
-                                            if (sectionAllStaged) {
-                                                runGitOp { host.api.unstage(host.wsUrl, host.token, host.cwd, emptyList(), true) }
+                                            val scopedPaths = if (hasGeneratedSection) {
+                                                section.files.map { it.path }.distinct()
                                             } else {
-                                                runGitOp { host.api.stage(host.wsUrl, host.token, host.cwd, emptyList(), true) }
+                                                emptyList()
+                                            }
+                                            val applyAll = scopedPaths.isEmpty()
+                                            if (sectionAllStaged) {
+                                                runGitOp { host.api.unstage(host.wsUrl, host.token, host.cwd, scopedPaths, applyAll) }
+                                            } else {
+                                                runGitOp { host.api.stage(host.wsUrl, host.token, host.cwd, scopedPaths, applyAll) }
                                             }
                                         }
                                     },

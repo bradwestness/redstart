@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Terrane Syntax Highlighting, Folding & LSP Support (`redstart-protocol`, `redstart-server`, iOS):**
+  - Added pure-Rust syntax highlighting and code folding for Terrane S-expression IR (`.trn`) and VerifiedMark boundary specifications (`.trn.v.md`, including embedded ```` ```trn ```` / ```` ```terrane ```` fenced blocks) across file previews and unified diffs ([highlight_terrane.rs](crates/redstart-server/src/highlight_terrane.rs), [highlight_terrane_spec.rs](crates/redstart-server/src/highlight_terrane_spec.rs), [highlight_dialects.rs](crates/redstart-server/src/highlight_dialects.rs), [highlight_folds_lang.rs](crates/redstart-server/src/highlight_folds_lang.rs)).
+  - Added pooled `terrane lsp` language server support (`REDSTART_LSP_TERRANE`, `PATH`, `.terrane/bootstrap/bin/terrane`, `~/.terrane/current/bin/terrane`) with compound `.trn.v.md` (`terrane-spec`) + `.trn` (`terrane`) language detection and `_plate.trn.v.md` workspace inference ([lsp/mod.rs](crates/redstart-protocol/src/lsp/mod.rs), [lsp_catalog.rs](crates/redstart-server/src/lsp_catalog.rs)).
+- **`linguist-generated` Support in Changed Files Across All Platforms (`redstart-server`, `redstart-core`, Web UI, Android, iOS):**
+  - Evaluated `.gitattributes` `linguist-generated` attributes via `git check-attr --stdin -z linguist-generated` on `/workspace/git` and `/partials/git-changes` ([git_status.rs](crates/redstart-server/src/git_status.rs), [git_status_parse.rs](crates/redstart-server/src/git_status_parse.rs), [web_git_changes.rs](crates/redstart-server/src/web_git_changes.rs)).
+  - Collapsed generated files into a dedicated **Generated** section by default (auto-expanding on search, keeping primary diff summary focused with `(N generated)` note, `GEN` pills, and scoped bulk stage/unstage) across Web UI, Android, and iOS ([changes_panel.ts](crates/redstart-server/assets/ts/changes_panel.ts), [GitChangesTree.kt](android/app/src/main/java/cc/westness/redstart/GitChangesTree.kt), [GitChangesTab.kt](android/app/src/main/java/cc/westness/redstart/GitChangesTab.kt), [WorkspaceGitModels.swift](ios/Redstart/Sources/Models/WorkspaceGitModels.swift), [WorkspaceChangesTab.swift](ios/Redstart/Sources/Views/WorkspaceChangesTab.swift)).
+- **VS Code File Nesting (`explorer.fileNesting.*`) in File Tree Across All Platforms (`redstart-server`, `redstart-core`, Web UI, Android, iOS):**
+  - Parsed JSONC `.vscode/settings.json` `explorer.fileNesting.enabled` and `explorer.fileNesting.patterns` (`${capture}`, `${basename}`, `${extname}`, `${dirname}`) on `/workspace/files` to emit deterministic single-directory `nested_children` groups ([workspace_file_nesting.rs](crates/redstart-server/src/workspace_file_nesting.rs), [workspace_api.rs](crates/redstart-core/src/workspace_api.rs)).
+  - Rendered collapsible nested child files directly beneath their parent file rows (collapsed by default, chevron-toggled without opening the parent preview, auto-expanded while filtering) across Web UI, Android, and iOS ([git_visuals.ts](crates/redstart-server/assets/ts/git_visuals.ts), [inspector_files.ts](crates/redstart-server/assets/ts/inspector_files.ts), [WorkspaceFileTree.kt](android/app/src/main/java/cc/westness/redstart/WorkspaceFileTree.kt), [WorkspaceFileNesting.swift](ios/Redstart/Sources/Models/WorkspaceFileNesting.swift), [WorkspaceFilesTab.swift](ios/Redstart/Sources/Views/WorkspaceFilesTab.swift)).
+
 ## [0.11.2] - 2026-12-27
 
 ### Changed

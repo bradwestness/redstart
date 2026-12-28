@@ -14,6 +14,7 @@ final class WorkspaceGitTests: XCTestCase {
                 added: 4,
                 removed: 1,
                 binary: false,
+                generated: false,
                 oldPath: nil,
                 indexStatus: "M",
                 worktreeStatus: nil
@@ -25,6 +26,7 @@ final class WorkspaceGitTests: XCTestCase {
                 added: 10,
                 removed: 2,
                 binary: false,
+                generated: false,
                 oldPath: nil,
                 indexStatus: "M",
                 worktreeStatus: "M"
@@ -36,6 +38,7 @@ final class WorkspaceGitTests: XCTestCase {
                 added: 2,
                 removed: 0,
                 binary: false,
+                generated: false,
                 oldPath: nil,
                 indexStatus: nil,
                 worktreeStatus: "M"
@@ -47,9 +50,22 @@ final class WorkspaceGitTests: XCTestCase {
                 added: 0,
                 removed: 0,
                 binary: false,
+                generated: false,
                 oldPath: nil,
                 indexStatus: nil,
                 worktreeStatus: "?"
+            ),
+            CoreGitFileChange(
+                path: "plates/std/.trn/math.trn",
+                status: "M",
+                staged: false,
+                added: 24,
+                removed: 6,
+                binary: false,
+                generated: true,
+                oldPath: nil,
+                indexStatus: nil,
+                worktreeStatus: "M"
             ),
         ]
 
@@ -57,8 +73,12 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(buckets.staged.map(\.file.path), ["src/staged_only.rs", "src/partial.rs"])
         XCTAssertEqual(buckets.unstaged.map(\.file.path), ["src/partial.rs", "src/unstaged.rs"])
         XCTAssertEqual(buckets.untracked.map(\.file.path), ["docs/new.md"])
-        XCTAssertEqual(buckets.totalUniqueFiles, 4)
+        XCTAssertEqual(buckets.generated.map(\.file.path), ["plates/std/.trn/math.trn"])
+        XCTAssertEqual(buckets.totalUniqueFiles, 5)
         XCTAssertFalse(buckets.isEmpty)
+        XCTAssertFalse(buckets.allGeneratedStaged)
+        XCTAssertEqual(buckets.generated.first?.canStage, true)
+        XCTAssertEqual(buckets.generated.first?.canDiscard, true)
 
         // Partially staged file produces distinct stable IDs across Staged and Unstaged sections.
         let stagedPartial = buckets.staged.first { $0.file.path == "src/partial.rs" }
@@ -220,6 +240,40 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(WorkspaceFormatters.effectiveCwd(""), ".")
         XCTAssertEqual(WorkspaceFormatters.effectiveCwd("   \n "), ".")
         XCTAssertEqual(WorkspaceFormatters.effectiveCwd(" /repo/a "), "/repo/a")
+        XCTAssertEqual(
+            WorkspaceFormatters.fileIconName(for: "plates/std/.trn/core.trn"),
+            "chevron.left.forwardslash.chevron.right"
+        )
+    }
+
+    func testWorkspaceFileNestingGroupsAndExpandsSiblingChildren() {
+        let files = ["src/App.cs.v.md", "src/App.g.cs", "src/App.Extra.g.cs", "README.md"]
+        let groups = [
+            CoreFileNestingGroup(parent: "src/App.cs.v.md", children: ["src/App.g.cs", "src/App.Extra.g.cs"]),
+        ]
+
+        let collapsed = WorkspaceFileNesting.flatten(
+            files: files,
+            nestedGroups: groups,
+            expandedParents: [],
+            expandAll: false
+        )
+        XCTAssertEqual(collapsed.map(\.path), ["src/App.cs.v.md", "README.md"])
+        XCTAssertEqual(collapsed.first?.nestedCount, 2)
+        XCTAssertEqual(collapsed.first?.isNestedExpanded, false)
+
+        let expanded = WorkspaceFileNesting.flatten(
+            files: files,
+            nestedGroups: groups,
+            expandedParents: ["src/App.cs.v.md"],
+            expandAll: false
+        )
+        XCTAssertEqual(
+            expanded.map(\.path),
+            ["src/App.cs.v.md", "src/App.Extra.g.cs", "src/App.g.cs", "README.md"]
+        )
+        XCTAssertEqual(expanded[1].isNestedChild, true)
+        XCTAssertEqual(expanded[2].isNestedChild, true)
     }
 
     func testGitPushPlanHonorsConfiguredUpstreamAndSetsUpstreamWhenMissing() {

@@ -73,4 +73,83 @@ class WorkspaceFileTreeTest {
         assertEquals(2, utilRow.depth)
         assertEquals("M", utilRow.gitStatus)
     }
+
+    @Test
+    fun nestsSiblingFilesUnderParentAndExpandsOnDemandOrSearch() {
+        val tree = WorkspaceFileTree.build(
+            paths = listOf(
+                "src/App.cs.v.md",
+                "src/App.g.cs",
+                "src/App.Extra.g.cs",
+                "README.md",
+            ),
+            nestedChildren = mapOf(
+                "src/App.cs.v.md" to listOf("src/App.g.cs", "src/App.Extra.g.cs"),
+            ),
+        )
+        assertEquals(4, tree.fileCount)
+        val srcDir = tree.dirs.single()
+        assertEquals(3, srcDir.fileCount)
+        assertEquals(1, srcDir.files.size)
+        assertEquals("src/App.cs.v.md", srcDir.files.single().path)
+        assertEquals(
+            listOf("src/App.Extra.g.cs", "src/App.g.cs"),
+            srcDir.files.single().nested.map { it.path },
+        )
+
+        val collapsed = WorkspaceFileTree.flatten(
+            root = tree,
+            expandedDirs = setOf("src"),
+            expandAll = false,
+            expandedNestedFiles = emptySet(),
+        )
+        val collapsedFiles = collapsed.filterIsInstance<FlattenedTreeRow.FileRow>()
+        assertEquals(listOf("src/App.cs.v.md", "README.md"), collapsedFiles.map { it.path })
+        assertTrue(collapsedFiles.first().hasNestedChildren)
+        assertEquals(2, collapsedFiles.first().nestedCount)
+        assertFalse(collapsedFiles.first().isNestedExpanded)
+
+        val expanded = WorkspaceFileTree.flatten(
+            root = tree,
+            expandedDirs = setOf("src"),
+            expandAll = false,
+            expandedNestedFiles = setOf("src/App.cs.v.md"),
+        )
+        val expandedFiles = expanded.filterIsInstance<FlattenedTreeRow.FileRow>()
+        assertEquals(
+            listOf("src/App.cs.v.md", "src/App.Extra.g.cs", "src/App.g.cs", "README.md"),
+            expandedFiles.map { it.path },
+        )
+        assertTrue(expandedFiles[0].isNestedExpanded)
+        assertTrue(expandedFiles[1].isNestedChild)
+        assertEquals(2, expandedFiles[1].depth)
+    }
+
+    @Test
+    fun groupsLinguistGeneratedFilesIntoDedicatedGeneratedSection() {
+        val sections = groupGitChangeSections(
+            listOf(
+                GitFileChangeUi(
+                    path = "plates/std/math.trn.v.md",
+                    status = "M",
+                    staged = false,
+                    added = 5,
+                    removed = 1,
+                    generated = false,
+                ),
+                GitFileChangeUi(
+                    path = "plates/std/.trn/math.trn",
+                    status = "M",
+                    staged = false,
+                    added = 12,
+                    removed = 4,
+                    generated = true,
+                ),
+            ),
+        )
+        assertEquals(listOf("all", "generated"), sections.map { it.key })
+        assertEquals(listOf("plates/std/math.trn.v.md"), sections[0].files.map { it.path })
+        assertEquals(listOf("plates/std/.trn/math.trn"), sections[1].files.map { it.path })
+        assertTrue("generated" in GitChangesTabState().collapsedSections)
+    }
 }

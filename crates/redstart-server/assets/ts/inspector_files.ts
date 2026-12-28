@@ -6,6 +6,7 @@ import {
   classifyGitStatus,
   collectDirPaths,
   renderGitFileIconHtml,
+  type TreeFile,
   type TreeNode,
 } from '@rs/git_visuals';
 import { state } from '@rs/state';
@@ -18,11 +19,23 @@ export const extractFilesArray = (res: unknown): string[] | null =>
     ? res.files.filter((f): f is string => typeof f === 'string')
     : null;
 
+export function extractNestedChildrenMap(res: unknown): Record<string, string[]> {
+  if (!isRecord(res) || !isRecord(res.nested_children)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [parent, raw] of Object.entries(res.nested_children)) {
+    if (!parent || !Array.isArray(raw)) continue;
+    const children = raw.filter((c): c is string => typeof c === 'string' && c.length > 0);
+    if (children.length > 0) out[parent] = children;
+  }
+  return out;
+}
+
 export function filesPanelSignature(): string {
   const first = state.wsFiles[0] || '';
   const last = state.wsFiles[state.wsFiles.length - 1] || '';
+  const nestedCount = Object.keys(state.wsNestedChildren || {}).length;
   const git = state.gitStatus?.files?.map((f) => `${f.path}:${f.status}`).join('|') || '';
-  return `files:${state.cwd}:${state.wsFiles.length}:${first}:${last}:${git}`;
+  return `files:${state.cwd}:${state.wsFiles.length}:${nestedCount}:${first}:${last}:${git}`;
 }
 
 function buildGitFileMaps(): { gitMap: Map<string, string>; dirtyDirs: Set<string> } {
@@ -76,16 +89,21 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     return q ? state.wsFiles.filter((f) => f.toLowerCase().includes(q)) : state.wsFiles;
   };
   let currentFiles: string[] = [];
+  let currentNested: Record<string, string[]> = state.wsNestedChildren || {};
 
-  const renderTree = (files: string[]): void => {
+  const renderTree = (
+    files: string[],
+    nestedMap: Record<string, string[]> = state.wsNestedChildren || {},
+  ): void => {
     currentFiles = files;
+    currentNested = nestedMap;
     listWrap.innerHTML = '';
     if (!files.length) {
       toggleAllBtn.hidden = true;
       listWrap.innerHTML = '<div class="rs-muted">No matching files.</div>';
       return;
     }
-    const tree = buildFileTree(files);
+    const tree = buildFileTree(files, nestedMap);
     const allDirs = collectDirPaths(tree);
     const isSearching = Boolean((state.wsFileQuery || '').trim());
     const anyExpanded = allDirs.some((p) => state.wsExpandedDirs.has(p));
@@ -96,14 +114,71 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     toggleAllBtn.onclick = () => {
       if (anyExpanded) state.wsExpandedDirs.clear();
       else for (const p of allDirs) state.wsExpandedDirs.add(p);
-      renderTree(currentFiles);
+      renderTree(currentFiles, currentNested);
     };
-    const appendNode = (dirNode: TreeNode, depth: number): void => {
-      const guides = depth > 0
+    const guidesFor = (depth: number): string =>
+      depth > 0
         ? `<span class="rs-tree-guides" aria-hidden="true">${
           '<span class="rs-tree-guide"></span>'.repeat(depth)
         }</span>`
         : '';
+    const appendFileRow = (f: TreeFile, depth: number, isNestedChild: boolean): void => {
+      const st = gitMap.get(f.path);
+      const kind = classifyGitStatus(st);
+      const iconHtml = renderGitFileIconHtml(st, 14);
+      const safe = escapeHtml(f.name);
+      const hasNested = Boolean(f.nested?.length);
+      const nestedExp = hasNested && (isSearching || state.wsExpandedNestedFiles.has(f.path));
+      const rowCls = [
+        'rs-tree-row',
+        'rs-tree-file',
+        kind === 'del' ? 'is-deleted' : '',
+        isNestedChild ? 'rs-tree-nested-child' : '',
+        hasNested ? 'rs-tree-nested-parent' : '',
+      ].filter(Boolean).join(' ');
+      const chevHtml = hasNested
+        ? `<button type="button" class="rs-tree-chev rs-tree-nest-btn" data-nest-toggle="${
+          escapeHtml(f.path)
+        }" aria-expanded="${nestedExp ? 'true' : 'false'}" title="${
+          nestedExp ? 'Collapse nested files' : 'Expand nested files'
+        }" aria-label="${nestedExp ? 'Collapse' : 'Expand'} nested files for ${safe}">${
+          lucideSvg(nestedExp ? 'chevronDown' : 'chevronRight', 13)
+        }</button>`
+        : '<span class="rs-tree-chev"></span>';
+      const nestCountHtml = hasNested
+        ? `<span class="rs-tree-count">${f.nested!.length}</span>`
+        : '';
+      const dlBtnHtml = kind === 'del'
+        ? ''
+        : `<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" ` +
+          `title="Download ${safe}" aria-label="Download ${safe}">${dlIcon}</button>`;
+      const html = `${guidesFor(depth)}${chevHtml}` +
+        `<span class="rs-tree-icon">${iconHtml}</span><span class="rs-tree-label">${safe}</span>` +
+        `${nestCountHtml}${dlBtnHtml}`;
+      const row = makeTreeRow(rowCls, f.path, html);
+      const nestBtn = row.querySelector<HTMLButtonElement>('.rs-tree-nest-btn');
+      if (nestBtn) {
+        nestBtn.onclick = (ev: MouseEvent) => {
+          ev.stopPropagation();
+          if (state.wsExpandedNestedFiles.has(f.path)) state.wsExpandedNestedFiles.delete(f.path);
+          else state.wsExpandedNestedFiles.add(f.path);
+          renderTree(currentFiles, currentNested);
+        };
+      }
+      const dlBtn = row.querySelector<HTMLButtonElement>('.rs-tree-dl-btn');
+      if (dlBtn) {
+        dlBtn.onclick = (
+          ev: MouseEvent,
+        ) => (ev.stopPropagation(), void downloadWorkspaceFile(f.path));
+      }
+      row.onclick = () => void (kind === 'del' ? previewDiff(f.path) : previewFile(f.path));
+      listWrap.appendChild(row);
+      if (nestedExp && f.nested) {
+        for (const child of f.nested) appendFileRow(child, depth + 1, true);
+      }
+    };
+    const appendNode = (dirNode: TreeNode, depth: number): void => {
+      const guides = guidesFor(depth);
       for (const d of dirNode.dirs) {
         const exp = isSearching || state.wsExpandedDirs.has(d.path);
         const dot = dirtyDirs.has(d.path)
@@ -119,36 +194,12 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
         row.onclick = () => {
           if (state.wsExpandedDirs.has(d.path)) state.wsExpandedDirs.delete(d.path);
           else state.wsExpandedDirs.add(d.path);
-          renderTree(currentFiles);
+          renderTree(currentFiles, currentNested);
         };
         listWrap.appendChild(row);
         if (exp) appendNode(d, depth + 1);
       }
-      for (const f of dirNode.files) {
-        const st = gitMap.get(f.path);
-        const kind = classifyGitStatus(st);
-        const iconHtml = renderGitFileIconHtml(st, 14);
-        const safe = escapeHtml(f.name);
-        const rowCls = kind === 'del'
-          ? 'rs-tree-row rs-tree-file is-deleted'
-          : 'rs-tree-row rs-tree-file';
-        const dlBtnHtml = kind === 'del'
-          ? ''
-          : `<button type="button" class="rs-mini-icon-btn rs-tree-dl-btn" ` +
-            `title="Download ${safe}" aria-label="Download ${safe}">${dlIcon}</button>`;
-        const html = `${guides}<span class="rs-tree-chev"></span>` +
-          `<span class="rs-tree-icon">${iconHtml}</span><span class="rs-tree-label">${safe}</span>` +
-          dlBtnHtml;
-        const row = makeTreeRow(rowCls, f.path, html);
-        const dlBtn = row.querySelector<HTMLButtonElement>('.rs-tree-dl-btn');
-        if (dlBtn) {
-          dlBtn.onclick = (
-            ev: MouseEvent,
-          ) => (ev.stopPropagation(), void downloadWorkspaceFile(f.path));
-        }
-        row.onclick = () => void (kind === 'del' ? previewDiff(f.path) : previewFile(f.path));
-        listWrap.appendChild(row);
-      }
+      for (const f of dirNode.files) appendFileRow(f, depth, false);
     };
     appendNode(tree, 0);
   };
@@ -157,7 +208,7 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
     state.wsFileQuery = searchInp.value;
     const reqQuery = state.wsFileQuery.trim();
     const reqCwd = state.cwd;
-    renderTree(filterLocal(state.wsFileQuery));
+    renderTree(filterLocal(state.wsFileQuery), state.wsNestedChildren || {});
     if (state.wsFileSearchTimer != null) clearTimeout(state.wsFileSearchTimer);
     const reqSeq = ++wsFileSearchSeq;
     state.wsFileSearchTimer = setTimeout(async () => {
@@ -167,15 +218,16 @@ export function renderFilesPanel(body: HTMLElement | null | undefined): void {
       if (!isCurrent()) return;
       try {
         const qPart = reqQuery ? `&q=${encodeURIComponent(reqQuery)}` : '';
-        const files = extractFilesArray(
-          await apiGet<unknown>(`/workspace/files?cwd=${encodeURIComponent(reqCwd)}${qPart}`),
+        const res = await apiGet<unknown>(
+          `/workspace/files?cwd=${encodeURIComponent(reqCwd)}${qPart}`,
         );
-        if (isCurrent() && files) renderTree(files);
+        const files = extractFilesArray(res);
+        if (isCurrent() && files) renderTree(files, extractNestedChildrenMap(res));
       } catch { /* ignore remote file search errors */ }
     }, 160);
   };
   body.append(toolbar, listWrap);
-  renderTree(filterLocal(state.wsFileQuery || ''));
+  renderTree(filterLocal(state.wsFileQuery || ''), state.wsNestedChildren || {});
 }
 
 export function resetInspectorFilesForTest(): void {

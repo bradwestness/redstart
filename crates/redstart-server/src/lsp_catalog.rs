@@ -81,6 +81,8 @@ pub fn normalize_language_id(raw: &str) -> Option<&'static str> {
         "kt" | "kts" | "kotlin" => Some("kotlin"),
         "c" => Some("c"),
         "cc" | "cpp" | "cxx" | "c++" => Some("cpp"),
+        "trn" | "terrane" => Some("terrane"),
+        "trn.v.md" | "terrane-spec" | "verifiedmark" => Some("terrane-spec"),
         _ => None,
     }
 }
@@ -92,6 +94,7 @@ pub const fn pool_language_key(language: &'static str) -> &'static str {
     match language.as_bytes() {
         b"javascript" => "typescript",
         b"c" => "cpp",
+        b"terrane-spec" => "terrane",
         _ => language,
     }
 }
@@ -113,13 +116,28 @@ pub fn infer_workspace_language(workspace_root: &Path) -> Option<&'static str> {
         ("settings.gradle.kts", "kotlin"),
         ("compile_commands.json", "cpp"),
         ("CMakeLists.txt", "cpp"),
+        ("_plate.trn.v.md", "terrane"),
     ];
     for &(marker, lang) in MARKERS {
         if workspace_root.join(marker).exists() {
             return Some(lang);
         }
     }
+    if has_terrane_plates_dir(workspace_root) {
+        return Some("terrane");
+    }
     None
+}
+
+fn has_terrane_plates_dir(workspace_root: &Path) -> bool {
+    let plates = workspace_root.join("plates");
+    let Ok(entries) = std::fs::read_dir(&plates) else {
+        return false;
+    };
+    entries
+        .take(32)
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().join("_plate.trn.v.md").is_file())
 }
 
 /// Discovers an installed stdio language server for `(language, workspace_root)` using optional
@@ -165,8 +183,50 @@ pub fn discover_lsp_server(language: &'static str, workspace_root: &Path) -> Opt
         "go" => find_candidate("go", &[("gopls", &[])]),
         "kotlin" => find_candidate("kotlin", &[("kotlin-language-server", &[])]),
         "cpp" => find_candidate("cpp", &[("clangd", &[])]),
+        "terrane" => find_terrane_lsp(workspace_root),
         _ => None,
     }
+}
+
+fn find_terrane_lsp(workspace_root: &Path) -> Option<LspServerSpec> {
+    if let Some(spec) = find_candidate("terrane", &[("terrane", &["lsp"])]) {
+        return Some(spec);
+    }
+    let bin_name = if cfg!(windows) {
+        "terrane.exe"
+    } else {
+        "terrane"
+    };
+    let mut fallbacks = vec![
+        workspace_root
+            .join(".terrane")
+            .join("bootstrap")
+            .join("bin")
+            .join(bin_name),
+    ];
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
+        fallbacks.push(
+            home.join(".terrane")
+                .join("current")
+                .join("bin")
+                .join(bin_name),
+        );
+        fallbacks.push(home.join(".terrane").join("bin").join(bin_name));
+    }
+    for candidate in fallbacks {
+        if is_executable(&candidate) {
+            return Some(LspServerSpec {
+                language: "terrane",
+                name: "terrane lsp".to_owned(),
+                command: candidate.to_string_lossy().into_owned(),
+                args: vec!["lsp".to_owned()],
+            });
+        }
+    }
+    None
 }
 
 fn env_override_spec(pool_lang: &'static str) -> Option<LspServerSpec> {
@@ -264,4 +324,85 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_and_pools_terrane_languages_and_workspaces() {
+        assert_eq!(
+            detect_language_from_path("plates/std/.trn/math.trn"),
+            Some("terrane")
+        );
+        assert_eq!(
+            detect_language_from_path("plates/std/math.trn.v.md"),
+            Some("terrane-spec")
+        );
+        assert_eq!(normalize_language_id("trn"), Some("terrane"));
+        assert_eq!(normalize_language_id("terrane"), Some("terrane"));
+        assert_eq!(normalize_language_id("terrane-spec"), Some("terrane-spec"));
+        assert_eq!(normalize_language_id("verifiedmark"), Some("terrane-spec"));
+        assert_eq!(pool_language_key("terrane-spec"), "terrane");
+        assert_eq!(pool_language_key("terrane"), "terrane");
+
+        let make_temp_dir = |label: &str| -> std::path::PathBuf {
+            let unique = format!(
+                "redstart-lsp-test-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let dir = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            dir
+        };
+
+        let single_plate = make_temp_dir("single");
+        std::fs::write(single_plate.join("_plate.trn.v.md"), "# app\n").expect("write");
+        assert_eq!(infer_workspace_language(&single_plate), Some("terrane"));
+        let _ = std::fs::remove_dir_all(&single_plate);
+
+        let multi_plate = make_temp_dir("multi");
+        let std_dir = multi_plate.join("plates").join("std");
+        std::fs::create_dir_all(&std_dir).expect("mkdir");
+        std::fs::write(std_dir.join("_plate.trn.v.md"), "# std\n").expect("write");
+        assert_eq!(infer_workspace_language(&multi_plate), Some("terrane"));
+        let _ = std::fs::remove_dir_all(&multi_plate);
+    }
+
+    #[test]
+    fn discovers_workspace_bootstrap_terrane_lsp_binary() {
+        let unique = format!(
+            "redstart-lsp-test-bin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let bin_dir = dir.join(".terrane").join("bootstrap").join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir");
+        let bin_name = if cfg!(windows) {
+            "terrane.exe"
+        } else {
+            "terrane"
+        };
+        let bin_path = bin_dir.join(bin_name);
+        std::fs::write(&bin_path, "#!/bin/sh\nexit 0\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin_path).expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin_path, perms).expect("chmod");
+        }
+        let spec = find_terrane_lsp(&dir).expect("terrane lsp discovered");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(spec.language, "terrane");
+        assert_eq!(spec.name, "terrane lsp");
+        assert_eq!(spec.args, vec!["lsp".to_owned()]);
+    }
 }

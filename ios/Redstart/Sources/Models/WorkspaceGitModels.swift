@@ -30,6 +30,7 @@ enum GitChangeSectionKind: String, Sendable {
     case staged
     case unstaged
     case untracked
+    case generated
 }
 
 struct GitChangeRowItem: Identifiable, Equatable, Sendable {
@@ -39,36 +40,60 @@ struct GitChangeRowItem: Identifiable, Equatable, Sendable {
 
     var id: String { "\(section.rawValue):\(file.path)" }
 
-    var canStage: Bool { section != .staged }
-    var canUnstage: Bool { section == .staged }
-    var canDiscard: Bool { section != .staged }
+    private var isStagedOnly: Bool {
+        let idx = (file.indexStatus ?? "").trimmingCharacters(in: .whitespaces)
+        let wt = (file.worktreeStatus ?? "").trimmingCharacters(in: .whitespaces)
+        let raw = file.status.trimmingCharacters(in: .whitespaces)
+        return (!idx.isEmpty || file.staged) && wt.isEmpty && raw != "??" && raw != "?"
+    }
+
+    var isUntrackedFile: Bool {
+        let raw = file.status.trimmingCharacters(in: .whitespaces)
+        return section == .untracked || raw == "??" || raw == "?"
+    }
+
+    var canStage: Bool { section == .generated ? !isStagedOnly : section != .staged }
+    var canUnstage: Bool { section == .generated ? isStagedOnly : section == .staged }
+    var canDiscard: Bool { section == .generated ? !isStagedOnly : section != .staged }
 }
 
-/// Partitions `CoreGitStatus.files` into Staged, Unstaged, and Untracked buckets matching
-/// Redstart Web UI and Android (partially staged files appear in both Staged and Unstaged).
+/// Partitions `CoreGitStatus.files` into Staged, Unstaged, Untracked, and linguist-generated
+/// buckets matching Redstart Web UI and Android.
 struct GitChangeBuckets: Equatable, Sendable {
     let staged: [GitChangeRowItem]
     let unstaged: [GitChangeRowItem]
     let untracked: [GitChangeRowItem]
+    let generated: [GitChangeRowItem]
 
     var totalUniqueFiles: Int {
-        Set((staged + unstaged + untracked).map(\.file.path)).count
+        Set((staged + unstaged + untracked + generated).map(\.file.path)).count
     }
 
     var isEmpty: Bool {
-        staged.isEmpty && unstaged.isEmpty && untracked.isEmpty
+        staged.isEmpty && unstaged.isEmpty && untracked.isEmpty && generated.isEmpty
+    }
+
+    var allGeneratedStaged: Bool {
+        !generated.isEmpty && generated.allSatisfy(\.canUnstage)
     }
 
     static func partition(_ files: [CoreGitFileChange]) -> GitChangeBuckets {
         var staged: [GitChangeRowItem] = []
         var unstaged: [GitChangeRowItem] = []
         var untracked: [GitChangeRowItem] = []
+        var generated: [GitChangeRowItem] = []
 
         for file in files {
             let idx = (file.indexStatus ?? "").trimmingCharacters(in: .whitespaces)
             let wt = (file.worktreeStatus ?? "").trimmingCharacters(in: .whitespaces)
             let raw = file.status.trimmingCharacters(in: .whitespaces)
             let isUntracked = raw == "??" || raw == "?" || (wt == "?" && idx.isEmpty && !file.staged)
+
+            if file.generated {
+                let code = isUntracked ? "?" : (!wt.isEmpty ? wt : (!idx.isEmpty ? idx : (raw.isEmpty ? "M" : raw)))
+                generated.append(GitChangeRowItem(section: .generated, file: file, badgeCode: code))
+                continue
+            }
 
             if isUntracked {
                 untracked.append(GitChangeRowItem(section: .untracked, file: file, badgeCode: "?"))
@@ -88,7 +113,12 @@ struct GitChangeBuckets: Equatable, Sendable {
             }
         }
 
-        return GitChangeBuckets(staged: staged, unstaged: unstaged, untracked: untracked)
+        return GitChangeBuckets(
+            staged: staged,
+            unstaged: unstaged,
+            untracked: untracked,
+            generated: generated
+        )
     }
 }
 
@@ -143,7 +173,7 @@ enum WorkspaceFormatters {
         let lower = path.lowercased()
         let ext = (lower as NSString).pathExtension
         switch ext {
-        case "swift", "rs", "kt", "kts", "ts", "tsx", "js", "jsx", "py", "go", "c", "h", "cpp", "java", "cs":
+        case "swift", "rs", "kt", "kts", "ts", "tsx", "js", "jsx", "py", "go", "c", "h", "cpp", "java", "cs", "trn":
             return "chevron.left.forwardslash.chevron.right"
         case "md", "mdx", "txt", "rst":
             return "doc.text"

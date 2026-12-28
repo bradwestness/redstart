@@ -15,12 +15,13 @@ export interface ChangeFileItem {
   added: number;
   removed: number;
   binary: boolean;
+  generated?: boolean;
   oldPath: string | null;
   tooltip: string;
 }
 
 export interface ChangeSection {
-  key: 'staged' | 'unstaged' | 'all';
+  key: 'staged' | 'unstaged' | 'all' | 'generated';
   label: string;
   items: ChangeFileItem[];
 }
@@ -48,15 +49,20 @@ export interface ChangesInputFocusSnapshot {
 
 let changesViewMode: 'flat' | 'tree' = readSavedViewMode();
 let changesFilterQuery = '';
-const collapsedSections = new Set<string>();
+const collapsedSections = new Set<string>(['generated']);
 const collapsedTreeDirs = new Set<string>();
 let lastChangesItems: ChangeFileItem[] = [];
 let lastChangesCwd: string | null = null;
 
+function resetCollapsedDefaults(): void {
+  collapsedSections.clear();
+  collapsedSections.add('generated');
+  collapsedTreeDirs.clear();
+}
+
 export function resetChangesPanelState(): void {
   changesFilterQuery = '';
-  collapsedSections.clear();
-  collapsedTreeDirs.clear();
+  resetCollapsedDefaults();
   lastChangesItems = [];
   lastChangesCwd = null;
 }
@@ -86,6 +92,30 @@ export function getChangesFileItems(): readonly ChangeFileItem[] {
   return lastChangesItems;
 }
 
+/** Resolves explicit file paths for scoped section bulk stage/unstage, or null for `--all`. */
+export function resolveScopedBulkPaths(
+  items: readonly ChangeFileItem[],
+  scope: string,
+  op: string | undefined,
+): string[] | null {
+  if (scope !== 'generated' && scope !== 'primary') return null;
+  const wantGen = scope === 'generated';
+  const unstage = op === 'unstage-all';
+  const paths = Array.from(
+    new Set(
+      items
+        .filter((f) =>
+          Boolean(f.generated) === wantGen &&
+          (unstage
+            ? Boolean(f.indexStatus) || (f.staged && f.status !== '??')
+            : Boolean(f.worktreeStatus) || !f.staged || f.status === '??')
+        )
+        .map((f) => f.path),
+    ),
+  );
+  return paths.length > 0 ? paths : null;
+}
+
 export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileItem[] {
   return Array.from(
     changesPanel.querySelectorAll<HTMLElement>('.rs-file-row[data-preview-diff]'),
@@ -98,6 +128,7 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
       const added = Number.parseInt(row.dataset.gitAdded || '0', 10) || 0;
       const removed = Number.parseInt(row.dataset.gitRemoved || '0', 10) || 0;
       const binary = row.dataset.gitBinary === '1';
+      const generated = row.dataset.gitGenerated === '1';
       const oldPath = row.dataset.gitOldPath || null;
       return {
         path,
@@ -108,6 +139,7 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
         added,
         removed,
         binary,
+        generated,
         oldPath,
         tooltip: row.title || path,
       };
@@ -117,24 +149,39 @@ export function parseChangesItemsFromDom(changesPanel: HTMLElement): ChangeFileI
 
 /**
  * Splits changed files into Staged and Unstaged sections when both kinds exist; otherwise
- * returns a single ungrouped section so simple working trees stay compact.
+ * returns a single ungrouped section so simple working trees stay compact. Files marked
+ * `linguist-generated` in `.gitattributes` are placed in a dedicated Generated section.
  */
 export function groupChangeSections(items: readonly ChangeFileItem[]): ChangeSection[] {
-  const staged: ChangeFileItem[] = [];
-  const unstaged: ChangeFileItem[] = [];
+  const primary: ChangeFileItem[] = [];
+  const generated: ChangeFileItem[] = [];
   for (const item of items) {
-    const hasIndex = Boolean(item.indexStatus) || (item.staged && item.status !== '??');
-    const hasWorktree = Boolean(item.worktreeStatus) || !hasIndex;
-    if (hasIndex) staged.push(item);
-    if (hasWorktree) unstaged.push(item);
+    if (item.generated) generated.push(item);
+    else primary.push(item);
   }
-  if (staged.length > 0 && unstaged.length > 0) {
-    return [
-      { key: 'staged', label: 'Staged', items: staged },
-      { key: 'unstaged', label: 'Changes', items: unstaged },
-    ];
+  const sections: ChangeSection[] = [];
+  if (primary.length > 0) {
+    const staged: ChangeFileItem[] = [];
+    const unstaged: ChangeFileItem[] = [];
+    for (const item of primary) {
+      const hasIndex = Boolean(item.indexStatus) || (item.staged && item.status !== '??');
+      const hasWorktree = Boolean(item.worktreeStatus) || !hasIndex;
+      if (hasIndex) staged.push(item);
+      if (hasWorktree) unstaged.push(item);
+    }
+    if (staged.length > 0 && unstaged.length > 0) {
+      sections.push(
+        { key: 'staged', label: 'Staged', items: staged },
+        { key: 'unstaged', label: 'Changes', items: unstaged },
+      );
+    } else {
+      sections.push({ key: 'all', label: 'Changes', items: primary });
+    }
   }
-  return [{ key: 'all', label: 'Changes', items: items.slice() }];
+  if (generated.length > 0) {
+    sections.push({ key: 'generated', label: 'Generated', items: generated });
+  }
+  return sections;
 }
 
 const byName = (a: { name: string }, b: { name: string }): number =>
@@ -174,7 +221,8 @@ export function buildChangesTree(items: readonly ChangeFileItem[]): ChangeTreeNo
 
 function renderFileActionButtonsHtml(f: ChangeFileItem, sectionKey: string): string {
   const isStagedRow = sectionKey === 'staged' ||
-    (sectionKey === 'all' && f.staged && !f.worktreeStatus && f.status !== '??');
+    ((sectionKey === 'all' || sectionKey === 'generated') && f.staged && !f.worktreeStatus &&
+      f.status !== '??');
   const ep = escapeHtml(f.path);
   if (isStagedRow) {
     return (
@@ -205,14 +253,18 @@ function renderFlatRowHtml(f: ChangeFileItem, sectionKey: string): string {
     ? (f.worktreeStatus || f.status)
     : f.status;
   const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.binary);
+  const genBadge = f.generated
+    ? '<span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes">GEN</span>'
+    : '';
+  const rowCls = f.generated ? 'rs-file-row rs-file-generated' : 'rs-file-row';
   const oldAttr = f.oldPath ? ` data-git-old-path="${escapeHtml(f.oldPath)}"` : '';
-  return `<div class="rs-file-row" title="${escapeHtml(f.tooltip)}" data-preview-diff="${
+  return `<div class="${rowCls}" title="${escapeHtml(f.tooltip)}" data-preview-diff="${
     escapeHtml(f.path)
   }" data-git-status="${escapeHtml(f.status)}" data-git-staged="${
     f.staged ? '1' : '0'
-  }"${oldAttr}>${renderGitFileIconHtml(statusForSection, 14)}${
-    renderLeadingPathHtml(f.path)
-  }<span class="rs-file-stats">${countsHtml}</span>${
+  }" data-git-generated="${f.generated ? '1' : '0'}"${oldAttr}>${
+    renderGitFileIconHtml(statusForSection, 14)
+  }${renderLeadingPathHtml(f.path)}<span class="rs-file-stats">${genBadge}${countsHtml}</span>${
     renderFileActionButtonsHtml(f, sectionKey)
   }</div>`;
 }
@@ -251,15 +303,21 @@ function renderTreeNodesHtml(
       : f.status;
     const leaf = f.path.split('/').pop() || f.path;
     const countsHtml = renderDiffCountsHtml(f.added, f.removed, f.binary);
-    out += `<div class="rs-tree-row rs-tree-file rs-file-row" title="${
-      escapeHtml(f.tooltip)
-    }" data-preview-diff="${escapeHtml(f.path)}" data-git-status="${
-      escapeHtml(f.status)
+    const genBadge = f.generated
+      ? '<span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes">GEN</span>'
+      : '';
+    const rowCls = f.generated
+      ? 'rs-tree-row rs-tree-file rs-file-row rs-file-generated'
+      : 'rs-tree-row rs-tree-file rs-file-row';
+    out += `<div class="${rowCls}" title="${escapeHtml(f.tooltip)}" data-preview-diff="${
+      escapeHtml(f.path)
+    }" data-git-status="${escapeHtml(f.status)}" data-git-generated="${
+      f.generated ? '1' : '0'
     }">${guides}<span class="rs-tree-chev"></span><span class="rs-tree-icon">${
       renderGitFileIconHtml(statusForSection, 14)
     }</span><span class="rs-tree-label">${
       escapeHtml(leaf)
-    }</span><span class="rs-file-stats">${countsHtml}</span>${
+    }</span><span class="rs-file-stats">${genBadge}${countsHtml}</span>${
       renderFileActionButtonsHtml(f, sectionKey)
     }</div>`;
   }
@@ -281,6 +339,7 @@ function renderEnhancedListHtml(
     return '<div class="rs-muted" style="padding:0.35rem 0.45rem;">No matching changed files.</div>';
   }
   const sections = groupChangeSections(filtered);
+  const hasGeneratedSection = sections.some((s) => s.key === 'generated');
   return sections
     .map((sec) => {
       const collapsed = !q && collapsedSections.has(sec.key);
@@ -292,18 +351,26 @@ function renderEnhancedListHtml(
         }</div>`
         : sec.items.map((f) => renderFlatRowHtml(f, sec.key)).join('');
       const allStaged = sec.key === 'staged' ||
-        (sec.key === 'all' &&
+        ((sec.key === 'all' || sec.key === 'generated') &&
           sec.items.every((f) => f.staged && !f.worktreeStatus && f.status !== '??'));
       const bulkAction = allStaged ? 'unstage-all' : 'stage-all';
-      const bulkTitle = allStaged ? 'Unstage all changes' : 'Stage all changes';
+      const scopeAttr = hasGeneratedSection
+        ? ` data-git-bulk-scope="${sec.key === 'generated' ? 'generated' : 'primary'}"`
+        : '';
+      const bulkTitle = sec.key === 'generated'
+        ? (allStaged ? 'Unstage generated files' : 'Stage generated files')
+        : (allStaged ? 'Unstage all changes' : 'Stage all changes');
       const bulkIcon = allStaged ? 'minus' : 'plus';
       const chev = lucideSvg(collapsed ? 'chevronRight' : 'chevronDown', 13);
-      return `<div class="rs-changes-section"><div class="rs-changes-sec-row"><button type="button" class="rs-changes-sec-hdr" data-changes-sec="${sec.key}" aria-expanded="${
+      const secCls = sec.key === 'generated'
+        ? 'rs-changes-section rs-changes-section-generated'
+        : 'rs-changes-section';
+      return `<div class="${secCls}"><div class="rs-changes-sec-row"><button type="button" class="rs-changes-sec-hdr" data-changes-sec="${sec.key}" aria-expanded="${
         collapsed ? 'false' : 'true'
       }"><span>${chev} ${
         escapeHtml(sec.label)
       }</span><span class="rs-tree-count">${sec.items.length}</span></button>` +
-        `<button type="button" class="rs-mini-icon-btn" data-git-bulk="${bulkAction}" title="${bulkTitle}" aria-label="${bulkTitle}">${
+        `<button type="button" class="rs-mini-icon-btn" data-git-bulk="${bulkAction}"${scopeAttr} title="${bulkTitle}" aria-label="${bulkTitle}">${
           lucideSvg(bulkIcon, 12)
         }</button></div>${bodyHtml}</div>`;
     })
@@ -319,8 +386,7 @@ export function enhanceChangesPanel(
   if (cwd !== undefined) {
     if (lastChangesCwd !== null && lastChangesCwd !== cwd) {
       changesFilterQuery = '';
-      collapsedSections.clear();
-      collapsedTreeDirs.clear();
+      resetCollapsedDefaults();
     }
     lastChangesCwd = cwd;
   }

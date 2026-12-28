@@ -136,6 +136,7 @@ data class RedstartUiState(
     val gitHistoryPath: String? = null,
     val gitHistoryIncludeCheckpoints: Boolean = false,
     val workspaceFiles: List<String> = emptyList(),
+    val workspaceNestedFiles: Map<String, List<String>> = emptyMap(),
     val workspaceFileQuery: String = "",
     val workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
     val hostStats: HostStatsUi? = null,

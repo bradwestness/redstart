@@ -7,6 +7,7 @@ use crate::highlight::{
 use crate::highlight_dialects::{DialectEnrichment, resolve_syntax};
 use crate::highlight_folds::compute_unified_diff_folds;
 use crate::highlight_intraline::compute_unified_diff_intraline;
+use crate::highlight_terrane_spec::TerraneSpecFence;
 
 /// Highlights a unified diff (single- or multi-file), preserving diff prefixes (`+`, `-`, `@@`)
 /// while lexing added/removed/context code lines in each file's own grammar.
@@ -15,6 +16,7 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
     let mut active = resolve_syntax(&SYNTAX_SET, None, path_hint, "");
     let mut state = ParseState::new(active.syntax);
     let mut scope_stack = ScopeStack::new();
+    let mut spec_fence = TerraneSpecFence::None;
     let mut lines = Vec::new();
     let mut seen_file_lang: Option<&'static str> = path_hint
         .and_then(|_| (active.display_name != "Plain Text").then_some(active.display_name));
@@ -37,6 +39,7 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
         if is_hunk_header(line) {
             state = ParseState::new(active.syntax);
             scope_stack = ScopeStack::new();
+            spec_fence = TerraneSpecFence::None;
             let (old_c, new_c) = parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
             old_rem = old_c;
             new_rem = new_c;
@@ -48,6 +51,7 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
                 active = resolve_syntax(&SYNTAX_SET, None, Some(next_path), "");
                 state = ParseState::new(active.syntax);
                 scope_stack = ScopeStack::new();
+                spec_fence = TerraneSpecFence::None;
                 if seen_file_lang.is_none() && active.display_name != "Plain Text" {
                     seen_file_lang = Some(active.display_name);
                 }
@@ -66,6 +70,7 @@ pub fn highlight_unified_diff(path_hint: Option<&str>, diff_text: &str) -> Seman
             &mut state,
             &mut scope_stack,
             active.dialect,
+            &mut spec_fence,
         ));
     }
 
@@ -86,13 +91,14 @@ fn tokenize_diff_body_line(
     state: &mut ParseState,
     scope_stack: &mut ScopeStack,
     dialect: DialectEnrichment,
+    spec_fence: &mut TerraneSpecFence,
 ) -> Vec<[u32; 3]> {
     if let Some(rest) = line.strip_prefix('+') {
         *new_rem = new_rem.saturating_sub(1);
         let mut spans = vec![[0, 1, token_kind::DIFF_ADD]];
         append_shifted_tokens(
             &mut spans,
-            tokenize_line_with_state(rest, state, scope_stack, dialect),
+            tokenize_line_with_state(rest, state, scope_stack, dialect, spec_fence),
             1,
         );
         spans
@@ -101,7 +107,7 @@ fn tokenize_diff_body_line(
         let mut spans = vec![[0, 1, token_kind::DIFF_DEL]];
         append_shifted_tokens(
             &mut spans,
-            tokenize_line_with_state(rest, state, scope_stack, dialect),
+            tokenize_line_with_state(rest, state, scope_stack, dialect, spec_fence),
             1,
         );
         spans
@@ -111,12 +117,12 @@ fn tokenize_diff_body_line(
         let mut spans = Vec::new();
         append_shifted_tokens(
             &mut spans,
-            tokenize_line_with_state(rest, state, scope_stack, dialect),
+            tokenize_line_with_state(rest, state, scope_stack, dialect, spec_fence),
             1,
         );
         spans
     } else {
-        tokenize_line_with_state(line, state, scope_stack, dialect)
+        tokenize_line_with_state(line, state, scope_stack, dialect, spec_fence)
     }
 }
 

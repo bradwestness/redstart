@@ -131,9 +131,10 @@ fn format_file_tooltip(f: &GitFileChange, kind: GitChangeKind) -> String {
     } else {
         kind.label()
     };
+    let prefix = if f.generated { "Generated · " } else { "" };
     match f.old_path.as_deref() {
-        Some(old) => format!("{status_desc}: {old} → {}", f.path),
-        None => format!("{status_desc}: {}", f.path),
+        Some(old) => format!("{prefix}{status_desc}: {old} → {}", f.path),
+        None => format!("{prefix}{status_desc}: {}", f.path),
     }
 }
 
@@ -141,8 +142,13 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
     let kind = GitChangeKind::from_status(&f.status);
     let (dir_part, file_name) = split_leading_path(&f.path);
     let tooltip = format_file_tooltip(f, kind);
+    let row_class = if f.generated {
+        "rs-file-row rs-file-generated"
+    } else {
+        "rs-file-row"
+    };
     html! {
-        div class="rs-file-row"
+        div class=(row_class)
             title=(tooltip)
             data-preview-diff=(f.path)
             data-git-status=(f.status)
@@ -152,6 +158,7 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
             data-git-added=(f.added)
             data-git-removed=(f.removed)
             data-git-binary=(if f.binary { "1" } else { "0" })
+            data-git-generated=(if f.generated { "1" } else { "0" })
             data-git-old-path=[f.old_path.as_deref()] {
             span class=(format!("rs-git-icon {}", kind.css_class()))
                 aria-label=(kind.label()) {
@@ -167,6 +174,9 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
                 span class="rs-file-name" { (file_name) }
             }
             span class="rs-file-stats" {
+                @if f.generated {
+                    span class="rs-diff-gen" title="Marked linguist-generated in .gitattributes" { "GEN" }
+                }
                 @if f.binary {
                     span class="rs-diff-bin" { "BIN" }
                 } @else {
@@ -182,6 +192,37 @@ fn render_git_file_row(f: &GitFileChange) -> Html {
     }
 }
 
+fn summarize_git_changes(files: &[GitFileChange]) -> (String, u32, u32) {
+    let primary: Vec<&GitFileChange> = files.iter().filter(|f| !f.generated).collect();
+    let generated_count = files.len().saturating_sub(primary.len());
+    let (added, removed) = if primary.is_empty() {
+        files.iter().fold((0u32, 0u32), |(a, r), f| {
+            (a.saturating_add(f.added), r.saturating_add(f.removed))
+        })
+    } else {
+        primary.iter().fold((0u32, 0u32), |(a, r), f| {
+            (a.saturating_add(f.added), r.saturating_add(f.removed))
+        })
+    };
+    let label = if generated_count == 0 {
+        format!(
+            "{} {}",
+            files.len(),
+            if files.len() == 1 { "file" } else { "files" }
+        )
+    } else if primary.is_empty() {
+        format!("{generated_count} generated")
+    } else {
+        format!(
+            "{} {} ({} generated)",
+            primary.len(),
+            if primary.len() == 1 { "file" } else { "files" },
+            generated_count
+        )
+    };
+    (label, added, removed)
+}
+
 /// Renders the Git Changes inspector panel partial plus an HTMX OOB update for `#rs-branch-pill`.
 #[must_use]
 pub fn render_git_changes_panel(g: &GitStatusResponse) -> Html {
@@ -192,14 +233,7 @@ pub fn render_git_changes_panel(g: &GitStatusResponse) -> Html {
     } else {
         format!("{branch_name}* {}", g.files.len())
     };
-    let total_added: u32 = g
-        .files
-        .iter()
-        .fold(0u32, |acc, f| acc.saturating_add(f.added));
-    let total_removed: u32 = g
-        .files
-        .iter()
-        .fold(0u32, |acc, f| acc.saturating_add(f.removed));
+    let (summary_label, total_added, total_removed) = summarize_git_changes(&g.files);
 
     html! {
         // Out-of-band update keeps the composer's branch badge synced on every HTMX refresh.
@@ -252,8 +286,7 @@ pub fn render_git_changes_panel(g: &GitStatusResponse) -> Html {
             } @else {
                 div class="rs-git-summary rs-mono" {
                     span class="rs-muted" {
-                        (g.files.len())
-                        (if g.files.len() == 1 { " file" } else { " files" })
+                        (summary_label)
                     }
                     @if total_added > 0 || total_removed > 0 {
                         span class="rs-git-summary-stats" {

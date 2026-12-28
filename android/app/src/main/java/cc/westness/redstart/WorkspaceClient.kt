@@ -16,6 +16,7 @@ import uniffi.redstart_core.CoreRailTrackKind
 import uniffi.redstart_core.CoreScheduledTask
 import uniffi.redstart_core.CoreSemanticHighlight
 import uniffi.redstart_core.CoreSemanticRailRow
+import uniffi.redstart_core.CoreWorkspaceFiles
 import uniffi.redstart_core.coreDeleteSchedule
 import uniffi.redstart_core.coreFetchActiveTurns
 import uniffi.redstart_core.coreFetchClientState
@@ -30,6 +31,7 @@ import uniffi.redstart_core.coreFetchHostStats
 import uniffi.redstart_core.coreFetchRawMedia
 import uniffi.redstart_core.coreFetchSchedules
 import uniffi.redstart_core.coreFetchSessionMeta
+import uniffi.redstart_core.coreFetchWorkspaceFiles
 import uniffi.redstart_core.coreHttpGetJson
 import uniffi.redstart_core.coreHttpPostJson
 import uniffi.redstart_core.coreRunScheduleNow
@@ -80,6 +82,7 @@ private fun CoreGitStatus.toUi(): GitStatusUi = GitStatusUi(
             added = it.added,
             removed = it.removed,
             binary = it.binary,
+            generated = it.generated,
             oldPath = it.oldPath,
             indexStatus = it.indexStatus,
             worktreeStatus = it.worktreeStatus,
@@ -172,6 +175,12 @@ private fun CoreClientState.toUi(): ClientStateUi = ClientStateUi(
     busySendMode = busySendMode,
 )
 
+private fun CoreWorkspaceFiles.toUi(): WorkspaceFilesUi = WorkspaceFilesUi(
+    files = files,
+    truncated = truncated,
+    nestedChildren = nestedChildren.associateTo(LinkedHashMap()) { it.parent to it.children },
+)
+
 private fun CoreActiveTurn.toUi(): ActiveTurnUi = ActiveTurnUi(agentId, sessionId, label, startedAt)
 
 private inline fun <T> withCancellableCore(block: () -> T): T {
@@ -213,6 +222,9 @@ object WorkspaceClient {
 
     fun fetchGitDiff(wsUrl: String, token: String?, cwd: String, path: String): FilePreviewUi? =
         withCancellableCore { coreFetchGitDiff(wsUrl, token, cwd, path)?.toUi() }
+
+    fun fetchWorkspaceFiles(wsUrl: String, token: String?, cwd: String, query: String): WorkspaceFilesUi? =
+        withCancellableCore { coreFetchWorkspaceFiles(wsUrl, token, cwd, query)?.toUi() }
 
     fun fetchFiles(wsUrl: String, token: String?, cwd: String, query: String): List<String>? =
         withCancellableCore { coreFetchFiles(wsUrl, token, cwd, query) }

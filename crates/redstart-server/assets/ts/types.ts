@@ -1,4 +1,7 @@
 /** Core strongly-typed domain model for Redstart's vanilla TypeScript Web UI. */
+import type { GitStatusSummary } from '@rs/git_visuals';
+
+export type { GitStatusSummary };
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | {
   [key: string]: JsonValue;
@@ -403,16 +406,6 @@ export interface VoicePrefs {
   autoArchiveDays: '0' | '7' | '14' | '30';
 }
 
-export interface GitStatusSummary {
-  is_repo?: boolean;
-  branch?: string | null;
-  ahead?: number;
-  behind?: number;
-  files?: Array<
-    { path: string; status: string; staged?: boolean; added?: number; removed?: number }
-  >;
-}
-
 export interface WebState {
   cwd: string;
   agents: AgentDescriptor[];
@@ -457,6 +450,8 @@ export interface WebState {
   wsFileQuery: string;
   wsFileSearchTimer?: ReturnType<typeof setTimeout> | null;
   wsExpandedDirs: Set<string>;
+  wsNestedChildren: Record<string, string[]>;
+  wsExpandedNestedFiles: Set<string>;
   gitHistory: unknown;
   historyPath: string | null;
   historyIncludeCheckpoints?: boolean;

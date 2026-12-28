@@ -28,7 +28,10 @@ pub(crate) fn is_comment_only_line(line: &str, spans: &[[u32; 3]]) -> bool {
         let lead_u16 = leading_whitespace_utf16(line);
         return spans.iter().all(|sp| sp[2] == token_kind::COMMENT) && spans[0][0] <= lead_u16;
     }
-    trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("/*")
+    trimmed.starts_with("//")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with(';')
 }
 
 pub(crate) fn collect_markdown_folds(raw_lines: &[&str], out: &mut Vec<[usize; 3]>) {
@@ -438,6 +441,7 @@ fn update_import_delim_stack(line: &str, line_spans: &[[u32; 3]], stack: &mut Ve
 
 fn is_import_line(trimmed: &str) -> bool {
     trimmed.starts_with("use ")
+        || trimmed.starts_with("(use ")
         || trimmed.starts_with("pub use ")
         || trimmed.starts_with("pub(crate) use ")
         || trimmed.starts_with("import ")

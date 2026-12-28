@@ -162,7 +162,9 @@ struct WorkspaceGitChangeRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(split.fileName)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.primaryText)
+                            .foregroundStyle(
+                                item.file.generated ? palette.primaryText.opacity(0.78) : palette.primaryText
+                            )
                             .lineLimit(1)
                         if !split.directory.isEmpty {
                             Text(split.directory)
@@ -174,6 +176,15 @@ struct WorkspaceGitChangeRow: View {
                     }
 
                     Spacer()
+
+                    if item.file.generated {
+                        Text("GEN")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(palette.tonalFill, in: RoundedRectangle(cornerRadius: 4))
+                    }
 
                     if item.file.binary {
                         Text("BIN")

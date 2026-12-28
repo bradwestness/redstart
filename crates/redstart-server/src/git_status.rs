@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use axum::Json;
@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 pub(crate) use crate::git_status_parse::{
-    count_text_lines, normalize_status_paths_for_prefix, parse_name_status_z, parse_numstat_z,
-    parse_porcelain_z_status, strip_repo_prefix, trim_incomplete_nul_record,
+    count_text_lines, normalize_status_paths_for_prefix, parse_check_attr_z, parse_name_status_z,
+    parse_numstat_z, parse_porcelain_z_status, strip_repo_prefix, trim_incomplete_nul_record,
 };
 #[cfg(test)]
 pub(crate) use crate::git_status_parse::{parse_numstat, parse_porcelain_status};
@@ -18,6 +18,7 @@ use crate::workspace::{
     is_likely_binary, read_regular_file_bounded, resolve_contained_path_async,
     run_git_stdout_bounded,
 };
+use crate::workspace_cmd::{GIT_COMMAND_TIMEOUT, run_command_stdout_with_stdin_bounded};
 
 const MAX_GIT_STATUS_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_GIT_STATUS_FILES: usize = 2_000;
@@ -33,6 +34,8 @@ pub struct GitFileChange {
     pub removed: u32,
     #[serde(default)]
     pub binary: bool,
+    #[serde(default)]
+    pub generated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,10 +160,14 @@ pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
         return parsed;
     }
 
-    let numstats = fetch_git_numstats(cwd, &prefix).await;
+    let (numstats, generated_paths) = tokio::join!(
+        fetch_git_numstats(cwd, &prefix),
+        fetch_git_linguist_generated(cwd, &parsed.files),
+    );
 
     let mut untracked_inspected = 0usize;
     for file in &mut parsed.files {
+        file.generated = generated_paths.contains(&file.path);
         if file.status == "??" {
             if untracked_inspected < MAX_UNTRACKED_STAT_FILES {
                 untracked_inspected += 1;
@@ -176,6 +183,42 @@ pub async fn git_status_summary(cwd: &Path) -> GitStatusResponse {
         }
     }
     parsed
+}
+
+async fn fetch_git_linguist_generated(cwd: &Path, files: &[GitFileChange]) -> HashSet<String> {
+    if files.is_empty() {
+        return HashSet::new();
+    }
+    let mut stdin_bytes = Vec::with_capacity(files.len() * 32);
+    for file in files {
+        if !file.path.is_empty() && !file.path.contains('\0') {
+            stdin_bytes.extend_from_slice(file.path.as_bytes());
+            stdin_bytes.push(0);
+        }
+    }
+    if stdin_bytes.is_empty() {
+        return HashSet::new();
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(cwd)
+        .args(["check-attr", "--stdin", "-z", "linguist-generated"]);
+    let Ok((stdout, truncated)) = run_command_stdout_with_stdin_bounded(
+        cmd,
+        stdin_bytes,
+        MAX_GIT_STATUS_BYTES,
+        GIT_COMMAND_TIMEOUT,
+    )
+    .await
+    else {
+        return HashSet::new();
+    };
+    let usable = if truncated {
+        trim_incomplete_nul_record(&stdout)
+    } else {
+        stdout.as_slice()
+    };
+    parse_check_attr_z(usable)
 }
 
 async fn count_untracked_file_stats(cwd: &Path, rel_path: &str) -> Option<(u32, bool)> {

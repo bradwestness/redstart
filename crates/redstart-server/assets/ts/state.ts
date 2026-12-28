@@ -250,6 +250,8 @@ export function createInitialState(): WebState {
     wsFilesCwd: '',
     wsFileQuery: '',
     wsExpandedDirs: new Set(),
+    wsNestedChildren: {},
+    wsExpandedNestedFiles: new Set(),
     gitHistory: null,
     historyPath: null,
     historyIncludeCheckpoints: false,

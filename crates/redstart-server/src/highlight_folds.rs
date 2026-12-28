@@ -34,7 +34,7 @@ pub(crate) fn compute_source_folds(
     }
     let mut raw: Vec<[usize; 3]> = Vec::new();
     match language {
-        "Markdown" => collect_markdown_folds(raw_lines, &mut raw),
+        "Markdown" | "Terrane Spec" => collect_markdown_folds(raw_lines, &mut raw),
         "TOML" => {
             collect_toml_folds(raw_lines, &mut raw);
             collect_comment_runs(raw_lines, spans, &mut raw);

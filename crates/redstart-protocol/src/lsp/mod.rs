@@ -326,7 +326,11 @@ const fn from_hex(b: u8) -> Option<u8> {
 /// Detects a canonical LSP language identifier from a file path's extension.
 #[must_use]
 pub fn detect_language_from_path(path: &str) -> Option<&'static str> {
-    let ext = Path::new(path.trim())
+    let trimmed = path.trim();
+    if trimmed.to_ascii_lowercase().ends_with(".trn.v.md") {
+        return Some("terrane-spec");
+    }
+    let ext = Path::new(trimmed)
         .extension()
         .and_then(|e| e.to_str())?
         .to_ascii_lowercase();
@@ -339,6 +343,7 @@ pub fn detect_language_from_path(path: &str) -> Option<&'static str> {
         "kt" | "kts" => Some("kotlin"),
         "c" | "h" => Some("c"),
         "cc" | "cpp" | "cxx" | "hpp" | "hxx" => Some("cpp"),
+        "trn" => Some("terrane"),
         _ => None,
     }
 }

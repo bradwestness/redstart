@@ -12,6 +12,8 @@ pub(crate) enum DialectEnrichment {
     Kotlin,
     TypeScript,
     Toml,
+    Terrane,
+    TerraneSpec,
 }
 
 pub(crate) struct ResolvedSyntax {
@@ -74,6 +76,9 @@ fn lookup_by_path(ss: &'static SyntaxSet, raw_path: &str) -> Option<ResolvedSynt
         .trim_matches('"');
     let file_name = clean.rsplit(['/', '\\']).next().unwrap_or(clean);
     let lower_name = file_name.to_ascii_lowercase();
+    if lower_name.ends_with(".trn.v.md") {
+        return lookup_by_token(ss, "terrane-spec");
+    }
     if lower_name == "cargo.toml"
         || std::path::Path::new(&lower_name)
             .extension()
@@ -171,6 +176,16 @@ fn lookup_special_dialect(ss: &'static SyntaxSet, norm: &str) -> Option<Resolved
                 dialect: DialectEnrichment::Toml,
             })
         }
+        "trn" | "terrane" => Some(ResolvedSyntax {
+            syntax: ss.find_syntax_plain_text(),
+            display_name: "Terrane",
+            dialect: DialectEnrichment::Terrane,
+        }),
+        "trn.v.md" | "terrane-spec" | "verifiedmark" => Some(ResolvedSyntax {
+            syntax: ss.find_syntax_plain_text(),
+            display_name: "Terrane Spec",
+            dialect: DialectEnrichment::TerraneSpec,
+        }),
         _ => None,
     }
 }
@@ -276,7 +291,13 @@ pub(crate) fn push_dialect_enriched_slice(
     base_utf16: u32,
     slice: &str,
 ) {
-    if matches!(dialect, DialectEnrichment::None | DialectEnrichment::Toml) {
+    if matches!(
+        dialect,
+        DialectEnrichment::None
+            | DialectEnrichment::Toml
+            | DialectEnrichment::Terrane
+            | DialectEnrichment::TerraneSpec
+    ) {
         return;
     }
     let bytes = slice.as_bytes();
@@ -330,7 +351,10 @@ fn match_dialect_word(dialect: DialectEnrichment, word: &str) -> u32 {
             }
             _ => token_kind::PLAIN,
         },
-        DialectEnrichment::None | DialectEnrichment::Toml => token_kind::PLAIN,
+        DialectEnrichment::None
+        | DialectEnrichment::Toml
+        | DialectEnrichment::Terrane
+        | DialectEnrichment::TerraneSpec => token_kind::PLAIN,
     }
 }
 

@@ -33,6 +33,7 @@ import {
 } from '@rs/host_stats';
 import {
   extractFilesArray,
+  extractNestedChildrenMap,
   filesPanelSignature,
   renderFilesPanel,
   resetInspectorFilesForTest,
@@ -382,8 +383,10 @@ export async function refreshInspector(): Promise<void> {
       if (state.wsFilesCwd !== reqCwd) {
         state.wsFilesCwd = reqCwd;
         state.wsExpandedDirs = new Set();
+        state.wsExpandedNestedFiles = new Set();
       }
       state.wsFiles = extractFilesArray(res) ?? [];
+      state.wsNestedChildren = extractNestedChildrenMap(res);
       renderSlashPopup();
       maybeRenderFilesPanel();
     } catch { /* ignore transient inspector refresh errors */ }
