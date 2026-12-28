@@ -85,7 +85,7 @@ pub struct ServerConfig {
 pub enum ServerCommand {
     /// Interactive setup wizard (token generation, Tailscale HTTPS, systemd/launchd/Task Scheduler service, and QR pairing).
     Setup(SetupArgs),
-    /// Print a cross-platform terminal QR code and pairing URI for the Redstart Android app.
+    /// Print a cross-platform terminal QR code and pairing URI for the Redstart mobile app (iOS & Android).
     Pair(PairArgs),
     /// Scan the local machine for installed ACP-capable CLIs and print their launch specs.
     Discover,

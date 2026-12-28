@@ -67,7 +67,7 @@ pub fn render_prefs_dialog() -> Html {
                                 button type="button" class="rs-pref-seg-btn" data-chat-size="large" aria-pressed="false" { "Large" }
                             }
                         }
-                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web and Android via redstart-server" {
+                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web and mobile apps via redstart-server" {
                             div class="rs-pref-copy" {
                                 strong { "Sending While Busy" }
                                 span class="rs-muted" { "Queue follow-up messages or interrupt immediately during an active turn." }
@@ -77,7 +77,7 @@ pub fn render_prefs_dialog() -> Html {
                                 button type="button" class="rs-pref-seg-btn" data-busy-mode="interrupt" aria-pressed="false" { "Interrupt" }
                             }
                         }
-                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web, Android, and peer hosts" {
+                        div class="rs-pref-row rs-pref-row-stack" title="Synced across Web, mobile apps, and peer hosts" {
                             div class="rs-pref-copy" {
                                 strong { "Auto-Archive Idle Sessions" }
                                 span class="rs-muted" { "Automatically archive unpinned, disconnected sessions older than the chosen threshold." }
@@ -182,7 +182,7 @@ pub fn render_prefs_dialog() -> Html {
                                 button type="button" class="rs-sm-btn rs-btn-accent" id="rs-pref-pwa-install" { "Install" }
                             }
                         }
-                        div class="rs-pref-row" title="Synced across Web, Android, and peer hosts" {
+                        div class="rs-pref-row" title="Synced across Web, mobile apps, and peer hosts" {
                             div class="rs-pref-copy" {
                                 strong { "Feature Tips & Nudges" }
                                 span class="rs-muted" { "Show occasional in-context hints for shortcuts and features." }
@@ -194,8 +194,8 @@ pub fn render_prefs_dialog() -> Html {
                         }
                         div class="rs-pref-row" {
                             div class="rs-pref-copy" {
-                                strong { "Pair Android Phone" }
-                                span class="rs-muted" { "Display this host's QR code for quick Android pairing." }
+                                strong { "Pair Mobile App" }
+                                span class="rs-muted" { "Display this host's QR code for quick iOS or Android pairing." }
                             }
                             div class="rs-pref-inline-ctrl" {
                                 button type="button" class="rs-sm-btn" id="rs-side-pair-btn" style="display:inline-flex;align-items:center;gap:0.35rem;" {

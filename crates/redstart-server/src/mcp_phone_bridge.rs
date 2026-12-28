@@ -60,7 +60,7 @@ pub fn extra_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "speak_on_phone",
-            "description": "Speaks a short hands-free status announcement aloud on the user's connected Redstart Android phone or browser TTS.",
+            "description": "Speaks a short hands-free status announcement aloud on the user's connected Redstart mobile app or browser TTS.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -72,7 +72,7 @@ pub fn extra_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "copy_to_phone_clipboard",
-            "description": "Pushes a one-tap copyable snippet (command, token, OTP, URL, output) to the user's connected Redstart Android phone or browser.",
+            "description": "Pushes a one-tap copyable snippet (command, token, OTP, URL, output) to the user's connected Redstart mobile app or browser.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

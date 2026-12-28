@@ -249,7 +249,7 @@ journalctl --user -u redstart-server.service -f
 
 ---
 
-## Step 5: Open the Web UI & Pair Your Android Phone
+## Step 5: Open the Web UI & Pair Your Mobile App
 
 ### Open the built-in Web UI
 
@@ -261,17 +261,17 @@ https://<your-host>.<your-tailnet>.ts.net:8444/
 
 *(Or `http://127.0.0.1:9123/` directly on the workstation.)*
 
-On first visit, the Web UI shows a **Pair Android Phone** QR modal—you can scan it right away or click **Continue to Web UI** to jump straight into chat, the workspace file/git inspector, scheduled tasks, and drag-and-drop attachments.
+On first visit, the Web UI shows a **Pair Mobile App** QR modal—you can scan it right away or click **Continue to Web UI** to jump straight into chat, the workspace file/git inspector, scheduled tasks, and drag-and-drop attachments.
 
-### Pair the Android app
+### Pair the mobile app (iOS or Android)
 
-1. Make sure **Tailscale** is connected on your Android phone.
+1. Make sure **Tailscale** is connected on your phone or tablet.
 2. Print a QR code in your terminal (automatically reads your saved `server.env` token, workspace, and Tailscale URL):
    ```bash
    redstart-server pair
    ```
-   *(Or click the QR icon in the Web UI top bar / open `https://<your-host>.<your-tailnet>.ts.net:8444/pair`.)*
-3. In the Redstart Android app, tap **Scan QR** to import your `wss://` URL, default working directory, and optional bearer token in one tap.
+   *(Or open **Preferences → Pair QR** in the Web UI / visit `https://<your-host>.<your-tailnet>.ts.net:8444/pair`.)*
+3. In the Redstart app (or with the system iOS Camera app), tap **Scan QR** to import your `wss://` URL, default working directory, and optional bearer token in one tap.
 
 ---
 

@@ -359,7 +359,7 @@ pub fn render_pair_html(pairing: &PairingUri) -> Result<String> {
 <body>
   <main>
     <h1>Pair with {escaped_host}</h1>
-    <p class="sub">Open <strong>Redstart</strong> on Android and scan this QR code.</p>
+    <p class="sub">Open <strong>Redstart</strong> on iOS or Android and scan this QR code.</p>
     <div class="qr">{svg}</div>
     <div class="meta">
       <div>WebSocket Endpoint<code>{escaped_endpoint}</code></div>

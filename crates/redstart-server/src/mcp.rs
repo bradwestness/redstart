@@ -168,7 +168,7 @@ fn tool_definitions(computer_use_enabled: bool) -> Value {
         },
         {
             "name": "notify_phone",
-            "description": "Sends a high-priority notification to the user's connected Redstart Android phone (e.g., when a long build or deploy finishes).",
+            "description": "Sends a high-priority notification to the user's connected Redstart mobile app (e.g., when a long build or deploy finishes).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -180,7 +180,7 @@ fn tool_definitions(computer_use_enabled: bool) -> Value {
         },
         {
             "name": "open_url_on_phone",
-            "description": "Opens an HTTP/HTTPS URL on the user's connected Redstart Android phone (e.g., a local preview or dashboard).",
+            "description": "Opens an HTTP/HTTPS URL on the user's connected Redstart mobile app (e.g., a local preview or dashboard).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

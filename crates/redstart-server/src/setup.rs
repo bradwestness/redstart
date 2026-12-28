@@ -463,7 +463,7 @@ fn print_pairing_summary(
             env_path.display()
         );
     } else {
-        println!("Pairing QR Code (scan in the Redstart Android app):\n");
+        println!("Pairing QR Code (scan in the Redstart iOS or Android app):\n");
         if let Ok(qr) = render_terminal_qr(&pairing.to_uri_string()) {
             println!("{qr}");
         }

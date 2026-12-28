@@ -217,7 +217,7 @@ fn fleet_team_and_ops_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "request_phone_input",
-            "description": "Prompts the user on their connected Redstart Android phone or Web UI for a quick confirmation, text answer, camera photo, or ML Kit document scan, waiting until the user responds or times out.",
+            "description": "Prompts the user on their connected Redstart mobile app or Web UI for a quick confirmation, text answer, camera photo, or document scan, waiting until the user responds or times out.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
