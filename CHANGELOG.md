@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **iOS & iPadOS App Store Submission Readiness (`ios/`, `scripts/`, `site/`, `docs/`, `assets/app-store/`):**
+  - Added Apple privacy manifests (`PrivacyInfo.xcprivacy` declaring `NSPrivacyTracking = false`, zero collected data, and `UserDefaults` reason `CA92.1`) to both `Redstart.app` and the `RedstartCore` Swift package, wired `Release` archive scheme settings in [project.yml](ios/project.yml), and added `AppStoreReadinessTests` verifying bundled manifest & `Info.plist` compliance on `CI/ios-sim` ([PrivacyInfo.xcprivacy](ios/Redstart/Resources/PrivacyInfo.xcprivacy), [AppStoreReadinessTests.swift](ios/RedstartTests/AppStoreReadinessTests.swift)).
+  - Updated [privacy.html](site/privacy.html) to cover iOS & iPadOS alongside Android and Web UI, exported 8 opaque 8-bit RGB App Store screenshots (`1206×2622` iPhone and `2064×2752` iPad) in `assets/app-store/`, and added [archive-ios.sh](scripts/archive-ios.sh) plus the full [App Store Release Guide](docs/App-Store-Release.md).
+
 ## [0.12.1] - 2026-12-28
 
 ### Changed
