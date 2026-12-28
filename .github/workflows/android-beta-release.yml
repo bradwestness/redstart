@@ -359,7 +359,7 @@ jobs:
           retention-days: 30
 
   build-server:
-    name: Build Server (${{ matrix.target }})
+    name: Build Server (${{ matrix.label }})
     needs: prepare
     if: ${{ needs.prepare.outputs.build_server_binaries == 'true' }}
     runs-on: ${{ matrix.os }}
@@ -367,35 +367,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-musl
+          - label: x86_64-unknown-linux-musl
+            targets: x86_64-unknown-linux-musl
             os: ubuntu-24.04
             archive: tar.gz
-            smoke: true
+            smoke_target: x86_64-unknown-linux-musl
             musl: true
-          - target: aarch64-unknown-linux-musl
+          - label: aarch64-unknown-linux-musl
+            targets: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             archive: tar.gz
-            smoke: true
+            smoke_target: aarch64-unknown-linux-musl
             musl: true
-          - target: aarch64-apple-darwin
+          - label: apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
-            smoke: true
+            smoke_target: aarch64-apple-darwin
             musl: false
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            archive: tar.gz
-            smoke: false
-            musl: false
-          - target: x86_64-pc-windows-msvc
+          - label: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             os: windows-latest
             archive: zip
-            smoke: true
+            smoke_target: x86_64-pc-windows-msvc
             musl: false
-          - target: aarch64-pc-windows-msvc
+          - label: aarch64-pc-windows-msvc
+            targets: aarch64-pc-windows-msvc
             os: windows-11-arm
             archive: zip
-            smoke: true
+            smoke_target: aarch64-pc-windows-msvc
             musl: false
     steps:
       - name: Checkout repository
@@ -408,83 +408,91 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
 
-      - name: Install Rust toolchain (${{ matrix.target }})
+      - name: Install Rust toolchain (${{ matrix.label }})
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: redstart-server-${{ matrix.target }}
+          key: redstart-server-${{ matrix.label }}
 
-      - name: Build redstart-server (${{ matrix.target }})
+      - name: Build redstart-server (${{ matrix.label }})
         shell: bash
         env:
           REDSTART_VERSION: ${{ needs.prepare.outputs.version_name }}
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
           IS_MUSL: ${{ matrix.musl }}
         run: |
           set -euo pipefail
-          if [[ "$IS_MUSL" == "true" ]]; then
-            TARGET_UNDERSCORE="${TARGET//-/_}"
-            TARGET_UPPER="${TARGET_UNDERSCORE^^}"
-            export "CC_${TARGET_UNDERSCORE}=musl-gcc"
-            export "CARGO_TARGET_${TARGET_UPPER}_LINKER=musl-gcc"
-          fi
-          cargo build --release --locked -p redstart-server --target "$TARGET"
+          IFS=',' read -r -a TARGET_LIST <<< "$TARGETS"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            if [[ "$IS_MUSL" == "true" ]]; then
+              TARGET_UNDERSCORE="${TARGET//-/_}"
+              TARGET_UPPER="${TARGET_UNDERSCORE^^}"
+              export "CC_${TARGET_UNDERSCORE}=musl-gcc"
+              export "CARGO_TARGET_${TARGET_UPPER}_LINKER=musl-gcc"
+            fi
+            cargo build --release --locked -p redstart-server --target "$TARGET"
+          done
 
-      - name: Verify and package Unix archive (${{ matrix.target }})
+      - name: Verify and package Unix archive (${{ matrix.label }})
         if: ${{ matrix.archive == 'tar.gz' }}
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
-          TARGET: ${{ matrix.target }}
-          RUN_SMOKE: ${{ matrix.smoke }}
+          TARGETS: ${{ matrix.targets }}
+          SMOKE_TARGET: ${{ matrix.smoke_target }}
         run: |
           set -euo pipefail
-          BIN="target/${TARGET}/release/redstart-server"
-          test -x "$BIN"
-          file "$BIN"
-          if [[ "$RUN_SMOKE" == "true" ]]; then
-            OUT="$("$BIN" --version)"
-            echo "Smoke test: ${OUT}"
-            echo "$OUT" | grep -Fq "redstart-server ${VERSION_NAME}"
-          fi
           mkdir -p server-dist
-          ARCHIVE="server-dist/redstart-server-${RELEASE_TAG}-${TARGET}.tar.gz"
-          tar -czf "$ARCHIVE" -C "target/${TARGET}/release" redstart-server
-          ls -lh "$ARCHIVE"
+          IFS=',' read -r -a TARGET_LIST <<< "$TARGETS"
+          for TARGET in "${TARGET_LIST[@]}"; do
+            BIN="target/${TARGET}/release/redstart-server"
+            test -x "$BIN"
+            file "$BIN"
+            if [[ "$TARGET" == "$SMOKE_TARGET" ]]; then
+              OUT="$("$BIN" --version)"
+              echo "Smoke test (${TARGET}): ${OUT}"
+              echo "$OUT" | grep -Fq "redstart-server ${VERSION_NAME}"
+            fi
+            ARCHIVE="server-dist/redstart-server-${RELEASE_TAG}-${TARGET}.tar.gz"
+            tar -czf "$ARCHIVE" -C "target/${TARGET}/release" redstart-server
+            ls -lh "$ARCHIVE"
+          done
 
-      - name: Verify and package Windows zip (${{ matrix.target }})
+      - name: Verify and package Windows zip (${{ matrix.label }})
         if: ${{ matrix.archive == 'zip' }}
         shell: pwsh
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
-          TARGET: ${{ matrix.target }}
-          RUN_SMOKE: ${{ matrix.smoke }}
+          TARGETS: ${{ matrix.targets }}
+          SMOKE_TARGET: ${{ matrix.smoke_target }}
         run: |
           $ErrorActionPreference = "Stop"
-          $bin = "target\$env:TARGET\release\redstart-server.exe"
-          if (-not (Test-Path $bin)) { throw "Missing binary: $bin" }
-          if ($env:RUN_SMOKE -eq "true") {
-            $out = (& $bin --version | Out-String).Trim()
-            Write-Host "Smoke test: $out"
-            if ($out -notlike "*redstart-server $env:VERSION_NAME*") {
-              throw "Unexpected --version output: $out"
-            }
-          }
           New-Item -ItemType Directory -Path "server-dist" -Force | Out-Null
-          $archive = "server-dist\redstart-server-$env:RELEASE_TAG-$env:TARGET.zip"
-          Compress-Archive -Path $bin -DestinationPath $archive -Force
-          Get-Item $archive | Select-Object Name, Length
+          foreach ($target in ($env:TARGETS -split ',')) {
+            $bin = "target\$target\release\redstart-server.exe"
+            if (-not (Test-Path $bin)) { throw "Missing binary: $bin" }
+            if ($target -eq $env:SMOKE_TARGET) {
+              $out = (& $bin --version | Out-String).Trim()
+              Write-Host "Smoke test ($target): $out"
+              if ($out -notlike "*redstart-server $env:VERSION_NAME*") {
+                throw "Unexpected --version output: $out"
+              }
+            }
+            $archive = "server-dist\redstart-server-$env:RELEASE_TAG-$target.zip"
+            Compress-Archive -Path $bin -DestinationPath $archive -Force
+            Get-Item $archive | Select-Object Name, Length
+          }
 
       - name: Upload server binary archive
         uses: actions/upload-artifact@v7
         with:
-          name: redstart-server-${{ matrix.target }}
+          name: redstart-server-${{ matrix.label }}
           path: server-dist/
           retention-days: 30
 
@@ -492,7 +500,11 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [prepare, build, build-server]
-    if: ${{ !failure() && !cancelled() && needs.prepare.outputs.publish_github_release == 'true' }}
+    if: >-
+      ${{ needs.prepare.result == 'success'
+      && needs.build.result == 'success'
+      && (needs.build-server.result == 'success' || needs.build-server.result == 'skipped')
+      && needs.prepare.outputs.publish_github_release == 'true' }}
     permissions:
       contents: write
     steps:
