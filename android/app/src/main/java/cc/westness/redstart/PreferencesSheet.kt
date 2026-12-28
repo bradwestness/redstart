@@ -17,9 +17,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HeadsetMic
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,7 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -54,6 +57,8 @@ data class PushHostContext(
 
 enum class PreferencesTab(val label: String, val icon: ImageVector) {
     GENERAL("General", Icons.Default.Tune),
+    DISPLAY("Display", Icons.Default.Palette),
+    ALERTS("Alerts", Icons.Default.Notifications),
     VOICE("Voice", Icons.Default.Mic),
     AUTH("Auth", Icons.Default.Key),
 }
@@ -113,8 +118,9 @@ fun SessionAudioBottomSheet(
                 if (isSpeaking) TextButton(onClick = onStopSpeaking) { Text("Stop speaking") }
             }
 
-            PrimaryTabRow(
+            PrimaryScrollableTabRow(
                 selectedTabIndex = selectedTab.ordinal,
+                edgePadding = 12.dp,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
@@ -149,19 +155,23 @@ fun SessionAudioBottomSheet(
                         enterToSendEnabled = enterToSendEnabled,
                         busySendMode = busySendMode,
                         autoArchiveDays = autoArchiveDays,
-                        appearance = appearance,
                         featureTipsEnabled = featureTipsEnabled,
-                        pushHost = pushHost,
                         onEnterToSendChange = onEnterToSendChange,
                         onBusySendModeChange = onBusySendModeChange,
                         onAutoArchiveDaysChange = onAutoArchiveDaysChange,
                         onFeatureTipsEnabledChange = onFeatureTipsEnabledChange,
                         onResetFeatureTips = onResetFeatureTips,
-                        onOpenPushNotifications = { showPushSheet = true },
                         onOpenAbout = {
                             onDismiss()
                             onOpenAbout()
                         },
+                    )
+                    PreferencesTab.DISPLAY -> AppearanceSettingsSection(
+                        appearance = appearance,
+                    )
+                    PreferencesTab.ALERTS -> PreferencesAlertsTab(
+                        pushHost = pushHost,
+                        onOpenPushNotifications = { showPushSheet = true },
                     )
                     PreferencesTab.VOICE -> PreferencesVoiceTab(
                         voiceRepliesEnabled = voiceRepliesEnabled,
@@ -219,23 +229,14 @@ private fun PreferencesGeneralTab(
     enterToSendEnabled: Boolean,
     busySendMode: BusySendMode,
     autoArchiveDays: Int,
-    appearance: AppearancePreferencesUi,
     featureTipsEnabled: Boolean,
-    pushHost: PushHostContext?,
     onEnterToSendChange: (Boolean) -> Unit,
     onBusySendModeChange: (BusySendMode) -> Unit,
     onAutoArchiveDaysChange: (Int) -> Unit,
     onFeatureTipsEnabledChange: (Boolean) -> Unit,
     onResetFeatureTips: () -> Unit,
-    onOpenPushNotifications: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
-    val context = LocalContext.current
-    AppearanceAndAboutSection(
-        appearance = appearance,
-        onOpenAbout = onOpenAbout,
-    )
-    HorizontalDivider()
     BusySendModeSettingRow(mode = busySendMode, onModeChange = onBusySendModeChange)
     HorizontalDivider()
     AutoArchiveDaysSettingRow(days = autoArchiveDays, onDaysChange = onAutoArchiveDaysChange)
@@ -247,20 +248,6 @@ private fun PreferencesGeneralTab(
         checked = enterToSendEnabled,
         onCheckedChange = onEnterToSendChange,
     )
-    if (pushHost != null && pushHost.wsUrl.isNotBlank()) {
-        val pushActive = UnifiedPushManager.hasEnabledPushForHost(context, pushHost.hostId)
-        HorizontalDivider()
-        PrefNavRow(
-            icon = Icons.Default.NotificationsActive,
-            title = "Wake-Up Push Notifications",
-            subtitle = if (pushActive) {
-                "Active on ${pushHost.hostName.ifBlank { "this host" }} · tap to manage ntfy / UnifiedPush"
-            } else {
-                "Configure zero-relay ntfy, UnifiedPush, or webhook wake-up alerts"
-            },
-            onClick = onOpenPushNotifications,
-        )
-    }
     HorizontalDivider()
     PrefToggleRow(
         icon = Icons.Default.AutoAwesome,
@@ -278,6 +265,41 @@ private fun PreferencesGeneralTab(
         TextButton(onClick = onResetFeatureTips) {
             Text("Reset tips")
         }
+    }
+    HorizontalDivider()
+    PrefNavRow(
+        icon = Icons.Default.Info,
+        title = "About Redstart",
+        subtitle = "Version, etymology, and open-source licenses",
+        onClick = onOpenAbout,
+    )
+}
+
+@Composable
+private fun PreferencesAlertsTab(
+    pushHost: PushHostContext?,
+    onOpenPushNotifications: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (pushHost != null && pushHost.wsUrl.isNotBlank()) {
+        val pushActive = UnifiedPushManager.hasEnabledPushForHost(context, pushHost.hostId)
+        PrefNavRow(
+            icon = Icons.Default.NotificationsActive,
+            title = "Wake-Up Push Notifications",
+            subtitle = if (pushActive) {
+                "Active on ${pushHost.hostName.ifBlank { "this host" }} · tap to manage ntfy / UnifiedPush"
+            } else {
+                "Configure zero-relay ntfy, UnifiedPush, or webhook wake-up alerts"
+            },
+            onClick = onOpenPushNotifications,
+        )
+    } else {
+        Text(
+            text = "Connect to a Redstart host to configure wake-up push notifications.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+        )
     }
 }
 

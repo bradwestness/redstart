@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -233,11 +232,9 @@ private fun <T> SegmentedPreferenceGroup(
 }
 
 @Composable
-internal fun AppearanceAndAboutSection(
+internal fun AppearanceSettingsSection(
     appearance: AppearancePreferencesUi,
-    onOpenAbout: () -> Unit,
 ) {
-    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
     SegmentedPreferenceGroup(
         label = "Appearance",
         options = ThemePreference.entries.map { pref ->
@@ -260,19 +257,4 @@ internal fun AppearanceAndAboutSection(
         selected = appearance.chatTextSize,
         onSelect = appearance.onChatTextSizeChange,
     )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenAbout)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Default.Info,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text("About Redstart", style = MaterialTheme.typography.bodyLarge)
-    }
 }
