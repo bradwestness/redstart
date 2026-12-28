@@ -1,6 +1,6 @@
 /** Quick Remote-Agnostic Git Actions inside the Workspace Changes panel (Web UI). */
 import { apiGet, apiPost } from '@rs/api';
-import type { ChangeFileItem } from '@rs/changes_panel';
+import { type ChangeFileItem, resolveScopedBulkPaths } from '@rs/changes_panel';
 import { $, escapeHtml, getErrorMessage, lucideSvg } from '@rs/dom';
 import {
   closeGitActionDialog,
@@ -466,11 +466,17 @@ export function enhanceGitActionsPanel(
       ev.preventDefault();
       ev.stopPropagation();
       const op = bulkBtn.dataset.gitBulk;
+      const scopedPaths = resolveScopedBulkPaths(
+        currentItems,
+        bulkBtn.dataset.gitBulkScope || '',
+        op,
+      );
+      const body = scopedPaths ? { paths: scopedPaths } : { all: true };
       if (op === 'stage-all') {
-        void runPostAction(renderedCwd, '/workspace/git/stage', { all: true }, triggerRefresh)
+        void runPostAction(renderedCwd, '/workspace/git/stage', body, triggerRefresh)
           .catch(() => {});
       } else if (op === 'unstage-all') {
-        void runPostAction(renderedCwd, '/workspace/git/unstage', { all: true }, triggerRefresh)
+        void runPostAction(renderedCwd, '/workspace/git/unstage', body, triggerRefresh)
           .catch(() => {});
       }
       return;

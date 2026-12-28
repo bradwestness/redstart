@@ -21,6 +21,7 @@ struct WorkspaceChangesTab: View {
     @State private var showCommitSheet = false
     @State private var showBranchSheet = false
     @State private var showStashSheet = false
+    @State private var showGenerated = false
     @State private var pendingDiscardPath: String?
     @State private var pendingPushPlan: GitPushPlan?
 
@@ -75,10 +76,13 @@ struct WorkspaceChangesTab: View {
             await loadGitState()
         }
         .sheet(isPresented: $showCommitSheet) {
+            let genStaged = buckets.generated.filter(\.canUnstage).count
+            let genUntracked = buckets.generated.filter(\.isUntrackedFile).count
+            let genUnstaged = buckets.generated.count - genStaged - genUntracked
             GitCommitSheet(
-                stagedCount: buckets.staged.count,
-                unstagedCount: buckets.unstaged.count,
-                untrackedCount: buckets.untracked.count
+                stagedCount: buckets.staged.count + genStaged,
+                unstagedCount: buckets.unstaged.count + genUnstaged,
+                untrackedCount: buckets.untracked.count + genUntracked
             ) { message, stageAll in
                 await runGitMutation { wsUrl, token, cwd in
                     try coreGitCommit(
@@ -250,44 +254,57 @@ struct WorkspaceChangesTab: View {
                 }
                 .listRowBackground(palette.elevatedSurface)
             } else {
+                let hasGenerated = !buckets.generated.isEmpty
                 if !buckets.staged.isEmpty {
-                    changeSection(
-                        title: "Staged (\(buckets.staged.count))",
-                        items: buckets.staged,
-                        bulkTitle: "Unstage All"
-                    ) {
+                    let paths = buckets.staged.map(\.file.path)
+                    changeSection(title: "Staged (\(buckets.staged.count))", items: buckets.staged, bulkTitle: "Unstage All") {
                         Task {
                             _ = await runGitMutation { wsUrl, token, cwd in
-                                try coreGitUnstage(wsUrl: wsUrl, token: token, cwd: cwd, paths: [], all: true)
+                                try coreGitUnstage(wsUrl: wsUrl, token: token, cwd: cwd, paths: hasGenerated ? paths : [], all: !hasGenerated)
                             }
                         }
                     }
                 }
 
                 if !buckets.unstaged.isEmpty {
-                    changeSection(
-                        title: "Changes (\(buckets.unstaged.count))",
-                        items: buckets.unstaged,
-                        bulkTitle: "Stage All"
-                    ) {
+                    let paths = buckets.unstaged.map(\.file.path)
+                    changeSection(title: "Changes (\(buckets.unstaged.count))", items: buckets.unstaged, bulkTitle: "Stage All") {
                         Task {
                             _ = await runGitMutation { wsUrl, token, cwd in
-                                try coreGitStage(wsUrl: wsUrl, token: token, cwd: cwd, paths: [], all: true)
+                                try coreGitStage(wsUrl: wsUrl, token: token, cwd: cwd, paths: hasGenerated ? paths : [], all: !hasGenerated)
                             }
                         }
                     }
                 }
 
                 if !buckets.untracked.isEmpty {
-                    changeSection(
-                        title: "Untracked (\(buckets.untracked.count))",
-                        items: buckets.untracked,
-                        bulkTitle: "Stage All"
-                    ) {
-                        let paths = buckets.untracked.map(\.file.path)
+                    let paths = buckets.untracked.map(\.file.path)
+                    changeSection(title: "Untracked (\(buckets.untracked.count))", items: buckets.untracked, bulkTitle: "Stage All") {
                         Task {
                             _ = await runGitMutation { wsUrl, token, cwd in
                                 try coreGitStage(wsUrl: wsUrl, token: token, cwd: cwd, paths: paths, all: false)
+                            }
+                        }
+                    }
+                }
+
+                if hasGenerated {
+                    let genPaths = buckets.generated.map(\.file.path)
+                    let genAllStaged = buckets.allGeneratedStaged
+                    changeSection(
+                        title: "Generated (\(buckets.generated.count))",
+                        items: showGenerated ? buckets.generated : [],
+                        bulkTitle: genAllStaged ? "Unstage All" : "Stage All",
+                        collapsibleExpanded: showGenerated,
+                        onToggleCollapse: { showGenerated.toggle() }
+                    ) {
+                        Task {
+                            _ = await runGitMutation { wsUrl, token, cwd in
+                                if genAllStaged {
+                                    try coreGitUnstage(wsUrl: wsUrl, token: token, cwd: cwd, paths: genPaths, all: false)
+                                } else {
+                                    try coreGitStage(wsUrl: wsUrl, token: token, cwd: cwd, paths: genPaths, all: false)
+                                }
                             }
                         }
                     }
@@ -302,6 +319,8 @@ struct WorkspaceChangesTab: View {
         title: String,
         items: [GitChangeRowItem],
         bulkTitle: String,
+        collapsibleExpanded: Bool? = nil,
+        onToggleCollapse: (() -> Void)? = nil,
         onBulk: @escaping () -> Void
     ) -> some View {
         Section {
@@ -311,7 +330,7 @@ struct WorkspaceChangesTab: View {
                     isMutating: isMutating,
                     palette: palette,
                     onOpenPreview: {
-                        if row.section == .untracked {
+                        if row.isUntrackedFile {
                             onSelectFile(row.file.path)
                         } else {
                             onSelectDiff(row.file.path)
@@ -339,8 +358,20 @@ struct WorkspaceChangesTab: View {
             }
         } header: {
             HStack {
-                Text(title)
-                    .font(.caption2.weight(.semibold))
+                if let expanded = collapsibleExpanded, let onToggleCollapse {
+                    Button(action: onToggleCollapse) {
+                        HStack(spacing: 4) {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                            Text(title)
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(title)
+                        .font(.caption2.weight(.semibold))
+                }
                 Spacer()
                 Button(bulkTitle, action: onBulk)
                     .font(.caption2.weight(.semibold))
@@ -359,6 +390,7 @@ struct WorkspaceChangesTab: View {
         showCommitSheet = false
         showBranchSheet = false
         showStashSheet = false
+        showGenerated = false
         pendingDiscardPath = nil
         pendingPushPlan = nil
     }

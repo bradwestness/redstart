@@ -7,6 +7,7 @@ use tokio::process::Command;
 pub use crate::git_status::{GitFileChange, GitStatusResponse, git_status_summary};
 pub(crate) use crate::workspace_cmd::run_git_stdout_bounded;
 use crate::workspace_cmd::{GIT_PATCH_DIFF_FLAGS, GPU_COMMAND_TIMEOUT, run_command_stdout_bounded};
+pub use crate::workspace_file_nesting::WorkspaceFilesResponse;
 
 const MAX_FILE_BYTES: usize = 128 * 1024;
 const MAX_RAW_MEDIA_BYTES: usize = 8 * 1024 * 1024;
@@ -20,13 +21,6 @@ pub struct GitDiffResponse {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<crate::highlight::SemanticHighlight>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceFilesResponse {
-    pub cwd: String,
-    pub files: Vec<String>,
-    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,10 +257,14 @@ pub async fn list_workspace_files(
         matched.push(path);
     }
 
+    let nested_children =
+        crate::workspace_file_nesting::compute_workspace_nested_children(cwd, &matched).await;
+
     WorkspaceFilesResponse {
         cwd: cwd.display().to_string(),
         files: matched,
         truncated,
+        nested_children,
     }
 }
 

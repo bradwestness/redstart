@@ -38,25 +38,36 @@ internal fun filterGitChanges(files: List<GitFileChangeUi>, query: String): List
 
 /**
  * Splits changed files into Staged and Unstaged sections when both kinds exist; otherwise keeps
- * a single ungrouped section.
+ * a single ungrouped section. Files marked `linguist-generated` in `.gitattributes` are placed in
+ * a dedicated Generated section so primary changes stay focused.
  */
 internal fun groupGitChangeSections(files: List<GitFileChangeUi>): List<GitChangeSection> {
-    val staged = ArrayList<GitFileChangeUi>()
-    val unstaged = ArrayList<GitFileChangeUi>()
+    val primary = ArrayList<GitFileChangeUi>()
+    val generated = ArrayList<GitFileChangeUi>()
     for (file in files) {
-        val hasIndex = !file.indexStatus.isNullOrBlank() || (file.staged && file.status != "??")
-        val hasWorktree = !file.worktreeStatus.isNullOrBlank() || !hasIndex
-        if (hasIndex) staged.add(file)
-        if (hasWorktree) unstaged.add(file)
+        if (file.generated) generated.add(file) else primary.add(file)
     }
-    return if (staged.isNotEmpty() && unstaged.isNotEmpty()) {
-        listOf(
-            GitChangeSection(key = "staged", label = "Staged", files = staged),
-            GitChangeSection(key = "unstaged", label = "Changes", files = unstaged),
-        )
-    } else {
-        listOf(GitChangeSection(key = "all", label = "Changes", files = files))
+    val sections = ArrayList<GitChangeSection>(3)
+    if (primary.isNotEmpty()) {
+        val staged = ArrayList<GitFileChangeUi>()
+        val unstaged = ArrayList<GitFileChangeUi>()
+        for (file in primary) {
+            val hasIndex = !file.indexStatus.isNullOrBlank() || (file.staged && file.status != "??")
+            val hasWorktree = !file.worktreeStatus.isNullOrBlank() || !hasIndex
+            if (hasIndex) staged.add(file)
+            if (hasWorktree) unstaged.add(file)
+        }
+        if (staged.isNotEmpty() && unstaged.isNotEmpty()) {
+            sections.add(GitChangeSection(key = "staged", label = "Staged", files = staged))
+            sections.add(GitChangeSection(key = "unstaged", label = "Changes", files = unstaged))
+        } else {
+            sections.add(GitChangeSection(key = "all", label = "Changes", files = primary))
+        }
     }
+    if (generated.isNotEmpty()) {
+        sections.add(GitChangeSection(key = "generated", label = "Generated", files = generated))
+    }
+    return sections
 }
 
 internal fun isGitFileStagedOnly(file: GitFileChangeUi): Boolean =
@@ -66,10 +77,13 @@ internal fun isGitFileStagedOnly(file: GitFileChangeUi): Boolean =
 
 internal fun isChangeSectionStaged(section: GitChangeSection): Boolean =
     section.key == "staged" ||
-        (section.key == "all" && section.files.isNotEmpty() && section.files.all(::isGitFileStagedOnly))
+        ((section.key == "all" || section.key == "generated") &&
+            section.files.isNotEmpty() &&
+            section.files.all(::isGitFileStagedOnly))
 
 internal fun isChangeRowStaged(file: GitFileChangeUi, sectionKey: String): Boolean =
-    sectionKey == "staged" || (sectionKey == "all" && isGitFileStagedOnly(file))
+    sectionKey == "staged" ||
+        ((sectionKey == "all" || sectionKey == "generated") && isGitFileStagedOnly(file))
 
 internal fun statusForChangeSection(file: GitFileChangeUi, sectionKey: String): String = when (sectionKey) {
     "staged" -> file.indexStatus ?: file.status

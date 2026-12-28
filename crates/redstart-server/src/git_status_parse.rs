@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::git_status::{GitFileChange, GitStatusResponse, MAX_GIT_STATUS_FILES, NumstatEntry};
 
@@ -101,6 +101,7 @@ fn build_file_change(code: &str, path: String, old_path: Option<String>) -> Opti
         added: 0,
         removed: 0,
         binary: false,
+        generated: false,
         old_path: clean_old,
         index_status,
         worktree_status,
@@ -337,4 +338,33 @@ pub(crate) fn parse_name_status_z(bytes: &[u8]) -> HashMap<String, (String, Opti
         }
     }
     out
+}
+
+/// Parses `git check-attr --stdin -z linguist-generated` NUL-delimited triples
+/// (`<path>\0<attr>\0<value>\0`) into the set of paths marked generated (`true` or `set`).
+pub(crate) fn parse_check_attr_z(bytes: &[u8]) -> HashSet<String> {
+    let mut generated = HashSet::new();
+    let mut fields = bytes.split(|&b| b == 0);
+    while let Some(raw_path) = fields.next() {
+        if raw_path.is_empty() {
+            continue;
+        }
+        let Some(raw_attr) = fields.next() else {
+            break;
+        };
+        let Some(raw_val) = fields.next() else {
+            break;
+        };
+        if raw_attr != b"linguist-generated" {
+            continue;
+        }
+        let path = String::from_utf8_lossy(raw_path).into_owned();
+        let val = String::from_utf8_lossy(raw_val);
+        if val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case("set") {
+            generated.insert(path);
+        } else {
+            generated.remove(&path);
+        }
+    }
+    generated
 }

@@ -143,7 +143,7 @@ internal class WorkspaceInspectorCoordinator(
         cur: RedstartUiState,
         git: GitStatusUi?,
         history: GitHistoryUi?,
-        files: List<String>?,
+        files: WorkspaceFilesUi?,
         host: HostStatsUi?,
         remoteMeta: Pair<Set<String>, Set<String>>?,
     ): RedstartUiState = cur.copy(
@@ -151,7 +151,8 @@ internal class WorkspaceInspectorCoordinator(
         archivedSessionIds = remoteMeta?.second ?: cur.archivedSessionIds,
         gitStatus = git ?: cur.gitStatus,
         gitHistory = history ?: cur.gitHistory,
-        workspaceFiles = files ?: cur.workspaceFiles,
+        workspaceFiles = files?.files ?: cur.workspaceFiles,
+        workspaceNestedFiles = files?.nestedChildren ?: cur.workspaceNestedFiles,
         hostStats = host ?: cur.hostStats,
         workspaceLoading = false,
     )
@@ -175,7 +176,7 @@ internal class WorkspaceInspectorCoordinator(
         if (reqUrl.isEmpty() || !setLoadingIfCurrent(gen, myEpoch, reqHostId, reqUrl)) return
         val launched = launchSingleJob(gen, myEpoch, { next -> refreshJob.also { refreshJob = next } }) {
             val git = WorkspaceClient.fetchGitStatus(reqUrl, reqToken, reqCwd)
-            val files = WorkspaceClient.fetchFiles(reqUrl, reqToken, reqCwd, reqFileQuery)
+            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, reqFileQuery)
             val history = WorkspaceClient.fetchGitHistory(reqUrl, reqToken, reqCwd, reqGitPath, reqCheckpoints)
             val host = WorkspaceClient.fetchHostStats(reqUrl, reqToken, reqCwd)
             val remoteMeta = WorkspaceClient.fetchSessionMeta(reqUrl, reqToken)
@@ -226,14 +227,17 @@ internal class WorkspaceInspectorCoordinator(
         launchSingleJob(gen, myEpoch, { next -> fileSearchJob.also { fileSearchJob = next } }) {
             delay(150)
             if (!isActive || !isStillCurrent(myEpoch, reqHostId, reqUrl)) return@launchSingleJob
-            val files = WorkspaceClient.fetchFiles(reqUrl, reqToken, reqCwd, query)
+            val files = WorkspaceClient.fetchWorkspaceFiles(reqUrl, reqToken, reqCwd, query)
             if (files != null && isActive) {
                 state.update { cur ->
                     if (isStateCurrent(cur, myEpoch, reqHostId, reqUrl) &&
                         cur.workspaceFileQuery == query &&
                         cur.cwd == reqCwd
                     ) {
-                        cur.copy(workspaceFiles = files)
+                        cur.copy(
+                            workspaceFiles = files.files,
+                            workspaceNestedFiles = files.nestedChildren,
+                        )
                     } else {
                         cur
                     }

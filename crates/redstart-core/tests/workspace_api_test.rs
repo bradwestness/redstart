@@ -10,8 +10,8 @@ use redstart_core::{
     core_fetch_client_state, core_fetch_commit_diff, core_fetch_directories,
     core_fetch_file_content, core_fetch_files, core_fetch_git_diff, core_fetch_git_history,
     core_fetch_git_status, core_fetch_raw_media, core_fetch_schedules, core_fetch_session_meta,
-    core_parse_semantic_highlight_json, core_save_client_state, core_save_schedule,
-    core_search_server_sessions, core_upsert_session_meta,
+    core_fetch_workspace_files, core_parse_semantic_highlight_json, core_save_client_state,
+    core_save_schedule, core_search_server_sessions, core_upsert_session_meta,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -41,14 +41,26 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
                     "ahead": 2,
                     "behind": 0,
                     "cwd": q.get("cwd"),
-                    "files": [{
-                        "path": "src/lib.rs",
-                        "status": "M",
-                        "staged": true,
-                        "added": 12,
-                        "removed": 3,
-                        "binary": false
-                    }]
+                    "files": [
+                        {
+                            "path": "src/lib.rs",
+                            "status": "M",
+                            "staged": true,
+                            "added": 12,
+                            "removed": 3,
+                            "binary": false,
+                            "generated": false
+                        },
+                        {
+                            "path": "plates/std/.trn/core.trn",
+                            "status": "M",
+                            "staged": false,
+                            "added": 4,
+                            "removed": 1,
+                            "binary": false,
+                            "generated": true
+                        }
+                    ]
                 }))
                 .into_response()
             }),
@@ -146,7 +158,14 @@ async fn spawn_mock_api() -> (String, tokio::task::JoinHandle<()>) {
                 if !check_auth(&headers) {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
-                Json(json!({ "files": ["Cargo.toml", "src/lib.rs"] })).into_response()
+                Json(json!({
+                    "files": ["Cargo.toml", "Cargo.lock", "src/lib.rs"],
+                    "truncated": false,
+                    "nested_children": {
+                        "Cargo.toml": ["Cargo.lock"]
+                    }
+                }))
+                .into_response()
             }),
         )
         .route(
@@ -298,8 +317,11 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
     let git = core_fetch_git_status(&ws_url, tok.clone(), "/repo").expect("git");
     assert!(git.is_repo);
     assert_eq!(git.branch.as_deref(), Some("main"));
-    assert_eq!(git.files.len(), 1);
+    assert_eq!(git.files.len(), 2);
     assert_eq!(git.files[0].path, "src/lib.rs");
+    assert!(!git.files[0].generated);
+    assert_eq!(git.files[1].path, "plates/std/.trn/core.trn");
+    assert!(git.files[1].generated);
 
     let hist = core_fetch_git_history(&ws_url, tok.clone(), "/repo", None, false).expect("history");
     assert_eq!(hist.commits.len(), 1);
@@ -321,7 +343,18 @@ fn workspace_api_round_trips_all_endpoints_and_enforces_auth() {
     assert_eq!(diff.content, "+x");
 
     let files = core_fetch_files(&ws_url, tok.clone(), "/repo", "lib").expect("files");
-    assert_eq!(files, vec!["Cargo.toml", "src/lib.rs"]);
+    assert_eq!(files, vec!["Cargo.toml", "Cargo.lock", "src/lib.rs"]);
+
+    let ws_files =
+        core_fetch_workspace_files(&ws_url, tok.clone(), "/repo", "").expect("workspace files");
+    assert_eq!(
+        ws_files.files,
+        vec!["Cargo.toml", "Cargo.lock", "src/lib.rs"]
+    );
+    assert!(!ws_files.truncated);
+    assert_eq!(ws_files.nested_children.len(), 1);
+    assert_eq!(ws_files.nested_children[0].parent, "Cargo.toml");
+    assert_eq!(ws_files.nested_children[0].children, vec!["Cargo.lock"]);
 
     let preview =
         core_fetch_file_content(&ws_url, tok.clone(), "/repo", "logo.png").expect("preview");

@@ -9,6 +9,7 @@ pub struct CoreGitFileChange {
     pub added: i32,
     pub removed: i32,
     pub binary: bool,
+    pub generated: bool,
     pub old_path: Option<String>,
     pub index_status: Option<String>,
     pub worktree_status: Option<String>,
@@ -21,6 +22,19 @@ pub struct CoreGitStatus {
     pub ahead: i32,
     pub behind: i32,
     pub files: Vec<CoreGitFileChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreFileNestingGroup {
+    pub parent: String,
+    pub children: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreWorkspaceFiles {
+    pub files: Vec<String>,
+    pub truncated: bool,
+    pub nested_children: Vec<CoreFileNestingGroup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

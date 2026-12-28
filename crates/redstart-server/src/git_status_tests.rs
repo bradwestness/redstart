@@ -340,3 +340,66 @@ async fn git_status_summary_from_subdirectory_returns_cwd_relative_paths_and_sta
     assert!(diff.diff.contains("+fn b() {}"));
     assert_eq!(full.line_count, 3);
 }
+
+#[tokio::test]
+async fn git_status_summary_marks_linguist_generated_paths_respecting_overrides() {
+    let unique = format!(
+        "redstart-git-linguist-gen-test-{}-{}",
+        std::process::id(),
+        crate::host_identity::generate_host_id()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(dir.join("plates/std/.trn")).expect("mkdir");
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.name", "Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+
+    std::fs::write(
+        dir.join(".gitattributes"),
+        "**/.trn/**/*.trn linguist-generated=true\n*.lock linguist-generated\nkeep.lock linguist-generated=false\n",
+    )
+    .expect("write .gitattributes");
+    std::fs::write(dir.join("plates/std/math.trn.v.md"), "# math\n").expect("write spec");
+    std::fs::write(dir.join("plates/std/.trn/math.trn"), "(module std/math)\n").expect("write trn");
+    std::fs::write(dir.join("Cargo.lock"), "v1\n").expect("write lock");
+    std::fs::write(dir.join("keep.lock"), "v1\n").expect("write keep.lock");
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+
+    std::fs::write(dir.join("plates/std/math.trn.v.md"), "# math v2\n").expect("edit spec");
+    std::fs::write(
+        dir.join("plates/std/.trn/math.trn"),
+        "(module std/math (const A 1))\n",
+    )
+    .expect("edit trn");
+    std::fs::write(dir.join("Cargo.lock"), "v2\n").expect("edit lock");
+    std::fs::write(dir.join("keep.lock"), "v2\n").expect("edit keep.lock");
+
+    let summary = git_status_summary(&dir).await;
+    let sub_summary = git_status_summary(&dir.join("plates/std")).await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(!find_change(&summary.files, "plates/std/math.trn.v.md").generated);
+    assert!(find_change(&summary.files, "plates/std/.trn/math.trn").generated);
+    assert!(find_change(&summary.files, "Cargo.lock").generated);
+    assert!(!find_change(&summary.files, "keep.lock").generated);
+
+    // Subdirectory cwd resolves paths relative to cwd and still evaluates root .gitattributes.
+    assert!(!find_change(&sub_summary.files, "math.trn.v.md").generated);
+    assert!(find_change(&sub_summary.files, ".trn/math.trn").generated);
+}
+
+fn find_change<'a>(list: &'a [GitFileChange], p: &str) -> &'a GitFileChange {
+    list.iter()
+        .find(|f| f.path == p)
+        .unwrap_or_else(|| panic!("missing {p} in {list:?}"))
+}

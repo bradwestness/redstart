@@ -4,6 +4,21 @@ import { classifyDiffLineRoles } from '@rs/diff_parse';
 
 export type GitChangeKind = 'add' | 'del' | 'ren' | 'mod' | 'clean';
 
+export interface GitStatusSummary {
+  is_repo?: boolean;
+  branch?: string | null;
+  ahead?: number;
+  behind?: number;
+  files?: Array<{
+    path: string;
+    status: string;
+    staged?: boolean;
+    added?: number;
+    removed?: number;
+    generated?: boolean;
+  }>;
+}
+
 export interface SplitPath {
   dir: string | null;
   name: string;
@@ -12,6 +27,7 @@ export interface SplitPath {
 export interface TreeFile {
   name: string;
   path: string;
+  nested?: TreeFile[];
 }
 
 export interface TreeNode {
@@ -32,7 +48,46 @@ interface MutableDir {
 const byTreeName = (a: { name: string }, b: { name: string }): number =>
   a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 
-export function buildFileTree(paths: readonly string[]): TreeNode {
+function nestDirectoryFiles(
+  files: TreeFile[],
+  nestedChildren?: Readonly<Record<string, readonly string[]>>,
+): TreeFile[] {
+  if (!nestedChildren || files.length < 2) return files;
+  const byPath = new Map<string, TreeFile>();
+  for (const f of files) byPath.set(f.path, f);
+  const claimed = new Set<string>();
+  const childrenByParent = new Map<string, TreeFile[]>();
+  for (const parent of files) {
+    if (claimed.has(parent.path)) continue;
+    const rawChildren = nestedChildren[parent.path];
+    if (!rawChildren?.length) continue;
+    const matched: TreeFile[] = [];
+    for (const childPath of rawChildren) {
+      if (childPath === parent.path || claimed.has(childPath)) continue;
+      if (childrenByParent.has(childPath)) continue;
+      const child = byPath.get(childPath);
+      if (!child) continue;
+      claimed.add(childPath);
+      matched.push(child);
+    }
+    if (matched.length > 0) {
+      matched.sort(byTreeName);
+      childrenByParent.set(parent.path, matched);
+    }
+  }
+  if (!claimed.size) return files;
+  return files
+    .filter((f) => !claimed.has(f.path))
+    .map((f) => {
+      const nested = childrenByParent.get(f.path);
+      return nested ? { ...f, nested } : f;
+    });
+}
+
+export function buildFileTree(
+  paths: readonly string[],
+  nestedChildren?: Readonly<Record<string, readonly string[]>>,
+): TreeNode {
   const root: MutableDir = { name: '', path: '', dirs: new Map(), files: [] };
   for (const rawPath of paths) {
     const norm = String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
@@ -53,8 +108,9 @@ export function buildFileTree(paths: readonly string[]): TreeNode {
   }
   const finalize = (d: MutableDir, isRoot: boolean): TreeNode => {
     const dirs = [...d.dirs.values()].sort(byTreeName).map((c) => finalize(c, false));
-    const files = d.files.slice().sort(byTreeName);
-    const fileCount = files.length + dirs.reduce((acc, c) => acc + c.fileCount, 0);
+    const sortedFiles = d.files.slice().sort(byTreeName);
+    const fileCount = sortedFiles.length + dirs.reduce((acc, c) => acc + c.fileCount, 0);
+    const files = nestDirectoryFiles(sortedFiles, nestedChildren);
     const only = dirs[0];
     if (!isRoot && !files.length && dirs.length === 1 && only) {
       return { ...only, name: `${d.name}/${only.name}` };

@@ -1,7 +1,7 @@
 import RedstartCore
 import SwiftUI
 
-/// Searchable workspace file browser backed by `coreFetchFiles`.
+/// Searchable workspace file browser backed by `coreFetchWorkspaceFiles` with VS Code file nesting.
 struct WorkspaceFilesTab: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
@@ -11,10 +11,22 @@ struct WorkspaceFilesTab: View {
 
     @State private var query: String = ""
     @State private var files: [String] = []
+    @State private var nestedGroups: [CoreFileNestingGroup] = []
+    @State private var expandedNestedParents: Set<String> = []
+    @State private var lastLoadedCwd: String?
     @State private var loadFence = SheetLoadFence()
     @State private var loadFailed = false
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
+
+    private var visibleRows: [WorkspaceFileRowItem] {
+        WorkspaceFileNesting.flatten(
+            files: files,
+            nestedGroups: nestedGroups,
+            expandedParents: expandedNestedParents,
+            expandAll: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,8 +68,8 @@ struct WorkspaceFilesTab: View {
                 } else {
                     List {
                         Section {
-                            ForEach(files, id: \.self) { path in
-                                fileRow(path)
+                            ForEach(visibleRows) { row in
+                                fileRow(row)
                             }
                         } header: {
                             HStack {
@@ -110,40 +122,79 @@ struct WorkspaceFilesTab: View {
         .padding(.vertical, 10)
     }
 
-    private func fileRow(_ path: String) -> some View {
-        let split = WorkspaceFormatters.splitPath(path)
-        return Button {
-            onSelectFile(path)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: WorkspaceFormatters.fileIconName(for: path))
-                    .foregroundStyle(palette.infoText)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(split.fileName)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-                    if !split.directory.isEmpty {
-                        Text(split.directory)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+    private func fileRow(_ row: WorkspaceFileRowItem) -> some View {
+        let split = WorkspaceFormatters.splitPath(row.path)
+        return HStack(spacing: 8) {
+            if row.hasNestedChildren {
+                Button {
+                    if expandedNestedParents.contains(row.path) {
+                        expandedNestedParents.remove(row.path)
+                    } else {
+                        expandedNestedParents.insert(row.path)
                     }
+                } label: {
+                    Image(systemName: row.isNestedExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 22, height: 26)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(palette.secondaryText.opacity(0.6))
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    row.isNestedExpanded
+                        ? "Collapse nested files for \(split.fileName)"
+                        : "Expand nested files for \(split.fileName)"
+                )
             }
-            .contentShape(Rectangle())
+            Button {
+                onSelectFile(row.path)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: WorkspaceFormatters.fileIconName(for: row.path))
+                        .foregroundStyle(
+                            row.isNestedChild ? palette.infoText.opacity(0.75) : palette.infoText
+                        )
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(split.fileName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(
+                                row.isNestedChild ? palette.primaryText.opacity(0.8) : palette.primaryText
+                            )
+                            .lineLimit(1)
+                        if !split.directory.isEmpty {
+                            Text(split.directory)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    Spacer()
+                    if row.hasNestedChildren {
+                        Text("\(row.nestedCount)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(palette.tonalFill, in: Capsule())
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText.opacity(0.6))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .padding(.leading, row.isNestedChild ? 24 : 0)
         .listRowBackground(palette.elevatedSurface)
     }
 
     private func loadFiles(debounced: Bool) async {
+        if lastLoadedCwd != nil && lastLoadedCwd != cwd {
+            expandedNestedParents = []
+        }
+        lastLoadedCwd = cwd
         if debounced {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
@@ -161,7 +212,7 @@ struct WorkspaceFilesTab: View {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let fetched = await Task.detached {
-            coreFetchFiles(wsUrl: wsUrl, token: token, cwd: cwd, query: trimmedQuery)
+            coreFetchWorkspaceFiles(wsUrl: wsUrl, token: token, cwd: cwd, query: trimmedQuery)
         }.value
 
         guard !Task.isCancelled, store.connectionEpoch == epoch else {
@@ -171,7 +222,8 @@ struct WorkspaceFilesTab: View {
         guard loadFence.finishIfCurrent(seq: seq) else { return }
 
         if let fetched {
-            files = fetched
+            files = fetched.files
+            nestedGroups = fetched.nestedChildren
             loadFailed = false
         } else {
             loadFailed = true

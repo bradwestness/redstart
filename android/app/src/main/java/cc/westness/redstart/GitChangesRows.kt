@@ -255,7 +255,13 @@ internal fun GitChangesSummaryBar(
     addColor: Color,
     delColor: Color,
     workspaceDiagnostics: CoreLspDiagnosticsSnapshot? = null,
+    generatedCount: Int = 0,
 ) {
+    val fileSummaryText = when {
+        generatedCount > 0 && fileCount == 0 -> "$generatedCount generated"
+        generatedCount > 0 -> "$fileCount file${if (fileCount == 1) "" else "s"} ($generatedCount generated)"
+        else -> "$fileCount file${if (fileCount == 1) "" else "s"}"
+    }
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -272,7 +278,7 @@ internal fun GitChangesSummaryBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "$fileCount file${if (fileCount == 1) "" else "s"}",
+                text = fileSummaryText,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -370,7 +376,13 @@ internal fun GitChangeTreeFileRow(
                 fontFamily = FontFamily.Monospace,
                 textDecoration = if (isDeleted) TextDecoration.LineThrough else TextDecoration.None,
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDeleted) 0.72f else 1f),
+            color = MaterialTheme.colorScheme.onSurface.copy(
+                alpha = when {
+                    isDeleted -> 0.72f
+                    row.file.generated -> 0.78f
+                    else -> 1f
+                },
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -433,6 +445,23 @@ internal fun GitFileStatTrailing(
     addColor: Color,
     delColor: Color,
 ) {
+    if (file.generated) {
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        ) {
+            Text(
+                text = "GEN",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+    }
     if (file.binary) {
         Surface(
             shape = RoundedCornerShape(4.dp),

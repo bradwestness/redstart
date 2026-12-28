@@ -124,6 +124,14 @@
   font-size: 0.64rem; font-weight: 700; padding: 0 0.28rem; border-radius: 0.25rem;
   color: var(--rs-muted); border: 1px solid var(--rs-border); letter-spacing: 0.03em;
 }
+.rs-diff-gen {
+  font-size: 0.62rem; font-weight: 650; padding: 0 0.26rem; border-radius: 0.25rem;
+  color: var(--rs-muted); background: rgba(148, 163, 184, 0.12);
+  border: 1px solid var(--rs-border); letter-spacing: 0.03em;
+}
+.rs-file-generated { opacity: 0.78; }
+.rs-file-generated:hover { opacity: 1; }
+.rs-changes-section-generated { margin-top: 0.2rem; }
 .rs-tool-diff-badge {
   display: inline-flex; align-items: center; gap: 0.28rem;
   font-family: ui-monospace, monospace; font-size: 0.72rem; flex-shrink: 0; white-space: nowrap;
@@ -157,6 +165,13 @@
 .rs-tree-guides { display: inline-flex; align-self: stretch; flex-shrink: 0; }
 .rs-tree-guide { width: 13px; border-left: 1px solid rgba(148, 163, 184, 0.2); margin-left: 5px; box-sizing: border-box; }
 .rs-tree-chev { width: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--rs-muted); flex-shrink: 0; }
+.rs-tree-nest-btn {
+  margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer;
+  border-radius: 0.24rem; height: 18px;
+}
+.rs-tree-nest-btn:hover { color: var(--rs-text); background: rgba(148, 163, 184, 0.16); }
+.rs-tree-nested-child { opacity: 0.84; }
+.rs-tree-nested-child:hover { opacity: 1; }
 .rs-tree-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--rs-muted); flex-shrink: 0; }
 .rs-tree-dir .rs-tree-icon { color: var(--rs-folder-icon); }
 .rs-tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

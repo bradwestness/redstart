@@ -63,6 +63,7 @@ fun WorkspaceInspectorBottomSheet(
     gitHistoryPath: String?,
     gitHistoryIncludeCheckpoints: Boolean = false,
     files: List<String>,
+    nestedFiles: Map<String, List<String>> = emptyMap(),
     fileQuery: String,
     hostStats: HostStatsUi?,
     activePreview: FilePreviewUi?,
@@ -250,6 +251,7 @@ fun WorkspaceInspectorBottomSheet(
                     1 -> WorkspaceFilesTab(
                         cwd = cwd,
                         files = files,
+                        nestedFiles = nestedFiles,
                         gitStatus = gitStatus,
                         query = fileQuery,
                         onSearchChange = onSearchFiles,

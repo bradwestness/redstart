@@ -191,6 +191,7 @@ pub fn core_parse_git_status(raw_json: &str) -> Option<CoreGitStatus> {
                         added: opt_i32(o, "added", 0),
                         removed: opt_i32(o, "removed", 0),
                         binary: opt_bool(o, "binary", false),
+                        generated: opt_bool(o, "generated", false),
                         old_path: opt_trimmed(o, "old_path"),
                         index_status: opt_trimmed(o, "index_status"),
                         worktree_status: opt_trimmed(o, "worktree_status"),
