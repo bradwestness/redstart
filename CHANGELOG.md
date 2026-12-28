@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-28
+
 ### Changed
 - **Focused Preferences Categories & Full-Width Switch Alignment (Web UI, Android & iOS):** Split the overloaded Preferences `General` tab into focused **General**, **Display** (Appearance, Chat Font, Chat Text Size), and **Alerts** (Browser & Wake-Up Push Notifications) tabs alongside **Voice** and **Auth** across Web UI and Android, aligned iOS Settings sections (`Display`, `Alerts`, `Voice`) in `HostSetupSheet.swift`, and overrode Pico CSS's `fit-content` label rule so `Send on Enter` and Voice switch rows span full width with right-aligned toggles ([web_prefs.rs](crates/redstart-server/src/web_prefs.rs), [06-modals.css](crates/redstart-server/assets/css/06-modals.css), [prefs.ts](crates/redstart-server/assets/ts/prefs.ts), [PreferencesSheet.kt](android/app/src/main/java/cc/westness/redstart/PreferencesSheet.kt), [HostSetupSheet.swift](ios/Redstart/Sources/Views/HostSetupSheet.swift)).
 
