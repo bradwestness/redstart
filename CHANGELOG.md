@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
 ### Added
 - **Expanded `.gitattributes`, `.vscode/settings.json` & `.editorconfig` Support Across All Platforms (`redstart-server`, `redstart-core`, Web UI, Android, iOS):**
   - Evaluated `linguist-vendored`, `binary`, `-diff`, and `linguist-language` alongside `linguist-generated` in `git check-attr` ([git_status.rs](crates/redstart-server/src/git_status.rs), [git_status_parse.rs](crates/redstart-server/src/git_status_parse.rs), [web_git_changes.rs](crates/redstart-server/src/web_git_changes.rs)): vendored files collapse cleanly alongside generated files with `VENDOR` pills, `-diff`/`binary` files suppress noisy untracked text diffs and display `BIN`, and `linguist-language` overrides syntax highlighting.
