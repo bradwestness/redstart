@@ -1,0 +1,84 @@
+    <section id="showcase" class="section section-alt" data-track-section="showcase">
+      <div class="container">
+        <div class="showcase-head">
+          <div>
+            <div class="field-eyebrow">01 / Field View</div>
+            <h2>See Redstart in Action</h2>
+            <p class="section-lead">
+              Full parity across the Web PWA, Android phones &amp; tablets, and native iOS / iPadOS—from multi-host chat, rendered Mermaid &amp; LaTeX, Dynamic Agent Panels, and Git graphs to E2EE Private Shell, Sandboxed Virtual Browser, and Hands-Free voice below. Toggle the site theme to preview both dark and light modes.
+            </p>
+          </div>
+          <div class="carousel-controls" aria-label="Carousel controls">
+            <span id="carousel-counter" class="carousel-counter" aria-live="polite">1 / 12</span>
+            <button type="button" id="carousel-prev" class="carousel-nav-btn" aria-label="Previous screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+            <button type="button" id="carousel-next" class="carousel-nav-btn" aria-label="Next screenshot"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+          </div>
+        </div>
+
+        <div class="showcase-tabs" role="tablist" aria-label="Screenshot slides">
+          <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-slide="0">Web · Workspace</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="1">Web · Dynamic Panels</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="2">Web · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="3">Android · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="4">Android · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="5">Android · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="6">Tablet · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="7">Tablet · Git Graph</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="8">iOS · Chat</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="9">iOS · Workspace</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="10">iOS · Menu</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-slide="11">iPadOS · Split View</button>
+        </div>
+
+        <div id="showcase-carousel" class="carousel coverflow" tabindex="0" aria-roledescription="carousel" aria-label="Redstart screenshots">
+          <div class="coverflow-stage">
+            <div id="carousel-track" class="coverflow-track">
+              @include('partials/showcase_slides_web.trn.html')
+              @include('partials/showcase_slides_android.trn.html')
+              @include('partials/showcase_slides_ios.trn.html')
+            </div>
+            <div class="coverflow-floor" aria-hidden="true"></div>
+          </div>
+
+          <div class="coverflow-scrubber-wrap" aria-label="Cover Flow scrubber">
+            <div class="coverflow-ticks" aria-hidden="true">
+              <span class="coverflow-tick" data-slide="0"></span>
+              <span class="coverflow-tick" data-slide="1"></span>
+              <span class="coverflow-tick" data-slide="2"></span>
+              <span class="coverflow-tick" data-slide="3"></span>
+              <span class="coverflow-tick" data-slide="4"></span>
+              <span class="coverflow-tick" data-slide="5"></span>
+              <span class="coverflow-tick" data-slide="6"></span>
+              <span class="coverflow-tick" data-slide="7"></span>
+              <span class="coverflow-tick" data-slide="8"></span>
+              <span class="coverflow-tick" data-slide="9"></span>
+              <span class="coverflow-tick" data-slide="10"></span>
+              <span class="coverflow-tick" data-slide="11"></span>
+            </div>
+            <input id="coverflow-scrubber"
+                   class="coverflow-scrubber"
+                   type="range"
+                   min="0"
+                   max="11"
+                   step="0.01"
+                   value="0"
+                   aria-label="Scrub through Redstart screenshots" />
+          </div>
+
+          <div class="coverflow-caption-bar" aria-live="polite">
+            <div class="coverflow-caption-text">
+              <strong id="coverflow-title">Web UI · 3-Pane Workspace</strong>
+              <span id="coverflow-desc">Live-first unified multi-host sidebar, borderless chat canvas with floating composer dock, Mermaid diagrams, turn telemetry, and flush Workspace Inspector with Quick Git Actions, Switch Agent, Move to Host, and Cross-OS Verify.</span>
+            </div>
+            <span class="coverflow-hint">Drag, scrub, or click side previews &middot; Click center to zoom</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 16 C280 4 560 22 860 10 C1120 2 1300 18 1440 12 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 16 C280 4 560 22 860 10 C1120 2 1300 18 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>

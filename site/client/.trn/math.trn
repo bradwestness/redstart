@@ -1,0 +1,361 @@
+; Pure, Z3-verified fixed-point math & CSS formatters for `redstart.westness.cc`.
+(module redstart_site_client/math
+  (use std/alloc/str_buf as sb)
+
+  (fn bytes_eq
+    (params (ref a bytes) (ref b bytes))
+    (eff)
+    (ret bool)
+    (body
+      (let n (len a))
+      (if (ne n (len b)) (then (ret false)))
+      (let_mut i 0)
+      (while (inv (and (ge i 0) (le i n))) (decreases (sub n i)) (lt i n)
+        (if (ne (load_u8 a i) (load_u8 b i)) (then (ret false)))
+        (set i (add i 1)))
+      (ret true)))
+
+  (fn clamp_i64
+    (params (val v i64) (val lo i64) (val hi i64))
+    (eff)
+    (req (le lo hi))
+    (ens (and (ge result lo) (le result hi)))
+    (ret i64)
+    (body
+      (if (lt v lo) (then (ret lo)))
+      (if (gt v hi) (then (ret hi)))
+      (ret v)))
+
+  (fn wrap_index
+    (params (val n i64) (val total i64))
+    (eff)
+    (req (and (ge total 1) (le total 1000)))
+    (ens (and (ge result 0) (lt result total)))
+    (ret i64)
+    (body
+      (let clamped (call clamp_i64 n -1000000 1000000))
+      (let_mut r 0)
+      (if (ge clamped 0)
+        (then (set r (rem clamped total)))
+        (else
+          (let mag (sub 0 clamped))
+          (let m (rem mag total))
+          (set r (select (eq m 0) 0 (sub total m)))))
+      (ret r)))
+
+  (fn signed_offset_int
+    (params (val i i64) (val active i64) (val total i64))
+    (eff)
+    (req (and (ge total 1) (le total 1000) (ge i 0) (lt i total) (ge active 0) (lt active total)))
+    (ens (and (ge result (sub 0 total)) (le result total)))
+    (ret i64)
+    (body
+      (let_mut diff (sub i active))
+      (let half (div total 2))
+      (if (gt (mul diff 2) total) (then (set diff (sub diff total))))
+      (if (le (mul diff 2) (sub 0 total)) (then (set diff (add diff total))))
+      (if (and (eq (rem total 2) 0) (eq diff (sub 0 half))) (then (set diff half)))
+      (ret diff)))
+
+  (fn signed_offset_milli
+    (params (val i_milli i64) (val pos_milli i64) (val total_milli i64))
+    (eff)
+    (req (and (ge total_milli 1000) (le total_milli 1000000)
+              (ge i_milli -10000000) (le i_milli 10000000)
+              (ge pos_milli -10000000) (le pos_milli 10000000)))
+    (ens (and (ge result (sub 0 total_milli)) (le result total_milli)))
+    (ret i64)
+    (body
+      (let raw (sub i_milli pos_milli))
+      (let_mut d 0)
+      (if (ge raw 0)
+        (then (set d (rem raw total_milli)))
+        (else
+          (let mag (sub 0 raw))
+          (let r (rem mag total_milli))
+          (set d (select (eq r 0) 0 (sub total_milli r)))))
+      (let half (div total_milli 2))
+      (if (gt d half) (then (set d (sub d total_milli))))
+      (ret d)))
+
+  (fn round_milli
+    (params (val v_milli i64))
+    (eff)
+    (req (and (ge v_milli -100000000) (le v_milli 100000000)))
+    (ret i64)
+    (body
+      (let shifted (add v_milli 500))
+      (if (ge shifted 0)
+        (then (ret (div shifted 1000)))
+        (else
+          (let mag (sub 0 shifted))
+          (let q (div mag 1000))
+          (let r (rem mag 1000))
+          (ret (select (eq r 0) (sub 0 q) (sub 0 (add q 1))))))))
+
+  (fn parse_milli
+    (params (ref s bytes))
+    (eff)
+    (ret i64)
+    (body
+      (let n (len s))
+      (let_mut i 0)
+      (while (inv (and (ge i 0) (le i n))) (decreases (sub n i))
+        (and (lt i n) (le (load_u8 s i) 32))
+        (set i (add i 1)))
+      (if (ge i n) (then (ret -999999999)))
+      (let_mut neg false)
+      (if (eq (load_u8 s i) 45)
+        (then (set neg true) (set i (add i 1)))
+        (else (if (eq (load_u8 s i) 43) (then (set i (add i 1))))))
+      (let_mut whole 0) (let_mut frac 0) (let_mut fscale 100)
+      (let_mut in_frac false) (let_mut has_digit false)
+      (while (inv (and (ge i 0) (le i n) (ge whole 0) (le whole 100000) (ge frac 0) (le frac 1000)
+                       (ge fscale 0) (le fscale 100)))
+        (decreases (sub n i)) (lt i n)
+        (let c (load_u8 s i))
+        (if (and (ge c 48) (le c 57))
+          (then
+            (set has_digit true)
+            (let d (sub c 48))
+            (if in_frac
+              (then
+                (if (ge fscale 1)
+                  (then
+                    (let next_f (add frac (mul d fscale)))
+                    (if (le next_f 999) (then (set frac next_f)))
+                    (set fscale (div fscale 10)))))
+              (else
+                (if (lt whole 10000) (then (set whole (add (mul whole 10) d)))))))
+          (else
+            (if (and (eq c 46) (not in_frac))
+              (then (set in_frac true))
+              (else (break)))))
+        (set i (add i 1)))
+      (if (not has_digit) (then (ret -999999999)))
+      (let mag (add (mul whole 1000) frac))
+      (ret (select neg (sub 0 mag) mag))))
+
+  (fn parse_int_slice
+    (params (ref s bytes) (val start i64) (val end i64))
+    (eff)
+    (req (and (ge start 0) (ge end start) (le end (len s))))
+    (ret i64)
+    (body
+      (if (ge start end) (then (ret 0)))
+      (let_mut i start)
+      (let_mut neg false)
+      (if (eq (load_u8 s i) 45)
+        (then (set neg true) (set i (add i 1))))
+      (let_mut acc 0) (let_mut has_d false)
+      (while (inv (and (ge i start) (le i end) (ge acc 0) (le acc 10000)))
+        (decreases (sub end i)) (lt i end)
+        (let c (load_u8 s i))
+        (if (and (ge c 48) (le c 57))
+          (then
+            (set has_d true)
+            (if (lt acc 1000) (then (set acc (add (mul acc 10) (sub c 48))))))
+          (else (break)))
+        (set i (add i 1)))
+      (if (not has_d) (then (ret 0)))
+      (ret (select neg (sub 0 acc) acc))))
+
+  (fn parse_query_slide
+    (params (ref search bytes))
+    (eff)
+    (ret i64)
+    (body
+      (let n (len search))
+      (let_mut i 0)
+      (while (inv (and (ge i 0) (le i n))) (decreases (sub n i)) (lt i n)
+        (let c (load_u8 search i))
+        (if (or (eq c 63) (eq c 38))
+          (then (set i (add i 1)))
+          (else
+            (let start i)
+            (set i (add i 1))
+            (while (inv (and (ge i (add start 1)) (le i n))) (decreases (sub n i))
+              (and (lt i n) (ne (load_u8 search i) 38))
+              (set i (add i 1)))
+            (let seg_len (sub i start))
+            (if (ge seg_len 6)
+              (then
+                (if (and (eq (load_u8 search start) 115)
+                         (eq (load_u8 search (add start 1)) 108)
+                         (eq (load_u8 search (add start 2)) 105)
+                         (eq (load_u8 search (add start 3)) 100)
+                         (eq (load_u8 search (add start 4)) 101)
+                         (eq (load_u8 search (add start 5)) 61))
+                  (then (ret (call parse_int_slice search (add start 6) i)))))))))
+      (ret 0)))
+
+  (fn push_fixed
+    (params (mut b sb::StrBuf) (val val_in i64) (val decimals i64))
+    (eff alloc)
+    (req (and (ge decimals 1) (le decimals 3) (ge val_in -100000000) (le val_in 100000000)))
+    (ret unit)
+    (body
+      (let_mut mag val_in)
+      (if (lt val_in 0)
+        (then
+          (do (call sb::str_buf_push_u8 b 45))
+          (set mag (sub 0 val_in))))
+      (let scale (select (eq decimals 1) 10 (select (eq decimals 2) 100 1000)))
+      (let whole (div mag scale))
+      (let frac (rem mag scale))
+      (do (call sb::str_buf_push_i64 b whole))
+      (do (call sb::str_buf_push_u8 b 46))
+      (if (eq decimals 1)
+        (then (do (call sb::str_buf_push_u8 b (add 48 frac))))
+        (else
+          (if (eq decimals 2)
+            (then
+              (do (call sb::str_buf_push_u8 b (add 48 (div frac 10))))
+              (do (call sb::str_buf_push_u8 b (add 48 (rem frac 10)))))
+            (else
+              (do (call sb::str_buf_push_u8 b (add 48 (div frac 100))))
+              (do (call sb::str_buf_push_u8 b (add 48 (rem (div frac 10) 10))))
+              (do (call sb::str_buf_push_u8 b (add 48 (rem frac 10))))))))
+      (ret unit)))
+
+  (fn format_fixed
+    (params (val val_in i64) (val decimals i64))
+    (eff alloc)
+    (req (and (ge decimals 1) (le decimals 3) (ge val_in -100000000) (le val_in 100000000)))
+    (ens (ge (len result) 3))
+    (ret bytes)
+    (body
+      (let b (call sb::str_buf_new 24))
+      (do (call push_fixed b val_in decimals))
+      (let out (call sb::str_buf_finish b))
+      (if (lt (len out) 3) (then (ret "0.0")))
+      (ret out)))
+
+  (fn format_parallax_transform
+    (params (val scroll_y i64) (val speed_milli i64))
+    (eff alloc)
+    (ens (ge (len result) 18))
+    (ret bytes)
+    (body
+      (let sy (call clamp_i64 scroll_y 0 100000))
+      (let sp (call clamp_i64 speed_milli 0 10000))
+      ; shiftY in tenths of px = clamp(sy * (sp / 1000) * 0.16 * 10, 0, 220) = (sy * sp * 16) / 10000
+      (let raw (div (add (mul (mul sy sp) 16) 5000) 10000))
+      (let shift_10 (call clamp_i64 raw 0 220))
+      (let b (call sb::str_buf_new 40))
+      (do (call sb::str_buf_push_bytes b "translate3d(0, "))
+      (do (call push_fixed b shift_10 1))
+      (do (call sb::str_buf_push_bytes b "px, 0)"))
+      (let out (call sb::str_buf_finish b))
+      (if (lt (len out) 18) (then (ret "translate3d(0, 0.0px, 0)")))
+      (ret out)))
+
+  (fn format_coverflow_transform
+    (params (val d_milli i64) (val is_compact bool))
+    (eff alloc)
+    (req (and (ge d_milli -1000000) (le d_milli 1000000)))
+    (ens (ge (len result) 24))
+    (ret bytes)
+    (body
+      (let sign (select (lt d_milli 0) -1 1))
+      (let ad (select (lt d_milli 0) (sub 0 d_milli) d_milli))
+      (let x1 (select is_compact 34 48))
+      (let x2 (select is_compact 56 76))
+      (let z1 (select is_compact 130 150))
+      (let rot1 (select is_compact 30 38))
+      (let_mut tx_100 0) (let_mut tz_10 0) (let_mut ry_100 0) (let_mut sc_1000 1000)
+      (if (le ad 1000)
+        (then
+          (set tx_100 (mul sign (div (mul x1 ad) 10)))
+          (set tz_10 (sub 0 (div (mul z1 ad) 100)))
+          (set ry_100 (mul (sub 0 sign) (div (mul rot1 ad) 10)))
+          (set sc_1000 (sub 1000 (div (mul 200 ad) 1000))))
+        (else
+          (if (le ad 2000)
+            (then
+              (let t1 (sub ad 1000))
+              (set tx_100 (mul sign (add (mul x1 100) (div (mul (sub x2 x1) t1) 10))))
+              (set tz_10 (sub (sub 0 (mul z1 10)) (div (mul (sub 290 z1) t1) 100)))
+              (set ry_100 (mul (sub 0 sign) (add (mul rot1 100) (div (mul (sub 50 rot1) t1) 10))))
+              (set sc_1000 (sub 800 (div (mul 160 t1) 1000))))
+            (else
+              (let t2 (call clamp_i64 (sub ad 2000) 0 1000))
+              (set tx_100 (mul sign (add (mul x2 100) t2)))
+              (set tz_10 (sub -2900 (div (mul 90 t2) 100)))
+              (set ry_100 (mul (sub 0 sign) 5000))
+              (set sc_1000 (sub 640 (div (mul 100 t2) 1000)))))))
+      (let b (call sb::str_buf_new 96))
+      (do (call sb::str_buf_push_bytes b "translate3d(calc(-50% + "))
+      (do (call push_fixed b tx_100 2))
+      (do (call sb::str_buf_push_bytes b "%), -50%, "))
+      (do (call push_fixed b tz_10 1))
+      (do (call sb::str_buf_push_bytes b "px) rotateY("))
+      (do (call push_fixed b ry_100 2))
+      (do (call sb::str_buf_push_bytes b "deg) scale("))
+      (do (call push_fixed b sc_1000 3))
+      (do (call sb::str_buf_push_u8 b 41))
+      (let out (call sb::str_buf_finish b))
+      (if (lt (len out) 24) (then (ret "translate3d(-50%, -50%, 0px) scale(1.000)")))
+      (ret out)))
+
+  (fn format_coverflow_opacity
+    (params (val d_milli i64) (val is_compact bool))
+    (eff alloc)
+    (req (and (ge d_milli -1000000) (le d_milli 1000000)))
+    (ens (ge (len result) 5))
+    (ret bytes)
+    (body
+      (let ad (select (lt d_milli 0) (sub 0 d_milli) d_milli))
+      (let_mut op_1000 0)
+      (if (le ad 1000)
+        (then (set op_1000 (sub 1000 (div (mul 220 ad) 1000))))
+        (else
+          (if (le ad 2000)
+            (then
+              (let t1 (sub ad 1000))
+              (if is_compact
+                (then (set op_1000 (div (mul 780 (sub 1000 t1)) 1000)))
+                (else (set op_1000 (sub 780 (div (mul 420 t1) 1000))))))
+            (else
+              (let t2 (call clamp_i64 (sub ad 2000) 0 1000))
+              (set op_1000 (select is_compact 0 (div (mul 360 (sub 1000 t2)) 1000)))))))
+      (let out (call format_fixed (call clamp_i64 op_1000 0 1000) 3))
+      (if (lt (len out) 5) (then (ret "0.000")))
+      (ret out)))
+
+  (fn format_coverflow_brightness
+    (params (val d_milli i64))
+    (eff alloc)
+    (req (and (ge d_milli -1000000) (le d_milli 1000000)))
+    (ens (ge (len result) 17))
+    (ret bytes)
+    (body
+      (let ad (select (lt d_milli 0) (sub 0 d_milli) d_milli))
+      (let_mut br_1000 560)
+      (if (le ad 1000)
+        (then (set br_1000 (sub 1000 (div (mul 240 ad) 1000))))
+        (else
+          (if (le ad 2000)
+            (then
+              (let t1 (sub ad 1000))
+              (set br_1000 (sub 760 (div (mul 200 t1) 1000)))))))
+      (let b (call sb::str_buf_new 24))
+      (do (call sb::str_buf_push_bytes b "brightness("))
+      (do (call push_fixed b (call clamp_i64 br_1000 0 1000) 3))
+      (do (call sb::str_buf_push_u8 b 41))
+      (let out (call sb::str_buf_finish b))
+      (if (lt (len out) 17) (then (ret "brightness(1.000)")))
+      (ret out)))
+
+  (fn coverflow_z_index
+    (params (val d_milli i64))
+    (eff)
+    (req (and (ge d_milli -1000000) (le d_milli 1000000)))
+    (ens (and (ge result 1) (le result 30)))
+    (ret i64)
+    (body
+      (let ad (select (lt d_milli 0) (sub 0 d_milli) d_milli))
+      (if (ge ad 3000) (then (ret 1)))
+      (let z (div (add (sub 30000 (mul ad 10)) 500) 1000))
+      (ret (call clamp_i64 z 1 30))))
+)

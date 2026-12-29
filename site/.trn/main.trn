@@ -1,0 +1,106 @@
+; Pure-Terrane Slipform + Tarmac static site builder for `redstart.westness.cc`.
+(module redstart_site/main
+  (use std/alloc/str_buf as sb)
+  (use std/fs/file as fs)
+  (use std/text/str as tstr)
+  (use ext/browser/bridge as br)
+  (use redstart_site/views/index as v_index)
+  (use redstart_site/views/demos as v_demos)
+  (use redstart_site/views/privacy as v_privacy)
+  (use redstart_site/views/sitemap as v_sitemap)
+
+  (fn join_path
+    (params (ref a bytes) (ref b bytes))
+    (eff alloc)
+    (ret bytes)
+    (body
+      (let out (call sb::str_buf_new 128))
+      (do (call sb::str_buf_push_bytes out a))
+      (if (and (gt (len a) 0) (not (call tstr::ends_with a "/")))
+        (then (do (call sb::str_buf_push_u8 out 47))))
+      (do (call sb::str_buf_push_bytes out b))
+      (ret (call sb::str_buf_finish out))))
+
+  (fn mkdir_parents
+    (params (ref path bytes))
+    (eff alloc fs)
+    (ret unit)
+    (body
+      (let n (len path))
+      (let_mut i 1)
+      (while (inv (and (ge i 1) (le i (add n 1)))) (decreases (sub (add n 1) i)) (lt i n)
+        (if (eq (load_u8 path i) 47)
+          (then (let _m (host fs.mkdir (subslice_bytes path 0 i)))))
+        (set i (add i 1)))
+      (ret unit)))
+
+  (fn parse_flag_val
+    (params (ref args bytes) (ref flag bytes))
+    (eff alloc)
+    (ret bytes)
+    (body
+      (let pos (call tstr::index_of args flag))
+      (if (lt pos 0) (then (ret "")))
+      (let s0 (add pos (len flag)))
+      (let n (len args))
+      (let_mut s s0)
+      (while (inv (and (ge s 0) (le s n))) (decreases (sub n s))
+        (and (lt s n) (le (load_u8 args s) 32))
+        (set s (add s 1)))
+      (let_mut e s)
+      (while (inv (and (ge e s) (le e n))) (decreases (sub n e))
+        (and (lt e n) (gt (load_u8 args e) 32))
+        (set e (add e 1)))
+      (ret (subslice_bytes args s (sub e s)))))
+
+  (fn write_file
+    (params (ref out_dir bytes) (ref rel bytes) (ref content bytes))
+    (eff alloc fs)
+    (ret bool)
+    (body
+      (let dst (call join_path out_dir rel))
+      (do (call mkdir_parents dst))
+      (ret (call fs::write_bytes dst content))))
+
+  (fn copy_asset
+    (params (ref src_dir bytes) (ref out_dir bytes) (ref rel bytes))
+    (eff alloc fs)
+    (ret bool)
+    (body
+      (let src (call join_path src_dir rel))
+      (let dst (call join_path out_dir rel))
+      (do (call mkdir_parents dst))
+      (ret (call fs::copy_file src dst))))
+
+  (fn main
+    (params (ref args bytes))
+    (eff alloc io fs)
+    (ens (or (eq result 0) (eq result 1)))
+    (ret i64)
+    (body
+      (let in_site_dir (call fs::exists "styles.css"))
+      (let src_dir (select in_site_dir "." "site"))
+      (let out_arg (call parse_flag_val args "--out"))
+      (let default_out (select in_site_dir "dist" "site/dist"))
+      (let out_dir (select (gt (len out_arg) 0) out_arg default_out))
+      (let _md (host fs.mkdir out_dir))
+      (let ok1 (call write_file out_dir "index.html" (call v_index::render)))
+      (let ok2 (call write_file out_dir "demos.html" (call v_demos::render)))
+      (let ok3 (call write_file out_dir "privacy.html" (call v_privacy::render)))
+      (let ok4 (call write_file out_dir "sitemap.xml" (call v_sitemap::render)))
+      (let ok5 (call write_file out_dir "wasm/terrane.boot.mjs" (call br::boot_module_js)))
+      (let ok6 (call copy_asset src_dir out_dir "styles.css"))
+      (let ok7 (call copy_asset src_dir out_dir "tokens.css"))
+      (let ok8 (call copy_asset src_dir out_dir "robots.txt"))
+      (let ok9 (call copy_asset src_dir out_dir "og-image.png"))
+      (if (not (and ok1 ok2 ok3 ok4 ok5 ok6 ok7 ok8 ok9))
+        (then
+          (do (host io.write_bytes "redstart_site build failed\n"))
+          (ret 1)))
+      (let msg (call sb::str_buf_new 128))
+      (do (call sb::str_buf_push_bytes msg "Slipform redstart_site build ok: 3 pages, sitemap.xml, 4 static assets, wasm/terrane.boot.mjs -> "))
+      (do (call sb::str_buf_push_bytes msg out_dir))
+      (do (call sb::str_buf_push_u8 msg 10))
+      (do (host io.write_bytes (call sb::str_buf_finish msg)))
+      (ret 0)))
+)

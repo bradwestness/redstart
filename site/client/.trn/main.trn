@@ -1,0 +1,22 @@
+; Pure-Terrane browser Wasm entrypoint for `redstart.westness.cc` (`redstart_site_client/main`).
+(module redstart_site_client/main
+  (use redstart_site_client/theme as theme)
+  (use redstart_site_client/install as install)
+  (use redstart_site_client/scroll as scroll)
+  (use redstart_site_client/platforms as platforms)
+  (use redstart_site_client/lightbox as lightbox)
+  (use redstart_site_client/coverflow_input as cf_in)
+
+  (fn mount
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (do (call theme::mount_theme))
+      (do (call install::mount_install))
+      (do (call scroll::mount_scroll))
+      (do (call platforms::mount_platforms))
+      (do (call lightbox::mount_lightbox))
+      (do (call cf_in::mount_coverflow))
+      (ret unit)))
+)

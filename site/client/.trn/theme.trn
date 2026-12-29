@@ -1,0 +1,120 @@
+; Theme toggle & dark/light screenshot synchronization (`redstart_site_client/theme`).
+(module redstart_site_client/theme
+  (use ext/browser/js as js)
+  (use ext/browser/ux as ux)
+  (use ext/browser/storage as st)
+  (use redstart_site_client/math as m)
+
+  (fn is_effective_light
+    (params)
+    (eff alloc dom)
+    (ret bool)
+    (body
+      (let root (call js::get js::JS_DOC "documentElement"))
+      (if (gt root 0)
+        (then
+          (let attr (call js::to_str_drop (call js::call1_str root "getAttribute" "data-theme")))
+          (do (call js::drop root))
+          (if (call m::bytes_eq attr "light") (then (ret true)))
+          (if (call m::bytes_eq attr "dark") (then (ret false)))))
+      (ret (call ux::match_media "(prefers-color-scheme: light)"))))
+
+  (fn sync_lightbox_theme_img
+    (params (val is_light bool))
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let src_img (call js::get js::JS_STATE "activeLbSrcImg"))
+      (if (le src_img 0) (then (ret unit)))
+      (let lb (call js::query_el "#lightbox"))
+      (let lb_img (call js::query_el "#lightbox-img"))
+      (if (and (gt lb 0) (gt lb_img 0) (call js::get_bool lb "open"))
+        (then
+          (let attr_name (select is_light "data-src-light" "data-src-dark"))
+          (let next_src (call js::to_str_drop (call js::call1_str src_img "getAttribute" attr_name)))
+          (if (gt (len next_src) 0)
+            (then
+              (do (call js::set_str lb_img "src" next_src))
+              (do (call js::drop (call js::call2_str lb_img "setAttribute" "src" next_src)))))))
+      (do (call js::drop lb_img))
+      (do (call js::drop lb))
+      (do (call js::drop src_img))
+      (ret unit)))
+
+  (fn sync_theme_images
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let is_light (call is_effective_light))
+      (let attr_name (select is_light "data-src-light" "data-src-dark"))
+      (let list (call js::call1_str js::JS_DOC "querySelectorAll" "img[data-src-dark][data-src-light]"))
+      (if (gt list 0)
+        (then
+          (let cnt (call js::get_i64 list "length"))
+          (let lim (call m::clamp_i64 cnt 0 256))
+          (let_mut i 0)
+          (while (inv (and (ge i 0) (le i lim))) (decreases (sub lim i)) (lt i lim)
+            (let img (call js::get_idx list i))
+            (if (gt img 0)
+              (then
+                (let next_src (call js::to_str_drop (call js::call1_str img "getAttribute" attr_name)))
+                (let cur_src (call js::to_str_drop (call js::call1_str img "getAttribute" "src")))
+                (if (and (gt (len next_src) 0) (not (call m::bytes_eq cur_src next_src)))
+                  (then (do (call js::drop (call js::call2_str img "setAttribute" "src" next_src)))))
+                (do (call js::drop img))))
+            (set i (add i 1)))
+          (do (call js::drop list))))
+      (do (call sync_lightbox_theme_img is_light))
+      (ret unit)))
+
+  (fn on_sys_scheme_change
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let root (call js::get js::JS_DOC "documentElement"))
+      (if (gt root 0)
+        (then
+          (let explicit (call js::to_str_drop (call js::call1_str root "getAttribute" "data-theme")))
+          (let sys_is_light (call ux::match_media "(prefers-color-scheme: light)"))
+          (let sys_theme (select sys_is_light "light" "dark"))
+          (if (and (gt (len explicit) 0) (call m::bytes_eq explicit sys_theme))
+            (then
+              (do (call js::drop (call js::call1_str root "removeAttribute" "data-theme")))
+              (do (call st::local_remove "theme"))))
+          (do (call js::drop root))))
+      (do (call sync_theme_images))
+      (ret unit)))
+
+  (fn mount_theme
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (do (call ux::mount_theme_toggle "#theme-toggle" "theme" true))
+      (let btn (call js::query_el "#theme-toggle"))
+      (if (gt btn 0)
+        (then
+          (let on_click (lambda js::JsHandler
+                          (cap)
+                          (params (val _e i64) (val _u i64))
+                          (do (call sync_theme_images))
+                          (ret 0)))
+          (do (call js::on_event btn "click" on_click))
+          (do (call js::drop btn))))
+      (let mq (call js::call1_str js::JS_WIN "matchMedia" "(prefers-color-scheme: light)"))
+      (if (gt mq 0)
+        (then
+          (if (call js::has_prop mq "addEventListener")
+            (then
+              (let on_chg (lambda js::JsHandler
+                            (cap)
+                            (params (val _e i64) (val _u i64))
+                            (do (call on_sys_scheme_change))
+                            (ret 0)))
+              (do (call js::on_event mq "change" on_chg))))
+          (do (call js::drop mq))))
+      (do (call sync_theme_images))
+      (ret unit)))
+)

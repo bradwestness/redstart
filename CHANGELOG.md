@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Project Site Migrated to Terrane Slipform + Tarmac + Pure-Terrane Browser Wasm (`site/`, `.github/workflows/publish-docs.yml`):**
+  - Converted `redstart.westness.cc` into a verified Slipform + Tarmac Plate (`site/_plate.trn.v.md`, `site/main.trn.v.md`, `site/views/`) with `@theme('theme', '#f6f3eb', '#0f1613')` zero-FOUC theme initialization and decomposed HTML partials (`site/views/partials/`).
+  - Replaced all 549 lines of `site/site.js` with a Z3-verified, pure-Terrane browser WebAssembly controller (`site/client/`, `Only: alloc, dom`, ~27 KB `wasm/site.wasm` loaded via `wasm/terrane.boot.mjs`) preserving full feature parity across theme switching & dark/light screenshot sync, install OS tabs & clipboard copy, woodland parallax & trail rail scroll-spy, feature spotlight platform switchers, 3D Cover Flow carousel (tabs, scrubber, pointer drag, keyboard, wheel, `?slide=N`), and screenshot zoom lightbox.
+  - Updated [publish-docs.yml](.github/workflows/publish-docs.yml) to verify and build `site/client` and `site` with Terrane `v1.0.0` before assembling GitHub Pages alongside Rust API docs.
+
 ### Added
 - **Automated iOS App Store Connect Release Workflow (`.github/workflows/ios-release.yml`, `scripts/`, `ios/`):**
   - Added `.github/workflows/ios-release.yml` to automatically build device-only `RedstartCoreFFI.xcframework`, import the Apple Distribution `.p12` & `.mobileprovision` into an ephemeral macOS keychain, export a signed `.ipa`, and upload to App Store Connect / TestFlight via `xcrun altool` on `v*` tags and manual `workflow_dispatch`.

@@ -1,0 +1,88 @@
+<!-- @params -->
+@extends('layouts/base.trn.html')
+@slot('title')Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents@endslot
+@slot('head_meta')
+  <meta name="description" content="Talk to your coding agents from anywhere on your tailnet. Rust ACP host server, built-in Web PWA, and native Android &amp; iOS/iPadOS clients with E2EE Private Shell, Sandboxed Virtual Browser, cross-host remote agents, Hands-Free OLED voice cockpit, and zero third-party relays." />
+  <meta name="author" content="Brad Westness" />
+  <link rel="canonical" href="https://redstart.westness.cc/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Redstart" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:title" content="Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents" />
+  <meta property="og:description" content="Talk to your local coding agents from your browser, Android, iPhone, or iPad over your private tailnet—with E2EE Private Shell, Sandboxed Virtual Browser, Hands-Free OLED voice, and zero third-party relays." />
+  <meta property="og:url" content="https://redstart.westness.cc/" />
+  <meta property="og:image" content="https://redstart.westness.cc/og-image.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Redstart — Tailscale-native ACP host server, Web PWA, Android, and iOS/iPadOS clients built with Rust and Mozilla UniFFI." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Redstart — Tailscale-Native Voice &amp; Mobile Client for ACP Agents" />
+  <meta name="twitter:description" content="Talk to your local coding agents from your browser, Android, iPhone, or iPad over your private tailnet—with E2EE Private Shell, Sandboxed Virtual Browser, Hands-Free OLED voice, and zero third-party relays." />
+  <meta name="twitter:image" content="https://redstart.westness.cc/og-image.png" />
+  <meta name="twitter:image:alt" content="Redstart — Tailscale-native ACP host server, Web PWA, Android, and iOS/iPadOS clients built with Rust and Mozilla UniFFI." />
+@endslot
+@slot('head_extra')
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Redstart",
+    "url": "https://redstart.westness.cc/",
+    "image": "https://redstart.westness.cc/og-image.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux, macOS, Windows, Android, iOS, iPadOS",
+    "license": "https://opensource.org/licenses/MIT",
+    "codeRepository": "https://github.com/bradwestness/redstart",
+    "description": "Tailscale-native ACP host server, built-in Rust Web PWA, native Android Jetpack Compose client, and native iOS/iPadOS SwiftUI client powered by Rust and Mozilla UniFFI with zero third-party relays.",
+    "author": {
+      "@type": "Person",
+      "name": "Brad Westness",
+      "url": "https://brad.westness.cc/about/"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+@endslot
+@slot('before_main')
+  <aside class="trail-rail" aria-label="Page sections">
+    <div class="trail-track" aria-hidden="true">
+      <div id="trail-progress" class="trail-progress"></div>
+    </div>
+    <ul class="trail-stops">
+      <li><a class="trail-stop is-active" href="#overview" data-section="overview"><span class="trail-label">00 / Overview</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#showcase" data-section="showcase"><span class="trail-label">01 / Field View</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#highlights" data-section="highlights"><span class="trail-label">02 / Capabilities</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#private-shell" data-section="private-shell"><span class="trail-label">03 / Private Shell</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#virtual-browser" data-section="virtual-browser"><span class="trail-label">04 / Virtual Browser</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#hands-free-mode" data-section="hands-free-mode"><span class="trail-label">05 / Hands-Free</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#setup" data-section="setup"><span class="trail-label">06 / Quick Setup</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#android-beta" data-section="android-beta"><span class="trail-label">07 / Android Beta</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#architecture" data-section="architecture"><span class="trail-label">08 / Architecture</span><span class="trail-tick"></span></a></li>
+      <li><a class="trail-stop" href="#field-notes" data-section="field-notes"><span class="trail-label">09 / Field Notes</span><span class="trail-tick"></span></a></li>
+    </ul>
+  </aside>
+@endslot
+@slot('main')
+  <main>
+@include('partials/hero.trn.html')
+@include('partials/showcase.trn.html')
+@include('partials/highlights.trn.html')
+@include('partials/private_shell.trn.html')
+@include('partials/virtual_browser.trn.html')
+@include('partials/hands_free.trn.html')
+@include('partials/setup.trn.html')
+@include('partials/android_beta.trn.html')
+@include('partials/architecture_notes.trn.html')
+  </main>
+@endslot
+@slot('after_footer')
+  <dialog id="lightbox" class="lightbox" aria-label="Full-size screenshot preview">
+    <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close preview"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    <img id="lightbox-img" src="" alt="" />
+  </dialog>
+@endslot

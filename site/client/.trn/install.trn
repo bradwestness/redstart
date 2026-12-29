@@ -1,0 +1,142 @@
+; Quick-install OS tabs & clipboard copy (`redstart_site_client/install`).
+(module redstart_site_client/install
+  (use ext/browser/js as js)
+  (use ext/browser/ux as ux)
+  (use redstart_site_client/math as m)
+
+  (fn activate_install_tab
+    (params (val active_idx i64))
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let tabs (call js::call1_str js::JS_DOC "querySelectorAll" ".install-tab"))
+      (if (le tabs 0) (then (ret unit)))
+      (let cnt (call js::get_i64 tabs "length"))
+      (let lim (call m::clamp_i64 cnt 0 32))
+      (let code_el (call js::query_el "#install-cmd-code"))
+      (let_mut i 0)
+      (while (inv (and (ge i 0) (le i lim))) (decreases (sub lim i)) (lt i lim)
+        (let t (call js::get_idx tabs i))
+        (if (gt t 0)
+          (then
+            (let is_act (eq i active_idx))
+            (let cl (call js::get t "classList"))
+            (if (gt cl 0)
+              (then
+                (let mname (select is_act "add" "remove"))
+                (do (call js::drop (call js::call1_str cl mname "active")))
+                (do (call js::drop cl))))
+            (let sel_s (select is_act "true" "false"))
+            (do (call js::drop (call js::call2_str t "setAttribute" "aria-selected" sel_s)))
+            (if (and is_act (gt code_el 0))
+              (then
+                (let cmd (call js::to_str_drop (call js::call1_str t "getAttribute" "data-cmd")))
+                (do (call js::set_str code_el "textContent" cmd))))
+            (do (call js::drop t))))
+        (set i (add i 1)))
+      (do (call js::drop code_el))
+      (do (call js::drop tabs))
+      (ret unit)))
+
+  (fn mark_copied
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let btn (call js::query_el "#install-copy-btn"))
+      (if (le btn 0) (then (ret unit)))
+      (let cl (call js::get btn "classList"))
+      (if (gt cl 0)
+        (then
+          (do (call js::drop (call js::call1_str cl "add" "copied")))
+          (do (call js::drop cl))))
+      (let lbl (call js::call1_str btn "querySelector" ".install-copy-label"))
+      (if (gt lbl 0)
+        (then
+          (do (call js::set_str lbl "textContent" "Copied"))
+          (do (call js::drop lbl))))
+      (do (call js::drop btn))
+      (let prev_t (call js::get_i64 js::JS_STATE "copyResetTimer"))
+      (if (gt prev_t 0) (then (do (call ux::timeout_clear prev_t))))
+      (let on_reset (lambda js::TextCallback
+                      (cap)
+                      (params (ref _s bytes))
+                      (do (call js::set_num js::JS_STATE "copyResetTimer" 0))
+                      (let b2 (call js::query_el "#install-copy-btn"))
+                      (if (gt b2 0)
+                        (then
+                          (let cl2 (call js::get b2 "classList"))
+                          (if (gt cl2 0)
+                            (then
+                              (do (call js::drop (call js::call1_str cl2 "remove" "copied")))
+                              (do (call js::drop cl2))))
+                          (let l2 (call js::call1_str b2 "querySelector" ".install-copy-label"))
+                          (if (gt l2 0)
+                            (then
+                              (do (call js::set_str l2 "textContent" "Copy"))
+                              (do (call js::drop l2))))
+                          (do (call js::drop b2))))
+                      (ret unit)))
+      (let tid (call ux::timeout_set 1600 on_reset))
+      (do (call js::set_num js::JS_STATE "copyResetTimer" tid))
+      (ret unit)))
+
+  (fn mount_install
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let tabs (call js::call1_str js::JS_DOC "querySelectorAll" ".install-tab"))
+      (if (gt tabs 0)
+        (then
+          (let cnt (call js::get_i64 tabs "length"))
+          (let lim (call m::clamp_i64 cnt 0 32))
+          (let_mut i 0)
+          (while (inv (and (ge i 0) (le i lim))) (decreases (sub lim i)) (lt i lim)
+            (let t (call js::get_idx tabs i))
+            (if (gt t 0)
+              (then
+                (let idx i)
+                (let on_tab (lambda js::JsHandler
+                              (cap (idx i64))
+                              (params (val _e i64) (val _u i64))
+                              (do (call activate_install_tab idx))
+                              (ret 0)))
+                (do (call js::on_event t "click" on_tab))
+                (do (call js::drop t))))
+            (set i (add i 1)))
+          (do (call js::drop tabs))))
+      (let btn (call js::query_el "#install-copy-btn"))
+      (let code_el (call js::query_el "#install-cmd-code"))
+      (if (and (gt btn 0) (gt code_el 0))
+        (then
+          (let on_copy (lambda js::JsHandler
+                         (cap)
+                         (params (val _e i64) (val _u i64))
+                         (let ce (call js::query_el "#install-cmd-code"))
+                         (if (gt ce 0)
+                           (then
+                             (let txt (call js::get_str ce "textContent"))
+                             (do (call js::drop ce))
+                             (if (gt (len txt) 0)
+                               (then
+                                 (let clip (call js::get js::JS_NAV "clipboard"))
+                                 (if (and (gt clip 0) (call js::has_prop clip "writeText"))
+                                   (then
+                                     (let prom (call js::call1_str clip "writeText" txt))
+                                     (do (call js::drop clip))
+                                     (let on_done (lambda js::JsHandler
+                                                    (cap)
+                                                    (params (val _r i64) (val _u i64))
+                                                    (do (call mark_copied))
+                                                    (ret 0)))
+                                     (do (call js::then_cb_drop prom on_done on_done)))
+                                   (else
+                                     (do (call js::drop clip))
+                                     (do (call mark_copied))))))))
+                         (ret 0)))
+          (do (call js::on_event btn "click" on_copy))))
+      (do (call js::drop code_el))
+      (do (call js::drop btn))
+      (ret unit)))
+)

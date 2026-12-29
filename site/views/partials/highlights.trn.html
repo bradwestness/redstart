@@ -1,0 +1,104 @@
+    <section id="highlights" class="section" data-track-section="highlights">
+      <div class="container">
+        <div class="highlights-head">
+          <div class="field-eyebrow">02 / Capabilities</div>
+          <h2>Everything Your Agents Need, Across Every Machine</h2>
+          <p class="section-lead">
+            One unified Rust architecture for steering local coding agents, running private terminal workflows,
+            handing sessions across hosts, and sharing tools across your entire tailnet.
+          </p>
+        </div>
+        <div class="highlights-grid">
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+              </span>
+              <span class="highlight-tag">E2EE &middot; Agent-Blind</span>
+            </div>
+            <h3>Private Shell (Encrypted PTY)</h3>
+            <p>
+              Drop into a real workstation shell encrypted with ephemeral P-256 ECDH + AES-256-GCM over <code>/ws/pty</code>.
+              Zero shell history, invisible to agents, supports full-screen TUI apps (<code>omp</code>, <code>vim</code>, <code>htop</code>), and ships on Web, Android, and iOS.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+              </span>
+              <span class="highlight-tag">Tunnel &middot; Teleport &middot; Matrix</span>
+            </div>
+            <h3>Switch Agent &amp; Move to Host</h3>
+            <p>
+              Run any sibling host&rsquo;s ACP agent directly against local files over a multiplexed Tailscale tunnel—or teleport
+              commits, dirty WIP, and checkpoints to another OS/GPU host and run cross-OS verification via <code>run_matrix_verify</code>.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+              </span>
+              <span class="highlight-tag">Zero-Token Mesh</span>
+            </div>
+            <h3>Tailscale Identity &amp; Shared MCP Hub</h3>
+            <p>
+              Automatic <code>tailscale whois</code> identity auth, peer auto-discovery, and <code>tag:redstart-sandbox</code> isolation.
+              Connect OAuth MCP servers once and share them across every workstation via single-hop, token-blind forwarding.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+              </span>
+              <span class="highlight-tag">Any ACP CLI</span>
+            </div>
+            <h3>Multi-Agent Supervision &amp; Quotas</h3>
+            <p>
+              Supervises Antigravity (<code>agy</code>), Claude Code, Codex, Qwen Code, Gemini CLI, OpenCode, <code>omp</code>,
+              and Goose with per-process <code>initialize</code> caching, tappable Model / Mode / Effort chips, and live quota tracking.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>
+              </span>
+              <span class="highlight-tag">Durable &amp; Observable</span>
+            </div>
+            <h3>Durable Runs, Push &amp; Telemetry</h3>
+            <p>
+              Crash-resilient SQLite run ledgers with long-horizon waits (<code>sleep_run</code>, <code>wait_for_human</code>,
+              <code>wait_for_event</code>), parallel <code>ask_council</code> DAGs, ntfy / UnifiedPush / Web Push wake-ups, and clickable <code>tok/s</code> telemetry.
+            </p>
+          </article>
+
+          <article class="highlight-card">
+            <div class="highlight-top">
+              <span class="highlight-icon" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+              </span>
+              <span class="highlight-tag">Rust Core &middot; UniFFI</span>
+            </div>
+            <h3>Shared Rust Core for Web, Android &amp; iOS</h3>
+            <p>
+              <code>redstart-core</code> owns async <code>rustls</code> WebSockets, ACP framing, SQLite FTS5 search, E2EE PTY,
+              and Virtual Browser streaming—compiled as a 16 KB Android <code>.so</code> and Apple Silicon iOS/iPadOS <code>XCFramework</code> alongside the zero-Node Web PWA.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
