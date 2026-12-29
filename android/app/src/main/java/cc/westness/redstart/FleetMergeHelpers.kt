@@ -260,10 +260,17 @@ internal object FleetMergeHelpers {
         hostId: String,
         wsUrl: String,
         webUrl: String,
+    ): SavedHostProfile? = findSavedHost(snap.savedHosts, hostId, wsUrl, webUrl)
+
+    fun findSavedHost(
+        savedHosts: List<SavedHostProfile>,
+        hostId: String,
+        wsUrl: String,
+        webUrl: String,
     ): SavedHostProfile? {
         val normalizedWs = toWsUrl(wsUrl)
         val normalizedWeb = toWsUrl(webUrl)
-        return snap.savedHosts.firstOrNull { h ->
+        return savedHosts.firstOrNull { h ->
             h.id == hostId ||
                 (!h.serverHostId.isNullOrBlank() && h.serverHostId == hostId) ||
                 (normalizedWs.isNotBlank() && ServerUrlResolver.isSameHostTarget(h.baseUrl, normalizedWs)) ||

@@ -209,7 +209,7 @@ struct SidebarView: View {
     private var footerBar: some View {
         HStack(spacing: 12) {
             Button {
-                store.showHostSetupSheet = true
+                store.activeUtilitySheet = .fleetHealth
             } label: {
                 HStack(spacing: 8) {
                     Circle()
@@ -221,6 +221,7 @@ struct SidebarView: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Manage Hosts")
 
             Spacer()
 
@@ -230,7 +231,7 @@ struct SidebarView: View {
                 Image(systemName: "server.rack")
                     .foregroundStyle(palette.secondaryText)
             }
-            .accessibilityLabel("Fleet Hosts Health")
+            .accessibilityLabel("Hosts")
 
             Button {
                 store.activeUtilitySheet = .schedules
@@ -241,12 +242,12 @@ struct SidebarView: View {
             .accessibilityLabel("Scheduled Tasks")
 
             Button {
-                store.showHostSetupSheet = true
+                store.activeUtilitySheet = .preferences
             } label: {
                 Image(systemName: "gearshape")
                     .foregroundStyle(palette.secondaryText)
             }
-            .accessibilityLabel("Hosts and Settings")
+            .accessibilityLabel("Preferences")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

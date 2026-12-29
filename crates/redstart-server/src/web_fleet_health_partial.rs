@@ -230,7 +230,7 @@ fn render_fleet_metrics(h: &FleetHostHealth) -> Html {
                     }
                 }
             }
-            span { (h.active_turns) " turns" }
+            span { (h.active_turns) " turn" (if h.active_turns == 1 { "" } else { "s" }) }
             @if let Some(ms) = h.latency_ms {
                 @if !h.is_self {
                     span { (ms) "ms" }

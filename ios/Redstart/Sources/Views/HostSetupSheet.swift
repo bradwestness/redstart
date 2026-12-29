@@ -4,6 +4,7 @@ struct HostSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var store: RedstartAppStore
+    let initialEditingHost: SavedHostProfile?
 
     @State private var editingHostId: String?
     @State private var nameInput: String = ""
@@ -15,27 +16,35 @@ struct HostSetupSheet: View {
     @State private var editorError: String?
     @State private var showScanner = false
     @State private var closeAfterScannerDismiss = false
+    @State private var didSeedInitialEdit = false
+
+    init(store: RedstartAppStore, initialEditingHost: SavedHostProfile? = nil) {
+        self.store = store
+        self.initialEditingHost = initialEditingHost
+    }
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     var body: some View {
         NavigationStack {
             Form {
-                if !store.savedHosts.isEmpty {
-                    savedHostsSection
+                if editingHostId == nil {
+                    pairingSection
                 }
-                pairingSection
                 hostEditorSection
-                displaySection
-                alertsSection
-                voiceSection
             }
-            .navigationTitle("Hosts & Settings")
+            .navigationTitle(editingHostId == nil ? "Add Host" : "Edit Host")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Cancel") { dismiss() }
                 }
+            }
+        }
+        .onAppear {
+            if !didSeedInitialEdit, let host = initialEditingHost {
+                didSeedInitialEdit = true
+                loadForEditing(host)
             }
         }
         .sheet(isPresented: $showScanner, onDismiss: {
@@ -49,53 +58,6 @@ struct HostSetupSheet: View {
                     pairingError = "QR code is not a valid redstart://connect pairing URI."
                 } else {
                     closeAfterScannerDismiss = true
-                }
-            }
-        }
-    }
-
-    private var savedHostsSection: some View {
-        Section("Saved Hosts") {
-            ForEach(store.savedHosts) { host in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(host.name)
-                                .font(.headline)
-                            if host.id == store.activeHostId {
-                                Text("Active")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(palette.primaryContainer, in: Capsule())
-                                    .foregroundStyle(palette.primary)
-                            }
-                        }
-                        Text(host.baseUrl)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button("Edit") {
-                        loadForEditing(host)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    store.connect(
-                        to: host,
-                        agentId: host.lastAgentId,
-                        preferredSessionId: host.lastSessionId
-                    )
-                    dismiss()
-                }
-            }
-            .onDelete { offsets in
-                for idx in offsets {
-                    store.deleteHost(id: store.savedHosts[idx].id)
                 }
             }
         }
@@ -135,7 +97,7 @@ struct HostSetupSheet: View {
     }
 
     private var hostEditorSection: some View {
-        Section(editingHostId == nil ? "Add Host Manually" : "Edit Host") {
+        Section(editingHostId == nil ? "Add Host Manually" : "Host Details") {
             TextField("Host Name (optional)", text: $nameInput)
             TextField("Tailnet URL (e.g. wss://box.tailnet.ts.net/acp)", text: $urlInput)
                 .textInputAutocapitalization(.never)
@@ -169,19 +131,11 @@ struct HostSetupSheet: View {
                         editorError = err
                     } else {
                         editorError = nil
-                        clearEditor()
                         dismiss()
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                if editingHostId != nil {
-                    Button("Cancel Edit") {
-                        editorError = nil
-                        clearEditor()
-                    }
-                }
             }
 
             if let editorError {
@@ -192,51 +146,6 @@ struct HostSetupSheet: View {
         }
     }
 
-    private var displaySection: some View {
-        Section("Display") {
-            Picker("Theme", selection: $store.themePreference) {
-                ForEach(ThemePreference.allCases) { pref in
-                    Text(pref.label).tag(pref)
-                }
-            }
-            Picker("Chat Font", selection: $store.chatFontFamily) {
-                ForEach(ChatFontFamily.allCases) { family in
-                    Text(family.label).tag(family)
-                }
-            }
-            Picker("Chat Text Size", selection: $store.chatTextSize) {
-                ForEach(ChatTextSize.allCases) { size in
-                    Text(size.label).tag(size)
-                }
-            }
-        }
-    }
-
-    private var alertsSection: some View {
-        Section("Alerts") {
-            Toggle(
-                "Local Notifications",
-                isOn: Binding(
-                    get: { store.notificationManager.isEnabled },
-                    set: { newVal in
-                        Task { await store.notificationManager.setEnabled(newVal) }
-                    }
-                )
-            )
-            if let notifErr = store.notificationManager.lastError, !notifErr.isEmpty {
-                Text(notifErr)
-                    .font(.caption2)
-                    .foregroundStyle(palette.errText)
-            }
-        }
-    }
-
-    private var voiceSection: some View {
-        Section("Voice") {
-            Toggle("Spoken Agent Replies", isOn: $store.spokenRepliesEnabled)
-        }
-    }
-
     private func loadForEditing(_ host: SavedHostProfile) {
         editorError = nil
         editingHostId = host.id
@@ -244,13 +153,5 @@ struct HostSetupSheet: View {
         urlInput = host.baseUrl
         tokenInput = ""
         cwdInput = host.defaultCwd
-    }
-
-    private func clearEditor() {
-        editingHostId = nil
-        nameInput = ""
-        urlInput = ""
-        tokenInput = ""
-        cwdInput = "."
     }
 }
