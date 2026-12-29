@@ -141,6 +141,20 @@ xcodebuild archive "${ARCHIVE_ARGS[@]}"
 
 echo "==> Archive created at: $ARCHIVE_PATH"
 
+# Verify every non-system @rpath framework linked by Redstart is actually embedded inside Redstart.app/Frameworks/.
+APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/Redstart.app"
+APP_BINARY="$APP_BUNDLE/Redstart"
+echo "==> Verifying embedded @rpath frameworks in $APP_BUNDLE"
+while IFS= read -r dep; do
+  rel="${dep#@rpath/}"
+  [[ "$rel" == *.framework/* ]] || continue
+  if [[ ! -f "$APP_BUNDLE/Frameworks/$rel" ]]; then
+    echo "error: missing embedded framework in archive: Frameworks/$rel (referenced as $dep)" >&2
+    exit 1
+  fi
+  echo "  ✓ Frameworks/$rel"
+done < <(otool -L "$APP_BINARY" | awk 'NR>1 && $1 ~ /^@rpath\// { print $1 }')
+
 if (( DO_EXPORT == 1 || DO_UPLOAD == 1 )); then
   EXPORT_PLIST="$BUILD_DIR/ExportOptions.plist"
   if [[ -n "$PROFILE_NAME" ]]; then
@@ -213,6 +227,18 @@ EOF
     exit 1
   fi
   echo "==> Exported IPA: $IPA_PATH"
+
+  echo "==> Verifying embedded frameworks inside $IPA_PATH"
+  IPA_ENTRIES="$(unzip -Z1 "$IPA_PATH")"
+  while IFS= read -r dep; do
+    rel="${dep#@rpath/}"
+    [[ "$rel" == *.framework/* ]] || continue
+    if ! printf '%s\n' "$IPA_ENTRIES" | grep -Fxq "Payload/Redstart.app/Frameworks/$rel"; then
+      echo "error: missing embedded framework in exported IPA: Payload/Redstart.app/Frameworks/$rel" >&2
+      exit 1
+    fi
+    echo "  ✓ Payload/Redstart.app/Frameworks/$rel"
+  done < <(otool -L "$APP_BINARY" | awk 'NR>1 && $1 ~ /^@rpath\// { print $1 }')
 
   if (( DO_UPLOAD == 1 )); then
     PRIVATE_KEYS_DIR="$HOME/.appstoreconnect/private_keys"

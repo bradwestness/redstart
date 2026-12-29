@@ -47,6 +47,7 @@ targets:
     dependencies:
       - package: RedstartCore
         product: RedstartCore
+        embed: true
     info:
       path: Redstart/Resources/Info.plist
       properties:
