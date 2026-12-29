@@ -1,0 +1,70 @@
+    <section id="architecture" class="section" data-track-section="architecture">
+      <div class="container">
+        <div class="field-eyebrow">08 / Architecture</div>
+        <h2>Architecture</h2>
+        <p class="section-lead">
+          Shared Rust crates own the wire protocol, E2EE PTY &amp; Virtual Browser clients, and host daemon so every platform stays thin and consistent.
+        </p>
+        <pre class="code-block"><code>Android (Jetpack Compose) &middot; iOS / iPadOS (SwiftUI) &middot; Installable Web PWA
+        │  Mozilla UniFFI (16 KB .so &amp; XCFramework) / HTTPS + WebSocket
+        ▼
+redstart-core (Rust async rustls WebSocket + ACP client + vt100 PTY &amp; E2EE Virtual Display)
+        │  wss://&lt;host&gt;.&lt;tailnet&gt;.ts.net:8444/acp, /ws/pty &amp; /ws/vdisplay (Tailscale Serve TLS)
+        ▼
+redstart-server (Axum + Tokio supervisor, E2EE Agent-Blind PTY, Sandboxed Virtual Browser,
+                 SQLite FTS5, Durable DAGs, Remote-Agent Tunnel, Shared MCP Hub, Teleport &amp; Matrix)
+        │  JSON-RPC 2.0 over stdio (ACP)  /  Zero-History Native PTY  /  Headless Chromium CDP
+        ▼
+Any ACP Agent (agy, claude-code, codex, qwen, gemini, opencode, omp, goose…) &amp; Local Shell</code></pre>
+      </div>
+    </section>
+
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 12 C320 22 650 6 990 16 C1210 22 1350 10 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>
+
+    <section id="field-notes" class="section section-alt" data-track-section="field-notes">
+      <div class="container">
+        <div class="field-eyebrow">09 / Field Notes</div>
+        <h2>Why &ldquo;Redstart&rdquo;?</h2>
+        <div class="field-plate">
+          <div class="field-plate-bar">
+            <span>Plate I &middot; Etymology &amp; Field Notes</span>
+            <span class="field-plate-latin">Old English &middot; rēadsteort (&ldquo;flame-tail&rdquo;)</span>
+          </div>
+          <div class="etymology-body">
+            <img class="etymology-logo" src="assets/icon.png" alt="Redstart bird emblem" width="60" height="60" />
+            <div>
+              <p>
+                A <strong>redstart</strong> is a nimble songbird recognizable by its bright flame-orange tail. The name
+                comes from Old English <em>rēadsteort</em>&mdash;where <strong><em>steort</em></strong> literally means
+                <strong>&ldquo;tail&rdquo;</strong>&mdash;a nod to staying privately connected to your workstation over
+                your <strong>Tailscale tailnet</strong> with zero third-party cloud relays.
+              </p>
+              <p class="etymology-sub">
+                Need a step-by-step guide to setting up Tailscale MagicDNS, HTTPS, and a persistent
+                <code>redstart-server</code> daemon? Read the full
+                <a href="https://github.com/bradwestness/redstart/wiki/Getting-Started">Tailnet &amp; Server Setup Walkthrough</a>.
+              </p>
+            </div>
+          </div>
+          <div class="field-plate-specs">
+            <div class="field-spec">
+              <span class="field-spec-label">Range</span>
+              <span class="field-spec-value">Linux, macOS, Windows, Android &amp; iOS/iPadOS</span>
+            </div>
+            <div class="field-spec">
+              <span class="field-spec-label">Habitat</span>
+              <span class="field-spec-value">Private WireGuard Tailnet (Zero Relays)</span>
+            </div>
+            <div class="field-spec">
+              <span class="field-spec-label">Call</span>
+              <span class="field-spec-value">Push-to-Talk &amp; Hands-Free OLED Voice</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>

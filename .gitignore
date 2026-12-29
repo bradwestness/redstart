@@ -21,3 +21,6 @@ ios/build/
 *.jks
 .DS_Store
 deno.lock
+.terrane/
+site/dist/
+**/.trn/build/

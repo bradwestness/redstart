@@ -1,0 +1,203 @@
+; Woodland horizon parallax & trail rail scroll-spy (`redstart_site_client/scroll`).
+(module redstart_site_client/scroll
+  (use std/alloc/str_buf as sb)
+  (use ext/browser/js as js)
+  (use ext/browser/dom as dom)
+  (use ext/browser/ux as ux)
+  (use redstart_site_client/math as m)
+
+  (fn format_percent_1
+    (params (val permille i64))
+    (eff alloc)
+    (ret bytes)
+    (body
+      (let p (call m::clamp_i64 permille 0 1000))
+      (let b (call sb::str_buf_new 16))
+      (do (call sb::str_buf_push_bytes b (call m::format_fixed p 1)))
+      (do (call sb::str_buf_push_u8 b 37))
+      (ret (call sb::str_buf_finish b))))
+
+  (fn update_trail_stops
+    (params (val vh i64) (val prog_pm i64))
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let secs (call js::call1_str js::JS_DOC "querySelectorAll" "[data-track-section]"))
+      (let stops (call js::call1_str js::JS_DOC "querySelectorAll" ".trail-stop"))
+      (if (or (le secs 0) (le stops 0))
+        (then (do (call js::drop secs)) (do (call js::drop stops)) (ret unit)))
+      (let scnt (call m::clamp_i64 (call js::get_i64 secs "length") 0 64))
+      (let tcnt (call m::clamp_i64 (call js::get_i64 stops "length") 0 64))
+      (if (and (gt scnt 0) (gt tcnt 0))
+        (then
+          (let ref_line (div (mul (call m::clamp_i64 vh 1 100000) 36) 100))
+          (let s0 (call js::get_idx secs 0))
+          (let_mut active_id (select (gt s0 0) (call js::to_str_drop (call js::call1_str s0 "getAttribute" "data-track-section")) ""))
+          (do (call js::drop s0))
+          (if (ge prog_pm 970)
+            (then
+              (let sl (call js::get_idx secs (sub scnt 1)))
+              (if (gt sl 0)
+                (then
+                  (let last_id (call js::to_str_drop (call js::call1_str sl "getAttribute" "data-track-section")))
+                  (if (gt (len last_id) 0) (then (set active_id last_id)))
+                  (do (call js::drop sl)))))
+            (else
+              (let_mut i 0)
+              (while (inv (and (ge i 0) (le i scnt))) (decreases (sub scnt i)) (lt i scnt)
+                (let el (call js::get_idx secs i))
+                (if (gt el 0)
+                  (then
+                    (let rect (call js::call0 el "getBoundingClientRect"))
+                    (let top (select (gt rect 0) (call js::get_i64 rect "top") 999999))
+                    (do (call js::drop rect))
+                    (if (le top ref_line)
+                      (then
+                        (let sid (call js::to_str_drop (call js::call1_str el "getAttribute" "data-track-section")))
+                        (if (gt (len sid) 0) (then (set active_id sid)))))
+                    (do (call js::drop el))))
+                (set i (add i 1)))))
+          (let prev_id (call js::get_str js::JS_STATE "lastActiveSection"))
+          (if (not (call m::bytes_eq active_id prev_id))
+            (then
+              (do (call js::set_str js::JS_STATE "lastActiveSection" active_id))
+              (let_mut j 0)
+              (while (inv (and (ge j 0) (le j tcnt))) (decreases (sub tcnt j)) (lt j tcnt)
+                (let st (call js::get_idx stops j))
+                (if (gt st 0)
+                  (then
+                    (let ds (call js::to_str_drop (call js::call1_str st "getAttribute" "data-section")))
+                    (let cl (call js::get st "classList"))
+                    (if (gt cl 0)
+                      (then
+                        (let mname (select (call m::bytes_eq ds active_id) "add" "remove"))
+                        (do (call js::drop (call js::call1_str cl mname "is-active")))
+                        (do (call js::drop cl))))
+                    (do (call js::drop st))))
+                (set j (add j 1)))))))
+      (do (call js::drop stops))
+      (do (call js::drop secs))
+      (ret unit)))
+
+  (fn update_parallax
+    (params (val scroll_y i64) (val vh i64))
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let layers (call js::call1_str js::JS_DOC "querySelectorAll" "[data-parallax]"))
+      (if (le layers 0) (then (ret unit)))
+      (let cnt (call m::clamp_i64 (call js::get_i64 layers "length") 0 32))
+      (let reduced (call ux::match_media "(prefers-reduced-motion: reduce)"))
+      (let sy (call m::clamp_i64 scroll_y 0 100000))
+      (let vh_c (call m::clamp_i64 vh 1 100000))
+      (let_mut i 0)
+      (while (inv (and (ge i 0) (le i cnt))) (decreases (sub cnt i)) (lt i cnt)
+        (let el (call js::get_idx layers i))
+        (if (gt el 0)
+          (then
+            (let st (call js::get el "style"))
+            (if (gt st 0)
+              (then
+                (if reduced
+                  (then (do (call js::set_str st "transform" "")))
+                  (else
+                    (if (lt (mul sy 10) (mul vh_c 14))
+                      (then
+                        (let sp_s (call js::to_str_drop (call js::call1_str el "getAttribute" "data-parallax")))
+                        (let sp_m (call m::parse_milli sp_s))
+                        (let sp_ok (select (lt sp_m 0) 0 sp_m))
+                        (do (call js::set_str st "transform" (call m::format_parallax_transform sy sp_ok)))))))
+                (do (call js::drop st))))
+            (do (call js::drop el))))
+        (set i (add i 1)))
+      (do (call js::drop layers))
+      (ret unit)))
+
+  (fn update_scroll_effects
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (do (call js::set_bool js::JS_STATE "scrollRafPending" false))
+      (let sy0 (call js::get_i64 js::JS_WIN "scrollY"))
+      (let sy1 (select (eq sy0 0) (call js::get_i64 js::JS_WIN "pageYOffset") sy0))
+      (let sy (call m::clamp_i64 sy1 0 10000000))
+      (let ih0 (call js::get_i64 js::JS_WIN "innerHeight"))
+      (let vh (select (le ih0 0) 800 (call m::clamp_i64 ih0 1 100000)))
+      (let root (call js::get js::JS_DOC "documentElement"))
+      (let sh (select (gt root 0) (call m::clamp_i64 (call js::get_i64 root "scrollHeight") 0 10000000) 0))
+      (do (call js::drop root))
+      (let doc_h (select (gt (sub sh vh) 1) (sub sh vh) 1))
+      (let sy_c (call m::clamp_i64 sy 0 doc_h))
+      (let prog_pm (call m::clamp_i64 (div (mul sy_c 1000) doc_h) 0 1000))
+      (let prog_el (call js::query_el "#trail-progress"))
+      (if (gt prog_el 0)
+        (then
+          (let st (call js::get prog_el "style"))
+          (if (gt st 0)
+            (then
+              (do (call js::set_str st "height" (call format_percent_1 prog_pm)))
+              (do (call js::drop st))))
+          (do (call js::drop prog_el))))
+      (do (call update_trail_stops vh prog_pm))
+      (do (call update_parallax sy vh))
+      (ret unit)))
+
+  (fn schedule_scroll_update
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (if (call js::get_bool js::JS_STATE "scrollRafPending") (then (ret unit)))
+      (do (call js::set_bool js::JS_STATE "scrollRafPending" true))
+      (let on_frame (lambda dom::FrameHandler
+                      (cap)
+                      (params (val _ts i64))
+                      (do (call update_scroll_effects))
+                      (ret unit)))
+      (do (call dom::raf on_frame))
+      (ret unit)))
+
+  (fn add_passive_win_listener
+    (params (ref ev_name bytes) (val cb js::JsHandler))
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let fn_h (call js::fn_wrap cb))
+      (let ev_s (call js::str ev_name))
+      (let opts (call js::obj))
+      (do (call js::set_bool opts "passive" true))
+      (do (call js::drop (call js::call3 js::JS_WIN "addEventListener" ev_s fn_h opts)))
+      (do (call js::drop opts))
+      (do (call js::drop ev_s))
+      (do (call js::drop fn_h))
+      (ret unit)))
+
+  (fn mount_scroll
+    (params)
+    (eff alloc dom)
+    (ret unit)
+    (body
+      (let secs (call js::call1_str js::JS_DOC "querySelectorAll" "[data-track-section]"))
+      (let layers (call js::call1_str js::JS_DOC "querySelectorAll" "[data-parallax]"))
+      (let scnt (select (gt secs 0) (call js::get_i64 secs "length") 0))
+      (let lcnt (select (gt layers 0) (call js::get_i64 layers "length") 0))
+      (do (call js::drop secs))
+      (do (call js::drop layers))
+      (if (and (le scnt 0) (le lcnt 0)) (then (ret unit)))
+      (let on_ev (lambda js::JsHandler
+                   (cap)
+                   (params (val _e i64) (val _u i64))
+                   (do (call schedule_scroll_update))
+                   (ret 0)))
+      (do (call add_passive_win_listener "scroll" on_ev))
+      (do (call add_passive_win_listener "resize" on_ev))
+      (let mq (call js::call1_str js::JS_WIN "matchMedia" "(prefers-reduced-motion: reduce)"))
+      (if (gt mq 0)
+        (then
+          (if (call js::has_prop mq "addEventListener")
+            (then (do (call js::on_event mq "change" on_ev))))
+          (do (call js::drop mq))))
+      (do (call update_scroll_effects))
+      (ret unit)))
+)

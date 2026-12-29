@@ -1,0 +1,80 @@
+    <section id="virtual-browser" class="section" data-track-section="virtual-browser">
+      <div class="container">
+        <div class="virtual-browser-showcase">
+          <div class="virtual-browser-copy">
+            <div class="field-eyebrow">04 / Virtual Browser</div>
+            <h2>Sandboxed Virtual Browser: Live Agent Web Views &amp; 1-Tap Takeover</h2>
+            <p class="section-lead">
+              Let your coding agents inspect local dev servers, verify UI changes, or run browser workflows inside an
+              isolated headless Chromium session—streamed end-to-end encrypted to Web, Android, and iOS without ever
+              touching your physical monitor or personal browser profile.
+            </p>
+            <ul class="spotlight-list">
+              <li><strong>Isolated headless Chromium sandbox:</strong> each virtual display runs in an ephemeral profile on your workstation and streams frames over <code>/ws/vdisplay</code> encrypted with ephemeral P-256 ECDH + AES-256-GCM.</li>
+              <li><strong>Live Take Control, Pause &amp; Hand Back:</strong> watch the agent&rsquo;s animated reticle click and navigate in real time, then tap <strong>Take Control</strong> to sign in, complete a CAPTCHA, or inspect a local <code>127.0.0.1</code> preview before handing control right back.</li>
+              <li><strong>Cross-device takeover notifications:</strong> agents can call <code>desktop_request_human_takeover</code> to ping your browser or phone with a 1-tap jump directly into the waiting display.</li>
+              <li><strong>Full touch, scroll &amp; keyboard input on mobile:</strong> navigate URLs, tap coordinates, scroll viewports, and type text straight from Android or iPhone/iPad.</li>
+            </ul>
+          </div>
+          <div class="spotlight-stage" data-platform-switcher>
+            <div class="platform-tabs" role="tablist" aria-label="Virtual Browser platform previews">
+              <button type="button" class="platform-tab active" role="tab" aria-selected="true" data-platform-tab="web">Web</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="android">Android</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="ios">iOS</button>
+            </div>
+
+            <div class="platform-panel is-active" data-platform-panel="web" role="tabpanel">
+              <figure class="private-shell-shot-card">
+                <div class="browser-frame">
+                  <div class="browser-chrome" aria-hidden="true">
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-dot"></span>
+                    <span class="browser-url">Virtual Browser &middot; Sandboxed E2EE Viewport</span>
+                  </div>
+                  <img class="showcase-img zoomable"
+                       src="assets/screenshots/web-virtual-browser.png"
+                       data-src-dark="assets/screenshots/web-virtual-browser.png"
+                       data-src-light="assets/screenshots/web-virtual-browser-light.png"
+                       alt="Redstart Web UI with bottom-docked Sandboxed Virtual Browser showing E2EE fingerprint badge, You are in control pill, Pause and Hand Back controls, and a live local web app preview" />
+                </div>
+                <figcaption>Web PWA &middot; Docked E2EE Chromium stream with <code>You are in control</code>, Pause &amp; Hand Back</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="android" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/android-virtual-browser.png"
+                       data-src-dark="assets/screenshots/android-virtual-browser.png"
+                       data-src-light="assets/screenshots/android-virtual-browser-light.png"
+                       alt="Redstart Android Sandboxed Virtual Browser streaming the beacon-api Rate Limiter Inspector dashboard over E2EE with You are in control badge and Hand Back controls" />
+                </div>
+                <figcaption>Android &middot; Touch-enabled E2EE Chromium stream with 1-tap Take Control &amp; Hand Back</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="ios" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/ios-virtual-browser.png"
+                       data-src-dark="assets/screenshots/ios-virtual-browser.png"
+                       data-src-light="assets/screenshots/ios-virtual-browser-light.png"
+                       alt="Redstart iOS Sandboxed Virtual Browser showing E2EE fingerprint shield, You are in control pill, URL bar, live beacon-api Rate Limiter Inspector frame, and Hand Back, Pause, and Keys bar" />
+                </div>
+                <figcaption>iOS &middot; SwiftUI + <code>RedstartVirtualDisplayClient</code> with E2EE shield &amp; live arbitration</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="horizon-divider" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14 L1440 26 Z" fill="var(--bg-alt)" />
+        <path d="M0 12 C320 22 640 4 980 16 C1200 22 1340 8 1440 14" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>

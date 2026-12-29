@@ -1,0 +1,96 @@
+    <section id="private-shell" class="section section-alt" data-track-section="private-shell">
+      <div class="container">
+        <div class="private-shell-showcase">
+          <div class="private-shell-copy">
+            <div class="field-eyebrow">03 / Private Shell</div>
+            <h2>Private Shell: Secrets &amp; Full TUIs Without Exposing Them to the Agent</h2>
+            <p class="section-lead">
+              Need to run <code>gh auth login</code>, <code>sudo</code>, <code>ssh</code>, or launch a full interactive TUI like
+              <code>omp</code> or <code>vim</code> from your browser, Android phone, or iPhone? Open Private Shell right inside
+              Redstart—encrypted end-to-end between your client and host with zero agent visibility.
+            </p>
+            <ul class="spotlight-list">
+              <li><strong>Ephemeral P-256 ECDH + AES-256-GCM:</strong> every connection derives fresh keys over <code>/ws/pty</code> (with a live <code>E2EE XXXX-XXXX</code> fingerprint badge) and wipes scrollback on close—never logged to SQLite, ACP transcripts, or shell history (<code>HISTFILE=/dev/null</code>).</li>
+              <li><strong>One-way agent handoff (never auto-run):</strong> agents can propose a sensitive command via the <code>suggest_terminal_command</code> MCP tool, surfacing an amber Review bar where you explicitly tap <strong>Insert</strong> or <strong>Run</strong> while output stays strictly invisible to the agent.</li>
+              <li><strong>Docked pane, Full Screen &amp; persistent host tabs:</strong> resize the bottom VS Code-style pane on Web, pop into 1-click Full Screen for full-color TUI apps, or switch between persistent/temporary tabs across Web, Android, and iOS.</li>
+              <li><strong>Hardened on Android &amp; iOS:</strong> both mobile apps share the exact same Rust E2EE + <code>vt100</code> core with Monaspace Neon rendering, extra-key toolbars (<code>Ctrl</code> latch, <code>Esc</code>, <code>Tab</code>, arrows), and Android <code>FLAG_SECURE</code> screenshot blocking.</li>
+            </ul>
+          </div>
+          <div class="spotlight-stage" data-platform-switcher>
+            <div class="platform-tabs" role="tablist" aria-label="Private Shell platform previews">
+              <button type="button" class="platform-tab active" role="tab" aria-selected="true" data-platform-tab="web">Web</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="android">Android</button>
+              <button type="button" class="platform-tab" role="tab" aria-selected="false" tabindex="-1" data-platform-tab="ios">iOS</button>
+            </div>
+
+            <div class="platform-panel is-active" data-platform-panel="web" role="tabpanel">
+              <div class="private-shell-shots">
+                <figure class="private-shell-shot-card">
+                  <div class="browser-frame">
+                    <div class="browser-chrome" aria-hidden="true">
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-url">Private Shell &middot; Docked Bottom Pane</span>
+                    </div>
+                    <img class="showcase-img zoomable"
+                         src="assets/screenshots/web-private-shell.png"
+                         data-src-dark="assets/screenshots/web-private-shell.png"
+                         data-src-light="assets/screenshots/web-private-shell-light.png"
+                         alt="Redstart Web UI bottom-docked Private Shell showing E2EE badge, HISTFILE=/dev/null, and amber Suggested command review bar for gh auth login" />
+                  </div>
+                  <figcaption>Web PWA &middot; Docked E2EE pane with zero shell history &amp; Suggested Command review</figcaption>
+                </figure>
+                <figure class="private-shell-shot-card">
+                  <div class="browser-frame">
+                    <div class="browser-chrome" aria-hidden="true">
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-dot"></span>
+                      <span class="browser-url">Private Shell &middot; Full-Screen Interactive TUI</span>
+                    </div>
+                    <img class="showcase-img zoomable"
+                         src="assets/screenshots/web-private-shell-tui.png"
+                         alt="Redstart Private Shell maximized to full screen running the omp terminal UI with Connected · omp status badge" />
+                  </div>
+                  <figcaption>Web PWA &middot; Full-screen TUI mode with live foreground process tracking &amp; close guard</figcaption>
+                </figure>
+              </div>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="android" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/android-private-shell.png"
+                       data-src-dark="assets/screenshots/android-private-shell.png"
+                       data-src-light="assets/screenshots/android-private-shell-light.png"
+                       alt="Redstart Android Private Shell showing E2EE fingerprint badge, HISTFILE=/dev/null, git status output, and mobile Esc/Tab/Ctrl/Arrows extra-key bar" />
+                </div>
+                <figcaption>Android &middot; E2EE VT100 terminal with <code>FLAG_SECURE</code> protection &amp; extra-key bar</figcaption>
+              </figure>
+            </div>
+
+            <div class="platform-panel" data-platform-panel="ios" role="tabpanel" hidden>
+              <figure class="spotlight-phone-single">
+                <div class="phone-frame">
+                  <img class="zoomable"
+                       src="assets/screenshots/ios-private-shell.png"
+                       data-src-dark="assets/screenshots/ios-private-shell.png"
+                       data-src-light="assets/screenshots/ios-private-shell-light.png"
+                       alt="Redstart iOS Private Shell showing E2EE Connected fingerprint badge, HISTFILE=/dev/null, git status output in Monaspace Neon, and Ctrl/Esc/Tab/Arrows toolbar" />
+                </div>
+                <figcaption>iOS &middot; SwiftUI + <code>RedstartPtyClient</code> with Monaspace Neon &amp; persistent host tabs</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="horizon-divider horizon-divider-to-bg" aria-hidden="true">
+      <svg viewBox="0 0 1440 26" preserveAspectRatio="none">
+        <path d="M0 26 L0 14 C310 6 610 22 930 12 C1160 4 1320 18 1440 12 L1440 26 Z" fill="var(--bg)" />
+        <path d="M0 14 C310 6 610 22 930 12 C1160 4 1320 18 1440 12" fill="none" stroke="var(--border)" stroke-width="1" />
+      </svg>
+    </div>

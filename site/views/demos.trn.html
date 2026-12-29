@@ -1,73 +1,24 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="dark light" />
-  <title>Demos &amp; Feature Walkthroughs — Redstart</title>
+<!-- @params -->
+@extends('layouts/base.trn.html')
+@slot('title')Demos &amp; Feature Walkthroughs — Redstart@endslot
+@slot('head_meta')
   <meta name="description" content="Watch live demos of Redstart: multi-host Web UI &amp; Android sync over Tailscale, voice-driven Hands-Free Mode, live Git diffs, and zero cloud relays." />
   <meta name="author" content="Brad Westness" />
   <link rel="canonical" href="https://redstart.westness.cc/demos.html" />
-  <meta name="theme-color" content="#0f1613" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#f6f3eb" media="(prefers-color-scheme: light)" />
-
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Redstart" />
   <meta property="og:title" content="Demos &amp; Feature Walkthroughs — Redstart" />
   <meta property="og:description" content="Short, live screen recordings of Redstart across desktop Web UI and Android over Tailscale." />
   <meta property="og:url" content="https://redstart.westness.cc/demos.html" />
   <meta property="og:image" content="https://redstart.westness.cc/og-image.png" />
-
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Demos &amp; Feature Walkthroughs — Redstart" />
   <meta name="twitter:description" content="Short, live screen recordings of Redstart across desktop Web UI and Android over Tailscale." />
   <meta name="twitter:image" content="https://redstart.westness.cc/og-image.png" />
-
-  <link rel="icon" href="assets/icon.png" type="image/png" />
-  <link rel="apple-touch-icon" href="assets/logo.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,SOFT,wght@0,9..144,0..100,500..700;1,9..144,0..100,400..500&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-
-  <link rel="stylesheet" href="tokens.css" />
-  <link rel="stylesheet" href="styles.css" />
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem("theme");
-        if (saved === "light" || saved === "dark") {
-          document.documentElement.setAttribute("data-theme", saved);
-        }
-      } catch (e) {}
-    })();
-  </script>
-</head>
-<body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="./">
-        <img src="assets/icon.png" alt="Redstart" width="28" height="28" />
-        <span>Redstart</span>
-      </a>
-      <nav class="nav" aria-label="Primary">
-        <a href="./#highlights">Features</a>
-        <a href="./#private-shell">Private Shell</a>
-        <a href="./#hands-free-mode">Hands-Free</a>
-        <a href="demos.html" class="nav-active" aria-current="page">Demos</a>
-        <a href="./#android-beta">Android Beta</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a href="api/">Docs</a>
-        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a>
-        <a href="https://westness.cc/discord" title="Join #redstart on the westness.cc Discord">Discord</a>
-        <a href="https://github.com/bradwestness/redstart">GitHub</a>
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
-          <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-          <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-        </button>
-      </nav>
-    </div>
-  </header>
-
+@endslot
+@slot('anchor_prefix')./@endslot
+@slot('nav_demos_attr') class="nav-active" aria-current="page"@endslot
+@slot('main')
   <main>
     <section class="demos-hero">
       <div class="hero-backdrop" aria-hidden="true">
@@ -182,24 +133,4 @@
       </div>
     </section>
   </main>
-
-  <footer class="footer">
-    <div class="container footer-inner">
-      <span>MIT Licensed &middot; Built with Rust, UniFFI &amp; Jetpack Compose &middot; by <a href="https://westness.cc">Brad Westness</a></span>
-      <span>
-        <a href="demos.html">Demos</a> &middot;
-        <a href="api/">Rust Docs</a> &middot;
-        <a href="https://github.com/bradwestness/redstart/wiki">Wiki</a> &middot;
-        <a href="./#android-beta">Android Beta</a> &middot;
-        <a href="https://github.com/bradwestness/redstart/blob/main/ROADMAP.md">Roadmap</a> &middot;
-        <a href="https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md">Changelog</a> &middot;
-        <a href="privacy.html">Privacy</a> &middot;
-        <a href="https://westness.cc/discord" title="Join #redstart on the westness.cc Discord">Discord (#redstart)</a> &middot;
-        <a href="https://github.com/bradwestness/redstart">GitHub</a>
-      </span>
-    </div>
-  </footer>
-
-  <script src="site.js" defer></script>
-</body>
-</html>
+@endslot
