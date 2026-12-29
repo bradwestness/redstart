@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **iOS Physical-Device Launch Crash (`DYLD Library missing: @rpath/RedstartCore.framework/RedstartCore`) (`ios/`, `scripts/`):** Added `embed: true` for the dynamic `RedstartCore` Swift Package dependency on the `Redstart` app target in [project.yml](ios/project.yml), added a bundled-framework regression check in [AppStoreReadinessTests.swift](ios/RedstartTests/AppStoreReadinessTests.swift), and added `otool -L` archive + `.ipa` embedded-framework verification gates to [archive-ios.sh](scripts/archive-ios.sh) so TestFlight/App Store builds fail fast before upload if any `@rpath` framework is missing.
+
 ### Changed
 - **Project Site Migrated to Terrane Slipform + Tarmac + Pure-Terrane Browser Wasm (`site/`, `.github/workflows/publish-docs.yml`):**
   - Converted `redstart.westness.cc` into a verified Slipform + Tarmac Plate (`site/_plate.trn.v.md`, `site/main.trn.v.md`, `site/views/`) with `@theme('theme', '#f6f3eb', '#0f1613')` zero-FOUC theme initialization and decomposed HTML partials (`site/views/partials/`).

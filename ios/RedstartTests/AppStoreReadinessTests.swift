@@ -62,4 +62,18 @@ final class AppStoreReadinessTests: XCTestCase {
             "iPad target must declare all 4 orientations for multitasking validation"
         )
     }
+
+    func testDynamicRedstartCoreFrameworkIsEmbeddedInAppBundle() throws {
+        let frameworksUrl = try XCTUnwrap(
+            Bundle.main.privateFrameworksURL,
+            "Redstart.app must have a Frameworks directory"
+        )
+        let coreBinary = frameworksUrl
+            .appendingPathComponent("RedstartCore.framework", isDirectory: true)
+            .appendingPathComponent("RedstartCore")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: coreBinary.path),
+            "RedstartCore.framework must be embedded inside Redstart.app/Frameworks so physical devices do not crash with DYLD Library missing"
+        )
+    }
 }
