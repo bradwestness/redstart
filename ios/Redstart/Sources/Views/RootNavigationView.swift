@@ -97,6 +97,8 @@ struct RootNavigationView: View {
                 DynamicPanelsSheet(store: store)
             case .schedules:
                 SchedulesSheet(store: store)
+            case .preferences:
+                PreferencesSheet(store: store)
             }
         }
         .alert(

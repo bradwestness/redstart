@@ -11,8 +11,20 @@ struct FleetHealthSheet: View {
     @State private var isBusyAction = false
     @State private var statusMessage: String?
     @State private var isDismissed = false
+    @State private var showScanner = false
+    @State private var showAddHost = false
+    @State private var editingHost: SavedHostProfile?
+    @State private var hostPendingDelete: SavedHostProfile?
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
+
+    private var unifiedEntries: [UnifiedHostEntry] {
+        UnifiedHostListBuilder.merge(
+            healthHosts: hosts,
+            savedHosts: store.savedHosts,
+            activeHostId: store.activeHostId
+        )
+    }
 
     private var updatableHosts: [CoreFleetHostHealth] {
         FleetHealthFormatters.outdatedUpdatableHosts(in: hosts)
@@ -42,9 +54,10 @@ struct FleetHealthSheet: View {
                 }
 
                 hostList
+                footerActions
             }
             .background(palette.canvas)
-            .navigationTitle("Fleet Hosts")
+            .navigationTitle("Hosts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -59,6 +72,40 @@ struct FleetHealthSheet: View {
                     .disabled(loadFence.isLoading || isBusyAction)
                 }
             }
+        }
+        .sheet(isPresented: $showScanner) {
+            QRCodeScannerSheet { scanned in
+                if !store.applyPairingUriString(scanned, dismissSheets: false) {
+                    statusMessage = "QR code is not a valid redstart://connect pairing URI."
+                } else {
+                    dismiss()
+                }
+            }
+        }
+        .sheet(isPresented: $showAddHost) {
+            HostSetupSheet(store: store)
+        }
+        .sheet(item: $editingHost) { target in
+            HostSetupSheet(store: store, initialEditingHost: target)
+        }
+        .alert(
+            "Remove \(hostPendingDelete?.name ?? "Host")?",
+            isPresented: Binding(
+                get: { hostPendingDelete != nil },
+                set: { if !$0 { hostPendingDelete = nil } }
+            ),
+            presenting: hostPendingDelete
+        ) { target in
+            Button("Remove", role: .destructive) {
+                store.deleteHost(id: target.id)
+                hostPendingDelete = nil
+                Task { await loadHealth(checkUpdates: false) }
+            }
+            Button("Cancel", role: .cancel) {
+                hostPendingDelete = nil
+            }
+        } message: { _ in
+            Text("Removes this saved host and its stored Keychain token from this device. Sessions on the server itself are untouched.")
         }
         .onAppear {
             isDismissed = false
@@ -81,7 +128,7 @@ struct FleetHealthSheet: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(loadFence.isLoading || isBusyAction)
+            .disabled(loadFence.isLoading || isBusyAction || store.activeHost == nil)
 
             if !updatableHosts.isEmpty {
                 Button {
@@ -104,33 +151,66 @@ struct FleetHealthSheet: View {
         }
     }
 
+    private var footerActions: some View {
+        HStack(spacing: 10) {
+            Button {
+                showScanner = true
+            } label: {
+                Label("Scan QR", systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+
+            Button {
+                showAddHost = true
+            } label: {
+                Label("Add Host", systemImage: "plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(palette.chromeSurface)
+        .overlay(alignment: .top) {
+            Divider().overlay(palette.hairline)
+        }
+    }
+
     @ViewBuilder
     private var hostList: some View {
-        if loadFence.isLoading && hosts.isEmpty {
-            ProgressView("Loading fleet health…")
+        if loadFence.isLoading && unifiedEntries.isEmpty {
+            ProgressView("Loading hosts…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if hosts.isEmpty {
+        } else if unifiedEntries.isEmpty {
             ContentUnavailableView(
-                "No Fleet Hosts",
+                "No Saved Hosts",
                 systemImage: "server.rack",
-                description: Text("Unable to fetch host health from the active server.")
+                description: Text("Scan a Redstart pairing QR code or add a host URL below.")
             )
         } else {
             List {
-                ForEach(hosts, id: \.hostId) { host in
+                ForEach(unifiedEntries) { entry in
                     FleetHostHealthCard(
-                        host: host,
+                        entry: entry,
                         isBusy: isBusyAction,
                         palette: palette,
-                        onUpdate: {
-                            triggerUpdate(
-                                hostId: host.hostId,
-                                includeSelf: host.isSelf,
-                                label: host.hostName
-                            )
+                        onSwitch: entry.canSwitch ? { switchToHost(entry) } : nil,
+                        onEdit: entry.savedProfile.map { saved in { editingHost = saved } },
+                        onDelete: entry.savedProfile.map { saved in { hostPendingDelete = saved } },
+                        onUpdate: entry.health.map { host in
+                            {
+                                triggerUpdate(
+                                    hostId: host.hostId,
+                                    includeSelf: host.isSelf,
+                                    label: host.hostName
+                                )
+                            }
                         },
-                        onWake: {
-                            triggerWake(peerId: host.peerId, hostName: host.hostName)
+                        onWake: entry.health.map { host in
+                            { triggerWake(peerId: host.peerId, hostName: host.hostName) }
                         }
                     )
                     .listRowSeparator(.hidden)
@@ -144,11 +224,38 @@ struct FleetHealthSheet: View {
         }
     }
 
+    private func switchToHost(_ entry: UnifiedHostEntry) {
+        if let saved = entry.savedProfile {
+            store.connect(
+                to: saved,
+                agentId: saved.lastAgentId,
+                preferredSessionId: saved.lastSessionId
+            )
+            dismiss()
+            return
+        }
+        guard let host = entry.health else { return }
+        let rawUrl = host.wsUrl.isEmpty ? host.webUrl : host.wsUrl
+        if let err = store.saveHost(
+            id: nil,
+            name: host.hostName,
+            rawUrl: rawUrl,
+            token: "",
+            keepExistingTokenIfEmpty: false,
+            defaultCwd: ".",
+            connectImmediately: true
+        ) {
+            statusMessage = err
+        } else {
+            dismiss()
+        }
+    }
+
     private func loadHealth(checkUpdates: Bool) async {
         guard let active = store.activeHost else {
             let seq = loadFence.beginLoad()
             _ = loadFence.finishIfCurrent(seq: seq)
-            statusMessage = "Failed to load fleet host health."
+            hosts = []
             return
         }
         let mySeq = loadFence.beginLoad()
@@ -177,7 +284,7 @@ struct FleetHealthSheet: View {
                     : "All reachable hosts are up to date."
             }
         } else {
-            statusMessage = "Failed to load fleet host health."
+            statusMessage = "Unable to refresh live telemetry; showing saved hosts."
         }
     }
 
@@ -236,136 +343,6 @@ struct FleetHealthSheet: View {
                 return
             }
             statusMessage = nextMessage
-        }
-    }
-}
-
-private struct FleetHostHealthCard: View {
-    let host: CoreFleetHostHealth
-    let isBusy: Bool
-    let palette: RedstartPalette
-    let onUpdate: () -> Void
-    let onWake: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(host.online ? palette.okText : palette.errText)
-                    .frame(width: 8, height: 8)
-                Text(host.hostName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.primaryText)
-                if host.isSelf {
-                    Text("This host")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(palette.primaryContainer, in: Capsule())
-                        .foregroundStyle(palette.primary)
-                }
-                Spacer()
-                if let latency = FleetHealthFormatters.formatLatency(host.latencyMs) {
-                    Text(latency)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.secondaryText)
-                }
-            }
-
-            HStack(spacing: 8) {
-                if let os = host.hostOs, !os.isEmpty {
-                    Text(os)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.secondaryText)
-                }
-                if let ver = host.serverVersion, !ver.isEmpty {
-                    Text("v\(ver)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.secondaryText)
-                }
-                if host.updateAvailable, let latest = host.latestVersion {
-                    Text("→ v\(latest)")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(palette.primary)
-                }
-                Spacer()
-                if host.activeTurns > 0 {
-                    Text("\(host.activeTurns) live")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.okText)
-                }
-            }
-
-            if host.online {
-                telemetryRows
-            } else if let err = host.error, !err.isEmpty {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(palette.errText)
-            }
-
-            if (host.online && host.updateAvailable && host.canSelfUpdate) || (!host.online && host.canWake) {
-                HStack(spacing: 8) {
-                    if host.online && host.updateAvailable && host.canSelfUpdate {
-                        Button("Update Now", action: onUpdate)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                    }
-                    if !host.online && host.canWake {
-                        Button("Wake (WoL)", action: onWake)
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                    }
-                }
-                .disabled(isBusy)
-            }
-        }
-        .padding(12)
-        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.hairline, lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    private var telemetryRows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let cpu = host.cpuUsagePct {
-                HStack {
-                    Text("CPU").font(.caption2).foregroundStyle(palette.secondaryText)
-                    Spacer()
-                    Text(String(format: "%.0f%%", cpu))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.primaryText)
-                }
-            }
-            if let mem = FleetHealthFormatters.formatMemoryGiB(usedMb: host.memUsedMb, totalMb: host.memTotalMb) {
-                HStack {
-                    Text("RAM").font(.caption2).foregroundStyle(palette.secondaryText)
-                    Spacer()
-                    Text(mem)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.primaryText)
-                }
-            }
-            if let gpu = host.gpuName, !gpu.isEmpty {
-                HStack {
-                    Text(gpu)
-                        .font(.caption2)
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
-                    Spacer()
-                    if let vram = FleetHealthFormatters.formatMemoryGiB(
-                        usedMb: host.gpuMemUsedMb,
-                        totalMb: host.gpuMemTotalMb
-                    ) {
-                        Text(vram)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(palette.primaryText)
-                    }
-                }
-            }
         }
     }
 }

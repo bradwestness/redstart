@@ -395,6 +395,10 @@ private fun UnifiedHostsBottomSheet(
                             }
                         },
                         onEditSavedHost = vm::startEditingHost,
+                        onDeleteSavedHost = { hostId ->
+                            vm.deleteHostProfile(hostId)
+                            vm.fleet.refreshHealth(checkUpdates = false)
+                        },
                         onScanQr = {
                             vm.closeHostManager()
                             onScanQr()

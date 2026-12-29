@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,18 +91,63 @@ private fun FleetHealthToolbar(
     }
 }
 
+private data class PendingForgetHost(
+    val name: String,
+    val peerId: String?,
+    val savedHostId: String?,
+)
+
+@Composable
+private fun ConfirmForgetHostDialog(
+    target: PendingForgetHost,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Remove ${target.name}?") },
+        text = {
+            val detail = if (target.savedHostId != null) {
+                "Removes this saved host, its stored token, and its offline cache from this device. " +
+                    "Sessions on the host server itself are untouched."
+            } else {
+                "Removes this trusted host from your fleet peer list."
+            }
+            Text(detail)
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Remove", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
 @Composable
 @Suppress("LongParameterList")
 private fun FleetHealthHostRow(
     host: FleetHostHealthUi,
     fleet: FleetUiState,
+    savedHosts: List<SavedHostProfile>,
     onSwitchToHealthHost: ((FleetHostHealthUi) -> Unit)?,
+    onEditSavedHost: (String) -> Unit,
     onUpdateHost: (FleetHostHealthUi) -> Unit,
     onWakeHost: (FleetHostHealthUi) -> Unit,
-    onDeletePeer: (String) -> Unit,
+    onRequestForget: (PendingForgetHost) -> Unit,
     onToggleMutePeer: (FleetPeerUi, Boolean) -> Unit,
 ) {
     val peerMeta = fleet.trustedPeers.firstOrNull { it.id == host.peerId || it.hostId == host.hostId }
+    val savedMatch = FleetMergeHelpers.findSavedHost(savedHosts, host.hostId, host.wsUrl, host.webUrl)
+    val removablePeerId = peerMeta?.takeIf { !it.isTailscaleMesh }?.id
+    val removableSavedId = savedMatch?.id?.takeIf { peerMeta?.isTailscaleMesh != true }
+    val onForget = if (removablePeerId != null || removableSavedId != null) {
+        { onRequestForget(PendingForgetHost(host.hostName, removablePeerId, removableSavedId)) }
+    } else {
+        null
+    }
     FleetHealthHostCard(
         host = host,
         peerMeta = peerMeta,
@@ -109,7 +156,8 @@ private fun FleetHealthHostRow(
         onSwitch = if (!host.isSelf) onSwitchToHealthHost?.let { cb -> { cb(host) } } else null,
         onUpdate = { onUpdateHost(host) },
         onWake = { onWakeHost(host) },
-        onDeletePeer = peerMeta?.takeIf { !it.isTailscaleMesh }?.let { p -> { onDeletePeer(p.id) } },
+        onEditHost = savedMatch?.let { saved -> { onEditSavedHost(saved.id) } },
+        onDeletePeer = onForget,
         onMutePeer = peerMeta?.takeIf { it.isTailscaleMesh && it.enabled }?.let { p -> { onToggleMutePeer(p, true) } },
     )
 }
@@ -152,13 +200,27 @@ internal fun FleetHealthTabContent(
     onSelectSavedHost: (SavedHostProfile) -> Unit = {},
     onSwitchToHealthHost: ((FleetHostHealthUi) -> Unit)? = null,
     onEditSavedHost: (String) -> Unit = {},
+    onDeleteSavedHost: (String) -> Unit = {},
     onScanQr: (() -> Unit)? = null,
 ) {
     var showAddPeer by remember { mutableStateOf(false) }
+    var pendingForgetHost by remember { mutableStateOf<PendingForgetHost?>(null) }
     val extraSavedHosts = remember(savedHosts, fleet.healthHosts) {
         computeExtraSavedHosts(savedHosts, fleet.healthHosts)
     }
     val mutedPeers = remember(fleet.trustedPeers) { fleet.trustedPeers.filter { !it.enabled } }
+
+    pendingForgetHost?.let { target ->
+        ConfirmForgetHostDialog(
+            target = target,
+            onConfirm = {
+                pendingForgetHost = null
+                target.peerId?.let(onDeletePeer)
+                target.savedHostId?.let(onDeleteSavedHost)
+            },
+            onDismiss = { pendingForgetHost = null },
+        )
+    }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -185,10 +247,12 @@ internal fun FleetHealthTabContent(
             FleetHealthHostRow(
                 host = host,
                 fleet = fleet,
+                savedHosts = savedHosts,
                 onSwitchToHealthHost = onSwitchToHealthHost,
+                onEditSavedHost = onEditSavedHost,
                 onUpdateHost = onUpdateHost,
                 onWakeHost = onWakeHost,
-                onDeletePeer = onDeletePeer,
+                onRequestForget = { pendingForgetHost = it },
                 onToggleMutePeer = onToggleMutePeer,
             )
         }
@@ -206,6 +270,13 @@ internal fun FleetHealthTabContent(
                     isActive = saved.id == activeHostId,
                     onSwitch = { onSelectSavedHost(saved) },
                     onEdit = { onEditSavedHost(saved.id) },
+                    onDelete = {
+                        pendingForgetHost = PendingForgetHost(
+                            name = saved.name,
+                            peerId = null,
+                            savedHostId = saved.id,
+                        )
+                    },
                 )
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
@@ -45,7 +46,7 @@ internal fun AddTrustedPeerCard(
     var peerMac by remember { mutableStateOf("") }
     var peerBroadcast by remember { mutableStateOf("") }
     FleetCardSurface {
-        Text("Add Trusted Host", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("Add Host", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         val unsavedTailnet = tailnetDiscovered.filter { d ->
             trustedPeers.none { p -> p.webUrl.equals(d.webUrl, ignoreCase = true) }
         }
@@ -61,7 +62,7 @@ internal fun AddTrustedPeerCard(
         OutlinedTextField(value = peerToken, onValueChange = { peerToken = it }, label = { Text("Bearer token (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = peerMac, onValueChange = { peerMac = it }, label = { Text("Wake-on-LAN MAC (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = peerBroadcast, onValueChange = { peerBroadcast = it }, label = { Text("WoL broadcast IP (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { onSavePeer(peerName, peerUrl, peerToken, peerMac, peerBroadcast) }, enabled = peerUrl.isNotBlank()) { Text("Save trusted host") }
+        Button(onClick = { onSavePeer(peerName, peerUrl, peerToken, peerMac, peerBroadcast) }, enabled = peerUrl.isNotBlank()) { Text("Save host") }
     }
 }
 
@@ -71,6 +72,7 @@ internal fun SavedBookmarkHostRow(
     isActive: Boolean,
     onSwitch: () -> Unit,
     onEdit: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
     FleetCardSurface {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -78,9 +80,18 @@ internal fun SavedBookmarkHostRow(
                 Text(saved.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(saved.baseUrl, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!isActive) OutlinedButton(onClick = onSwitch) { Text("Switch") }
                 OutlinedButton(onClick = onEdit) { Text("Edit") }
+                if (onDelete != null) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Remove ${saved.name}",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
         }
     }
@@ -126,7 +137,8 @@ internal fun formatFleetHostMetricsLine(host: FleetHostHealthUi): String = build
     if (host.gpuMemUsedMb != null && host.gpuMemTotalMb != null && host.gpuMemTotalMb > 0L) {
         add("VRAM ${formatFleetGib(host.gpuMemUsedMb)}/${formatFleetGib(host.gpuMemTotalMb)}G")
     }
-    add("${host.activeTurns} turns")
+    val turnLabel = if (host.activeTurns == 1) "turn" else "turns"
+    add("${host.activeTurns} $turnLabel")
     if (!host.isSelf && host.latencyMs != null) add("${host.latencyMs}ms")
 }.joinToString(" · ")
 
@@ -154,16 +166,28 @@ private fun FleetHostBadgeRow(host: FleetHostHealthUi, peerMeta: FleetPeerUi?) {
 
 @Composable
 private fun FleetHostTrailingAction(
+    hostName: String,
     isSelf: Boolean,
+    onEditHost: (() -> Unit)?,
     onMutePeer: (() -> Unit)?,
     onDeletePeer: (() -> Unit)?,
 ) {
-    if (isSelf) return
-    if (onMutePeer != null) {
-        OutlinedButton(onClick = onMutePeer) { Text("Mute") }
-    } else if (onDeletePeer != null) {
-        IconButton(onClick = onDeletePeer) {
-            Icon(Icons.Default.Delete, contentDescription = "Remove trusted host")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (onEditHost != null) {
+            IconButton(onClick = onEditHost) {
+                Icon(Icons.Default.Edit, contentDescription = "Edit $hostName")
+            }
+        }
+        if (!isSelf && onMutePeer != null) {
+            OutlinedButton(onClick = onMutePeer) { Text("Mute") }
+        } else if (!isSelf && onDeletePeer != null) {
+            IconButton(onClick = onDeletePeer) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "Remove $hostName",
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
@@ -179,6 +203,7 @@ internal fun FleetHealthHostCard(
     onSwitch: (() -> Unit)?,
     onUpdate: () -> Unit,
     onWake: () -> Unit,
+    onEditHost: (() -> Unit)? = null,
     onDeletePeer: (() -> Unit)?,
     onMutePeer: (() -> Unit)?,
 ) {
@@ -207,7 +232,13 @@ internal fun FleetHealthHostCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            FleetHostTrailingAction(isSelf = host.isSelf, onMutePeer = onMutePeer, onDeletePeer = onDeletePeer)
+            FleetHostTrailingAction(
+                hostName = host.hostName,
+                isSelf = host.isSelf,
+                onEditHost = onEditHost,
+                onMutePeer = onMutePeer,
+                onDeletePeer = onDeletePeer,
+            )
         }
         val localAgents = host.installedAgents.filterNot { it.startsWith("remote_") }
         if (localAgents.isNotEmpty()) {
