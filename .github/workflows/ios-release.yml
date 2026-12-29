@@ -32,7 +32,7 @@ concurrency:
 jobs:
   ios-release:
     name: Build, Sign & Upload iOS Release
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - name: Checkout repository
@@ -129,12 +129,26 @@ jobs:
             exit 1
           fi
 
-      - name: Select newest Xcode 16+ toolchain
+      - name: Select newest stable Xcode toolchain
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)"
+          XCODE_APP="$(python3 -c '
+          import glob, os, re
+          best = None
+          for p in glob.glob("/Applications/Xcode*.app"):
+              real = os.path.realpath(p)
+              base = os.path.basename(real)
+              if re.search(r"beta|release.?candidate|_rc", base, re.I):
+                  continue
+              m = re.match(r"Xcode_(\d+(?:\.\d+)*)\.app$", base)
+              ver = tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
+              if best is None or ver > best[0]:
+                  best = (ver, real)
+          print(best[1] if best else "/Applications/Xcode.app")
+          ')"
           echo "Using Xcode: $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
 
       - name: Install Rust toolchain (aarch64-apple-ios)
         uses: dtolnay/rust-toolchain@stable
