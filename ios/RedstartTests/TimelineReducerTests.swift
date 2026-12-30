@@ -279,8 +279,8 @@ final class TimelineReducerTests: XCTestCase {
         XCTAssertTrue(RedstartAppStore.shouldRestoreComposerOnSendError(MockErr(errorDescription: "Not connected to server")))
 
         let timeline: [TimelineItem] = [
-            TimelineItem(id: "u1", kind: .user, text: "Run the test suite"),
-            TimelineItem(id: "a1", kind: .agent, text: "All tests passed."),
+            .user(id: "u1", text: "Run the test suite"),
+            .assistant(id: "a1", text: "All tests passed."),
         ]
         XCTAssertTrue(RedstartAppStore.isDraftAlreadySentInTimeline("Run the test suite", timeline: timeline))
         XCTAssertFalse(RedstartAppStore.isDraftAlreadySentInTimeline("Brand new prompt", timeline: timeline))

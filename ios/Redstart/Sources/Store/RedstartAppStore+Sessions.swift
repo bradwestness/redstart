@@ -81,7 +81,7 @@ extension RedstartAppStore {
         let needle = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return false }
         var checked = 0
-        for item in timeline.reversed() where item.kind == .user {
+        for item in timeline.reversed() where item.kind == .userMessage {
             if item.text.trimmingCharacters(in: .whitespacesAndNewlines) == needle {
                 return true
             }
