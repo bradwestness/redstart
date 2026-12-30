@@ -1,6 +1,12 @@
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
+pub use crate::workspace_path_roots::set_configured_read_roots;
+use crate::workspace_path_roots::{
+    configured_read_roots, expand_tilde, is_allowed_sibling_subpath, is_blocked_sensitive_path,
+    normalize_lexical_join, resolve_git_worktree_roots, safe_sibling_container_root,
+};
+
 /// Relative subdirectories under `$HOME` where coding agents store user-facing artifacts/plans.
 const AGENT_ARTIFACT_REL_ROOTS: &[&str] = &[
     ".gemini/antigravity-cli/brain",
@@ -16,7 +22,7 @@ enum WindowsRoot {
     Unc(String, String),
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|v| !v.is_empty())
@@ -191,20 +197,109 @@ pub(crate) fn is_blocked_artifact_subpath(rel_under_artifact_root: &Path) -> boo
     })
 }
 
-async fn canonicalize_artifact_roots(roots: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
-    let mut out = Vec::with_capacity(roots.len());
-    for raw in roots {
-        if let Ok(canonical) = tokio::fs::canonicalize(raw).await {
-            out.push((raw.clone(), canonical));
-        }
-    }
-    out
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraRootKind {
+    TrustedWorkspace,
+    SiblingContainer,
+    AgentArtifact,
 }
 
-/// Resolves a requested path (relative to `cwd`, an absolute path contained inside `cwd`, or an
-/// absolute path contained inside an allowlisted agent artifact directory) after canonicalization,
-/// rejecting NUL bytes, `..` traversal, internal `.system_generated` logs, and symlink escapes
-/// without leaking host file existence outside permitted roots.
+struct CanonicalExtraRoot {
+    raw: PathBuf,
+    canonical: PathBuf,
+    kind: ExtraRootKind,
+}
+
+async fn push_canonical_roots(
+    out: &mut Vec<CanonicalExtraRoot>,
+    roots: &[PathBuf],
+    kind: ExtraRootKind,
+) {
+    for raw in roots {
+        if let Ok(canonical) = tokio::fs::canonicalize(raw).await {
+            out.push(CanonicalExtraRoot {
+                raw: raw.clone(),
+                canonical,
+                kind,
+            });
+        }
+    }
+}
+
+fn lexically_matches_extra_root(candidate: &Path, root: &CanonicalExtraRoot) -> bool {
+    if !lexically_may_be_under_root(candidate, &root.raw, &root.canonical) {
+        return false;
+    }
+    if root.kind == ExtraRootKind::SiblingContainer {
+        let rel = path_strip_prefix_compat(candidate, &root.canonical)
+            .or_else(|| path_strip_prefix_compat(candidate, &root.raw))
+            .or_else(|| {
+                let req_tail = strip_var_home_alias(candidate)?;
+                let root_tail = strip_var_home_alias(&root.canonical)
+                    .or_else(|| strip_var_home_alias(&root.raw))?;
+                req_tail.strip_prefix(root_tail).ok().map(Path::to_path_buf)
+            });
+        return rel.is_some_and(|r| is_allowed_sibling_subpath(&r));
+    }
+    true
+}
+
+fn canonical_matches_extra_root(canonical_target: &Path, root: &CanonicalExtraRoot) -> bool {
+    let Some(rel) = path_strip_prefix_compat(canonical_target, &root.canonical) else {
+        return false;
+    };
+    match root.kind {
+        ExtraRootKind::TrustedWorkspace => true,
+        ExtraRootKind::SiblingContainer => is_allowed_sibling_subpath(&rel),
+        ExtraRootKind::AgentArtifact => !is_blocked_artifact_subpath(&rel),
+    }
+}
+
+fn prepare_candidate_path(
+    raw_path: &str,
+    canonical_cwd: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("invalid file path".to_owned());
+    }
+    let normalized = if cfg!(windows) {
+        normalize_windows_file_uri_path(trimmed)
+    } else {
+        trimmed
+    };
+    let expanded = expand_tilde(normalized, home);
+    let req = expanded.as_deref().unwrap_or_else(|| Path::new(normalized));
+    if req.is_absolute() {
+        if req.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err("file not available in workspace".to_owned());
+        }
+        return Ok(req.to_path_buf());
+    }
+    let mut has_parent = false;
+    for comp in req.components() {
+        match comp {
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("file not available in workspace".to_owned());
+            }
+            Component::ParentDir => has_parent = true,
+            Component::CurDir | Component::Normal(_) => {}
+        }
+    }
+    if has_parent {
+        normalize_lexical_join(canonical_cwd, req)
+            .ok_or_else(|| "file not available in workspace".to_owned())
+    } else {
+        Ok(canonical_cwd.join(req))
+    }
+}
+
+/// Resolves a requested path contained inside `cwd`, a linked Git worktree, a safe sibling
+/// project directory under `cwd.parent()`, a configured `--allow-read-root`, or an allowlisted
+/// agent artifact directory after canonicalization, rejecting traversal, sensitive credential
+/// stores, internal `.system_generated` logs, and symlink escapes without leaking host file
+/// existence outside permitted roots.
 ///
 /// # Errors
 /// Returns a sanitized error message if `cwd` or `raw_path` is invalid, missing, or escapes permitted roots.
@@ -212,54 +307,127 @@ pub async fn resolve_contained_download_path(
     cwd: &Path,
     raw_path: &str,
 ) -> Result<PathBuf, String> {
-    let artifact_roots = default_agent_artifact_roots();
-    resolve_contained_download_path_with_roots(cwd, raw_path, &artifact_roots).await
+    resolve_contained_download_path_with_extra_roots(cwd, raw_path, &[]).await
 }
 
+/// Same as [`resolve_contained_download_path`], additionally permitting files inside caller-supplied
+/// trusted workspace roots (such as other active/known Redstart session CWDs on this host).
+///
+/// # Errors
+/// Returns a sanitized error message if `cwd` or `raw_path` is invalid, missing, or escapes permitted roots.
+pub async fn resolve_contained_download_path_with_extra_roots(
+    cwd: &Path,
+    raw_path: &str,
+    extra_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let artifact_roots = default_agent_artifact_roots();
+    let mut trusted_roots = configured_read_roots();
+    trusted_roots.extend(extra_roots.iter().cloned());
+    let home = user_home_dir();
+    resolve_contained_download_path_full(
+        cwd,
+        raw_path,
+        home.as_deref(),
+        &artifact_roots,
+        &trusted_roots,
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
 pub(crate) async fn resolve_contained_download_path_with_roots(
     cwd: &Path,
     raw_path: &str,
     artifact_roots: &[PathBuf],
 ) -> Result<PathBuf, String> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err("invalid file path".to_owned());
-    }
+    let home = user_home_dir();
+    resolve_contained_download_path_full(
+        cwd,
+        raw_path,
+        home.as_deref(),
+        artifact_roots,
+        &[],
+        Some(&[]),
+    )
+    .await
+}
+
+pub(crate) async fn resolve_contained_download_path_full(
+    cwd: &Path,
+    raw_path: &str,
+    home: Option<&Path>,
+    artifact_roots: &[PathBuf],
+    trusted_roots: &[PathBuf],
+    worktrees_override: Option<&[PathBuf]>,
+) -> Result<PathBuf, String> {
     let canonical_cwd = tokio::fs::canonicalize(cwd)
         .await
         .map_err(|_| "invalid workspace directory".to_owned())?;
+    let candidate = prepare_candidate_path(raw_path, &canonical_cwd, home)?;
 
-    let normalized = if cfg!(windows) {
-        normalize_windows_file_uri_path(trimmed)
-    } else {
-        trimmed
-    };
-    let req = Path::new(normalized);
-    let (candidate, resolved_artifact_roots) = if req.is_absolute() {
-        let in_workspace = lexically_may_be_under_root(req, cwd, &canonical_cwd);
-        let resolved_roots = if in_workspace {
-            Vec::new()
+    if lexically_may_be_under_root(&candidate, cwd, &canonical_cwd) {
+        let canonical_target = tokio::fs::canonicalize(&candidate)
+            .await
+            .map_err(|_| "file not available in workspace".to_owned())?;
+        return if path_starts_with_compat(&canonical_target, &canonical_cwd) {
+            Ok(canonical_target)
         } else {
-            canonicalize_artifact_roots(artifact_roots).await
+            Err("file not available in workspace".to_owned())
         };
-        let in_artifact_root = resolved_roots
-            .iter()
-            .any(|(raw_r, canon_r)| lexically_may_be_under_root(req, raw_r, canon_r));
-        if !in_workspace && !in_artifact_root {
-            return Err("file not available in workspace".to_owned());
-        }
-        (req.to_path_buf(), resolved_roots)
-    } else {
-        for comp in req.components() {
-            if matches!(
-                comp,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            ) {
-                return Err("file not available in workspace".to_owned());
-            }
-        }
-        (canonical_cwd.join(req), Vec::new())
+    }
+
+    let canonical_home = match home {
+        Some(h) => tokio::fs::canonicalize(h).await.ok(),
+        None => None,
     };
+    let mut resolved_roots = Vec::new();
+    if let Some(sibling_root) =
+        safe_sibling_container_root(&canonical_cwd, canonical_home.as_deref())
+    {
+        resolved_roots.push(CanonicalExtraRoot {
+            raw: sibling_root.clone(),
+            canonical: sibling_root,
+            kind: ExtraRootKind::SiblingContainer,
+        });
+    }
+    push_canonical_roots(
+        &mut resolved_roots,
+        trusted_roots,
+        ExtraRootKind::TrustedWorkspace,
+    )
+    .await;
+    push_canonical_roots(
+        &mut resolved_roots,
+        artifact_roots,
+        ExtraRootKind::AgentArtifact,
+    )
+    .await;
+
+    let mut lexically_allowed = resolved_roots
+        .iter()
+        .any(|r| lexically_matches_extra_root(&candidate, r));
+    if !lexically_allowed {
+        let worktrees = match worktrees_override {
+            Some(wt) => wt.to_vec(),
+            None => resolve_git_worktree_roots(&canonical_cwd).await,
+        };
+        push_canonical_roots(
+            &mut resolved_roots,
+            &worktrees,
+            ExtraRootKind::TrustedWorkspace,
+        )
+        .await;
+        lexically_allowed = resolved_roots
+            .iter()
+            .any(|r| lexically_matches_extra_root(&candidate, r));
+    }
+    if !lexically_allowed
+        || is_blocked_sensitive_path(&candidate, canonical_home.as_deref())
+        || is_blocked_sensitive_path(&candidate, home)
+    {
+        return Err("file not available in workspace".to_owned());
+    }
 
     let canonical_target = tokio::fs::canonicalize(&candidate)
         .await
@@ -267,12 +435,14 @@ pub(crate) async fn resolve_contained_download_path_with_roots(
     if path_starts_with_compat(&canonical_target, &canonical_cwd) {
         return Ok(canonical_target);
     }
-    for (_, canon_root) in &resolved_artifact_roots {
-        if let Some(rel) = path_strip_prefix_compat(&canonical_target, canon_root)
-            && !is_blocked_artifact_subpath(&rel)
-        {
-            return Ok(canonical_target);
-        }
+    if is_blocked_sensitive_path(&canonical_target, canonical_home.as_deref()) {
+        return Err("file not available in workspace".to_owned());
+    }
+    if resolved_roots
+        .iter()
+        .any(|r| canonical_matches_extra_root(&canonical_target, r))
+    {
+        return Ok(canonical_target);
     }
     Err("file not available in workspace".to_owned())
 }

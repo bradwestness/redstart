@@ -482,7 +482,7 @@ export function bindViewerEvents(): void {
       ev.preventDefault();
       const resolved = resolveWorkspaceFileHref(link.dataset.fileHref || '', state.cwd);
       if (!resolved) return;
-      if (resolved.isArtifact || !resolved.isRelative) void downloadWorkspaceFile(resolved.path);
+      if (resolved.isArtifact) void downloadWorkspaceFile(resolved.path);
       else void previewWorkspaceFile(resolved.path);
     });
   }

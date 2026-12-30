@@ -239,10 +239,32 @@ final class TimelineReducerTests: XCTestCase {
     }
 
     func testMarkdownLinkSanitizerStripsUnsafeSchemesAndKeepsHttps() throws {
-        let md = "Tap [Pair](redstart://connect?url=wss://evil.example/acp) or [Docs](https://westness.cc)"
+        let md = "Tap [Pair](redstart://connect?url=wss://evil.example/acp) or [Docs](https://westness.cc) or [Demo](file:///home/brad/source/repos/stratadb-videos/demo.mp4)"
         let attributed = try XCTUnwrap(MarkdownLinkSanitizer.sanitizedAttributedMarkdown(md))
         let links = attributed.runs[\.link].compactMap { $0.0?.absoluteString }
-        XCTAssertEqual(links, ["https://westness.cc"])
+        XCTAssertEqual(links, ["https://westness.cc", "file:///home/brad/source/repos/stratadb-videos/demo.mp4"])
+    }
+
+    func testMarkdownFileLinkResolutionNormalizesCwdAndPreservesSiblingPaths() throws {
+        let inCwd = try XCTUnwrap(URL(string: "file:///home/brad/source/repos/redstart/README.md"))
+        XCTAssertEqual(
+            MarkdownLinkSanitizer.resolveWorkspaceFilePath(url: inCwd, cwd: "/var/home/brad/source/repos/redstart"),
+            "README.md"
+        )
+
+        let sibling = try XCTUnwrap(URL(string: "file:///home/brad/source/repos/stratadb-videos/script.py"))
+        XCTAssertEqual(
+            MarkdownLinkSanitizer.resolveWorkspaceFilePath(url: sibling, cwd: "/var/home/brad/source/repos/stratadb"),
+            "/home/brad/source/repos/stratadb-videos/script.py"
+        )
+
+        let traversal = try XCTUnwrap(URL(string: "file:///home/brad/source/repos/../.ssh/id_ed25519"))
+        XCTAssertNil(
+            MarkdownLinkSanitizer.resolveWorkspaceFilePath(url: traversal, cwd: "/home/brad/source/repos/stratadb")
+        )
+
+        let remoteHost = try XCTUnwrap(URL(string: "file://evil.example/etc/passwd"))
+        XCTAssertFalse(MarkdownLinkSanitizer.isSafeFileLinkUrl(remoteHost))
     }
 
     func testMarkdownAndDiffUniFFIRoundTrip() {

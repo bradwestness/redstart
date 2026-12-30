@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -7,13 +7,16 @@ use futures_util::stream;
 use tokio::io::{AsyncReadExt, Take};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-pub use crate::workspace_paths::resolve_contained_download_path;
 #[cfg(test)]
 use crate::workspace_paths::{
     is_blocked_artifact_subpath, normalize_windows_file_uri_path,
     resolve_contained_download_path_with_roots, windows_strip_prefix_str,
 };
 pub(crate) use crate::workspace_paths::{path_strip_prefix_compat, strip_windows_verbatim_prefix};
+pub use crate::workspace_paths::{
+    resolve_contained_download_path, resolve_contained_download_path_with_extra_roots,
+    set_configured_read_roots,
+};
 
 /// Maximum file size permitted for streaming host-to-client downloads (512 MiB).
 pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -137,6 +140,18 @@ pub async fn open_workspace_download(
     cwd: &Path,
     raw_path: &str,
 ) -> Result<OpenedWorkspaceDownload, (StatusCode, String)> {
+    open_workspace_download_with_roots(cwd, raw_path, &[]).await
+}
+
+/// Same as [`open_workspace_download`], additionally permitting files inside `extra_roots`.
+///
+/// # Errors
+/// Returns a `(StatusCode, String)` error if saturated, invalid, non-regular, or too large.
+pub async fn open_workspace_download_with_roots(
+    cwd: &Path,
+    raw_path: &str,
+    extra_roots: &[PathBuf],
+) -> Result<OpenedWorkspaceDownload, (StatusCode, String)> {
     let permit = DOWNLOAD_SEMAPHORE.try_acquire().map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -144,7 +159,7 @@ pub async fn open_workspace_download(
         )
     })?;
 
-    let target = resolve_contained_download_path(cwd, raw_path)
+    let target = resolve_contained_download_path_with_extra_roots(cwd, raw_path, extra_roots)
         .await
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
 
@@ -252,7 +267,17 @@ pub async fn handle_workspace_download(cwd: &Path, raw_path: &str) -> Response {
 
 /// Builds an HTTP response for `GET` or `HEAD /workspace/download`.
 pub async fn handle_workspace_download_ex(cwd: &Path, raw_path: &str, head_only: bool) -> Response {
-    match open_workspace_download(cwd, raw_path).await {
+    handle_workspace_download_with_roots(cwd, raw_path, head_only, &[]).await
+}
+
+/// Builds an HTTP response for `GET` or `HEAD /workspace/download` with extra trusted roots.
+pub async fn handle_workspace_download_with_roots(
+    cwd: &Path,
+    raw_path: &str,
+    head_only: bool,
+    extra_roots: &[PathBuf],
+) -> Response {
+    match open_workspace_download_with_roots(cwd, raw_path, extra_roots).await {
         Ok(opened) => into_download_response_ex(opened, head_only),
         Err((status, msg)) => {
             if head_only {
@@ -275,6 +300,17 @@ pub async fn serve_workspace_download(
     cwd: &Path,
     path: Option<&str>,
 ) -> Response {
+    serve_workspace_download_with_roots(method, headers, cwd, path, &[]).await
+}
+
+/// Validates Fetch Metadata & query params and serves `GET`/`HEAD /workspace/download` with extra trusted roots.
+pub async fn serve_workspace_download_with_roots(
+    method: &axum::http::Method,
+    headers: &HeaderMap,
+    cwd: &Path,
+    path: Option<&str>,
+    extra_roots: &[PathBuf],
+) -> Response {
     if !is_download_fetch_allowed(headers) {
         return (
             StatusCode::FORBIDDEN,
@@ -285,7 +321,13 @@ pub async fn serve_workspace_download(
     let Some(path) = path else {
         return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
     };
-    handle_workspace_download_ex(cwd, path, *method == axum::http::Method::HEAD).await
+    handle_workspace_download_with_roots(
+        cwd,
+        path,
+        *method == axum::http::Method::HEAD,
+        extra_roots,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -26,6 +26,25 @@ use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+fn init_runtime_env(config: &mut ServerConfig) -> Result<()> {
+    config.apply_env_file_fallbacks()?;
+    redstart_server::workspace_download::set_configured_read_roots(
+        config.effective_allow_read_roots(),
+    );
+    redstart_server::agent_env::set_config_dir_from_env_file(config.env_file.as_deref());
+    if let Some(epoch_path) =
+        redstart_server::web_session::default_session_epoch_path(config.env_file.as_deref())
+        && let Err(err) = redstart_server::web_session::init_session_epoch_store(&epoch_path)
+    {
+        warn!(
+            error = %err,
+            path = %epoch_path.display(),
+            "Failed initializing persistent session revocation epoch; using ephemeral random epoch"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     redstart_server::install_rustls_provider();
@@ -58,19 +77,7 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    config.apply_env_file_fallbacks()?;
-    redstart_server::agent_env::set_config_dir_from_env_file(config.env_file.as_deref());
-
-    if let Some(epoch_path) =
-        redstart_server::web_session::default_session_epoch_path(config.env_file.as_deref())
-        && let Err(err) = redstart_server::web_session::init_session_epoch_store(&epoch_path)
-    {
-        warn!(
-            error = %err,
-            path = %epoch_path.display(),
-            "Failed initializing persistent session revocation epoch; using ephemeral random epoch"
-        );
-    }
+    init_runtime_env(&mut config)?;
 
     if std::env::args().any(|a| a == "--token" || a.starts_with("--token=")) {
         warn!(

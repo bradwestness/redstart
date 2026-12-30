@@ -45,7 +45,9 @@ pub(crate) use crate::server_state::RouterState;
 use crate::server_state::{get_or_init_db, init_router_state};
 use crate::web_auth::{csrf_origin_guard, hardened_constant_time_eq, serve_web_ui_with_auth};
 use crate::web_routes;
-use crate::workspace::{git_file_diff, list_workspace_files_with_options, read_workspace_file};
+use crate::workspace::{
+    git_file_diff, list_workspace_files_with_options, read_workspace_file_with_roots,
+};
 
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -877,6 +879,7 @@ async fn workspace_dirs_handler(
 }
 
 async fn workspace_file_handler(
+    State(state): State<RouterState>,
     crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
@@ -887,13 +890,16 @@ async fn workspace_file_handler(
     let Some(path) = query.get("path").map(String::as_str) else {
         return (StatusCode::BAD_REQUEST, "missing path query param").into_response();
     };
-    match read_workspace_file(&cwd, path).await {
+    let extra_roots =
+        crate::workspace_path_roots::collect_known_workspace_roots(&state.app.registry);
+    match read_workspace_file_with_roots(&cwd, path, &extra_roots).await {
         Ok(resp) => Json(resp).into_response(),
         Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
     }
 }
 
 async fn workspace_raw_handler(
+    State(state): State<RouterState>,
     crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     method: axum::http::Method,
     headers: HeaderMap,
@@ -912,17 +918,21 @@ async fn workspace_raw_handler(
     let sanitize_svg = query
         .get("sanitize")
         .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    let extra_roots =
+        crate::workspace_path_roots::collect_known_workspace_roots(&state.app.registry);
     crate::workspace_media::handle_workspace_raw(
         &cwd,
         path,
         sanitize_svg,
         method == axum::http::Method::HEAD,
         &headers,
+        &extra_roots,
     )
     .await
 }
 
 async fn workspace_download_handler(
+    State(state): State<RouterState>,
     crate::auth::RequestAuth(auth): crate::auth::RequestAuth,
     method: axum::http::Method,
     headers: HeaderMap,
@@ -932,11 +942,14 @@ async fn workspace_download_handler(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cwd = resolve_query_cwd(&query);
-    crate::workspace_download::serve_workspace_download(
+    let extra_roots =
+        crate::workspace_path_roots::collect_known_workspace_roots(&state.app.registry);
+    crate::workspace_download::serve_workspace_download_with_roots(
         &method,
         &headers,
         &cwd,
         query.get("path").map(String::as_str),
+        &extra_roots,
     )
     .await
 }

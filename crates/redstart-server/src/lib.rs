@@ -335,6 +335,7 @@ pub mod workspace_download;
 pub mod workspace_editorconfig;
 pub mod workspace_file_nesting;
 pub mod workspace_media;
+pub(crate) mod workspace_path_roots;
 pub(crate) mod workspace_paths;
 pub mod workspace_vscode_settings;
 pub mod worktree_teleport_pack;

@@ -281,16 +281,32 @@ pub async fn list_workspace_files_with_options(
 pub use crate::workspace_media::infer_mime_type;
 pub(crate) use crate::workspace_media::{is_likely_binary, synthesize_untracked_diff};
 
-/// Reads a single file strictly contained within `cwd`, detecting binary media vs UTF-8 text.
+/// Reads a single file contained within `cwd` or permitted sibling/worktree/artifact roots,
+/// detecting binary media vs UTF-8 text.
 pub async fn read_workspace_file(
     cwd: &Path,
     rel_path: &str,
 ) -> Result<WorkspaceFileContentResponse, String> {
-    let path = crate::workspace_download::resolve_contained_download_path(cwd, rel_path).await?;
-    let mime_type = infer_mime_type(rel_path).to_owned();
+    read_workspace_file_with_roots(cwd, rel_path, &[]).await
+}
+
+/// Same as [`read_workspace_file`], additionally permitting files inside `extra_roots`.
+pub async fn read_workspace_file_with_roots(
+    cwd: &Path,
+    rel_path: &str,
+    extra_roots: &[PathBuf],
+) -> Result<WorkspaceFileContentResponse, String> {
+    let path = crate::workspace_download::resolve_contained_download_path_with_extra_roots(
+        cwd,
+        rel_path,
+        extra_roots,
+    )
+    .await?;
+    let resolved_name = path.to_string_lossy();
+    let mime_type = infer_mime_type(&resolved_name).to_owned();
 
     let (bytes, truncated, size_bytes) = read_regular_file_bounded(&path, MAX_FILE_BYTES).await?;
-    if is_likely_binary(rel_path, &bytes) {
+    if is_likely_binary(&resolved_name, &bytes) {
         return Ok(WorkspaceFileContentResponse {
             path: rel_path.to_owned(),
             content: String::new(),
@@ -309,7 +325,7 @@ pub async fn read_workspace_file(
     let line_count = content.lines().count();
     let highlight = crate::highlight::highlight_path_with_language_async(
         hints.language_hint.as_deref(),
-        Some(rel_path),
+        Some(&resolved_name),
         false,
         &content,
     )

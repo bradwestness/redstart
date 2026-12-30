@@ -128,8 +128,58 @@ struct MarkdownBlocksView: View {
 }
 
 /// Sanitizes inline Markdown `AttributedString` links so untrusted agent output can only open
-/// safe web URLs (`http`/`https`), stripping deep-link schemes like `redstart://` or `javascript:`.
+/// safe web URLs (`http`/`https`) or workspace `file://` links (handled in-app via the server),
+/// stripping deep-link schemes like `redstart://`, `javascript:`, or `data:`.
 enum MarkdownLinkSanitizer {
+    static func isSafeFileLinkUrl(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
+            return false
+        }
+        // Inspect the raw URI before Foundation normalizes `..` segments inside `url.path`.
+        let absStr = url.absoluteString
+        guard absStr.lowercased().hasPrefix("file://") else { return false }
+        let afterScheme = String(absStr.dropFirst("file://".count))
+        let noFragment = afterScheme.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? ""
+        let noQuery = noFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? ""
+        let decodedRaw = noQuery.removingPercentEncoding ?? noQuery
+        if decodedRaw.split(separator: "/").contains("..")
+            || decodedRaw.split(separator: "\\").contains("..")
+            || decodedRaw.unicodeScalars.contains(where: { $0.value <= 0x1F || $0 == "<" || $0 == ">" }) {
+            return false
+        }
+        let path = url.path
+        guard !path.isEmpty else { return false }
+        if path.unicodeScalars.contains(where: { $0.value <= 0x1F || $0 == "<" || $0 == ">" }) {
+            return false
+        }
+        return !path.split(separator: "/").contains("..")
+    }
+
+    static func resolveWorkspaceFilePath(url: URL, cwd: String) -> String? {
+        guard isSafeFileLinkUrl(url) else { return nil }
+        let rawPath = url.path
+        let normTarget = normalizeHomeAlias(rawPath)
+        let normCwd = normalizeHomeAlias(cwd)
+        if !normCwd.isEmpty, normTarget.hasPrefix("\(normCwd)/") {
+            return String(normTarget.dropFirst(normCwd.count + 1))
+        }
+        return rawPath
+    }
+
+    private static func normalizeHomeAlias(_ path: String) -> String {
+        var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("/var/home/") {
+            trimmed = "/home/" + trimmed.dropFirst("/var/home/".count)
+        }
+        while trimmed.count > 1 && trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
     static func sanitizedAttributedMarkdown(_ markdown: String) -> AttributedString? {
         let opts = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
@@ -139,7 +189,8 @@ enum MarkdownLinkSanitizer {
         }
         let unsafeRanges: [Range<AttributedString.Index>] = attributed.runs[\.link].compactMap { link, range in
             guard let url = link else { return nil }
-            return isSafeWebLinkUrl(url: url.absoluteString) ? nil : range
+            let allowed = isSafeWebLinkUrl(url: url.absoluteString) || isSafeFileLinkUrl(url)
+            return allowed ? nil : range
         }
         for range in unsafeRanges {
             attributed[range].link = nil
