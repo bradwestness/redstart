@@ -8,7 +8,7 @@ Redstart supports zero-cloud LAN smart speaker announcements and hands-free two-
 
 ### Setup
 
-1. Open **Preferences → Alerts** in the Redstart Web UI or Android app.
+1. Open **Preferences → Alerts** in the Redstart Web UI, Android app, or iOS app (**Wake-Up Push & Smart Speakers**).
 2. Click **Scan LAN Speakers** (or **Scan LAN** on Android) to discover `_googlecast._tcp.local.` speakers on your network.
 3. Click **Add** next to any speaker (or manually add a target with transport **Google Home / Cast** and URL `cast://<lan-ip>:8009`).
 4. Click **Test** to play a spoken test announcement on the speaker.
