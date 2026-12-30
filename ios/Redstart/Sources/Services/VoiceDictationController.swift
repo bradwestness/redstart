@@ -12,6 +12,8 @@ final class VoiceDictationController {
     var state: VoiceDictationState = .idle
     var audioLevel: Double = 0.0
     var isSpeaking: Bool = false
+    @ObservationIgnored var preferredVoiceIdentifier: String = ""
+    @ObservationIgnored var speechRateMultiplier: Double = 1.0
 
     @ObservationIgnored var onSpeechQueueDrained: (() -> Void)?
 
@@ -230,11 +232,7 @@ final class VoiceDictationController {
         guard !trimmed.isEmpty, Self.canSpeak(in: state) else { return }
 
         let audioSession = AVAudioSession.sharedInstance()
-        try? audioSession.setCategory(
-            .playback,
-            mode: .spokenAudio,
-            options: [.duckOthers]
-        )
+        try? audioSession.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? audioSession.setActive(true)
         playbackAudioSessionActive = true
 
@@ -244,12 +242,12 @@ final class VoiceDictationController {
         activeUtteranceIds.insert(utteranceId)
         isSpeaking = true
 
-        let utterance = TrackedSpeechUtterance(
-            string: trimmed,
-            generation: gen,
-            utteranceId: utteranceId
+        let utterance = TrackedSpeechUtterance(string: trimmed, generation: gen, utteranceId: utteranceId)
+        SyncedPrefsCodec.configureUtterance(
+            utterance,
+            voiceIdentifier: preferredVoiceIdentifier,
+            rateMultiplier: speechRateMultiplier
         )
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         speechSynthesizer.speak(utterance)
     }
 

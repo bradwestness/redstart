@@ -11,13 +11,45 @@ final class RedstartAppStore {
     var savedHosts: [SavedHostProfile] = []
     var activeHostId: String?
     var themePreference: ThemePreference = .system {
-        didSet { profileStore.themePreference = themePreference }
+        didSet {
+            profileStore.themePreference = themePreference
+            pushSyncedPrefIfNeeded(key: "theme", value: themePreference.rawValue)
+        }
     }
     var chatFontFamily: ChatFontFamily = .serif {
         didSet { profileStore.chatFontFamily = chatFontFamily }
     }
     var chatTextSize: ChatTextSize = .medium {
         didSet { profileStore.chatTextSize = chatTextSize }
+    }
+    var busySendMode: BusySendMode = .queue {
+        didSet { handleSyncedPrefChanged(key: "busy_send_mode", value: busySendMode.rawValue) }
+    }
+    var autoArchiveDays: AutoArchiveDays = .off {
+        didSet { handleSyncedPrefChanged(key: "auto_archive_days", value: autoArchiveDays.wireValue) }
+    }
+    var conciseMode: Bool = false {
+        didSet { handleSyncedPrefChanged(key: "concise_mode", value: conciseMode ? "true" : "false") }
+    }
+    var pttAutoSend: Bool = true {
+        didSet { handleSyncedPrefChanged(key: "ptt_auto_send", value: pttAutoSend ? "true" : "false") }
+    }
+    var ttsVoiceIdentifier: String = "" {
+        didSet {
+            syncVoiceControllerSettings()
+            handleSyncedPrefChanged(key: "tts_voice", value: ttsVoiceIdentifier)
+        }
+    }
+    var ttsSpeechRate: Double = 1.0 {
+        didSet {
+            let clamped = SyncedPrefsCodec.clampSpeechRateMultiplier(ttsSpeechRate)
+            if clamped != ttsSpeechRate { ttsSpeechRate = clamped; return }
+            syncVoiceControllerSettings()
+            handleSyncedPrefChanged(
+                key: "tts_rate",
+                value: SyncedPrefsCodec.formatSpeechRateWireValue(ttsSpeechRate)
+            )
+        }
     }
 
     // MARK: - Live connection & handshake
@@ -69,8 +101,15 @@ final class RedstartAppStore {
     let handsFreeCoordinator: HandsFreeCockpitCoordinator
     let notificationManager: LocalNotificationManager
     var spokenRepliesEnabled: Bool = true {
-        didSet { UserDefaults.standard.set(spokenRepliesEnabled, forKey: "redstart.ios.spoken_replies") }
+        didSet {
+            persistLocalSyncedPrefs()
+            pushSyncedPrefIfNeeded(
+                key: "voice_replies",
+                value: spokenRepliesEnabled ? "true" : "false"
+            )
+        }
     }
+    @ObservationIgnored var isApplyingRemotePrefs: Bool = false
 
     // MARK: - Presentation flags
     var showHostSetupSheet: Bool = false
@@ -125,9 +164,7 @@ final class RedstartAppStore {
         self.themePreference = profileStore.themePreference
         self.chatFontFamily = profileStore.chatFontFamily
         self.chatTextSize = profileStore.chatTextSize
-        if UserDefaults.standard.object(forKey: "redstart.ios.spoken_replies") != nil {
-            self.spokenRepliesEnabled = UserDefaults.standard.bool(forKey: "redstart.ios.spoken_replies")
-        }
+        loadPersistedSyncedPreferences()
         attachHandsFreeBridge()
     }
 
@@ -267,6 +304,7 @@ final class RedstartAppStore {
                 guard self.connectionEpoch == myEpoch else { return }
                 Task { [weak self] in
                     await self?.refreshFleetBadges()
+                    await self?.refreshSyncedPreferencesFromHost()
                 }
                 await self.restoreOrOpenInitialSession(
                     preferredId: preferredSessionId ?? self.activeSessionId,

@@ -217,6 +217,8 @@ extension RedstartAppStore {
             sessionSelectGen &+= 1
         }
 
+        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
+        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let cwdSnapshot = activeCwd
@@ -241,7 +243,12 @@ extension RedstartAppStore {
                 if let existing = initialSessionId, !existing.isEmpty {
                     targetSessionId = existing
                 } else {
-                    let created = try await activeClient.newSession(cwd: cwdSnapshot)
+                    let created = try await activeClient.newSessionWithSystemPrompt(
+                        cwd: cwdSnapshot,
+                        additionalDirs: [],
+                        mcpServers: [],
+                        systemPromptAppend: concisePrompt
+                    )
                     guard self.connectionEpoch == myEpoch, self.sessionSelectGen == mySelectGen else {
                         return
                     }
@@ -258,7 +265,7 @@ extension RedstartAppStore {
                     return
                 }
 
-                if queueMode == nil && !self.isGenerating {
+                if effectiveQueueMode == nil && !self.isGenerating {
                     let displayText: String = {
                         if !text.isEmpty { return text }
                         let count = originalAttachments.count
@@ -274,7 +281,7 @@ extension RedstartAppStore {
                     images: encoded.images,
                     audio: [],
                     resources: encoded.resources,
-                    queueMode: queueMode,
+                    queueMode: effectiveQueueMode,
                     cwd: cwdSnapshot
                 )
             } catch {
@@ -282,7 +289,7 @@ extension RedstartAppStore {
                 let stillSameSession = (targetSessionId == nil && self.sessionSelectGen == mySelectGen)
                     || (targetSessionId != nil && self.activeSessionId == targetSessionId)
                 guard stillSameSession else { return }
-                if queueMode == nil {
+                if effectiveQueueMode == nil {
                     self.isGenerating = false
                 }
                 let shouldRestore = RedstartAppStore.shouldRestoreComposerOnSendError(error)
@@ -299,6 +306,8 @@ extension RedstartAppStore {
 
     func cancelActiveTurn() {
         guard let activeClient = client, let sid = activeSessionId else { return }
+        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
+        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         Task { [weak self] in
             do {
@@ -312,6 +321,8 @@ extension RedstartAppStore {
 
     func setConfigOption(configId: String, value: String) {
         guard let activeClient = client, let sid = activeSessionId else { return }
+        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
+        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         Task { [weak self] in
@@ -340,6 +351,8 @@ extension RedstartAppStore {
         answers: [String: String] = [:]
     ) {
         guard let activeClient = client else { return }
+        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
+        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingPermissions.firstIndex { $0.id == permission.id }
@@ -378,6 +391,8 @@ extension RedstartAppStore {
         contentJson: String? = nil
     ) {
         guard let activeClient = client else { return }
+        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
+        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingElicitations.firstIndex { $0.id == elicitation.id }
