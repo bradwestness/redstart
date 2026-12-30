@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -355,12 +356,15 @@ fun RedstartApp(
                             onCloseDrawer = { scope.launch { drawerState.close() } },
                             onTriggerHostFileDownload = triggerHostFileDownload,
                         )
-                        ChatTimelinePane(
-                            state = state,
-                            vm = vm,
-                            scope = scope,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            ChatTimelinePane(state = state, vm = vm, scope = scope, modifier = Modifier.fillMaxSize())
+                            ReconnectStatusBanner(
+                                visibleCandidate = shouldShowReconnectCandidate(state, showTailscaleCard),
+                                connectionState = state.connectionState,
+                                onReconnect = vm::reconnectNow,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

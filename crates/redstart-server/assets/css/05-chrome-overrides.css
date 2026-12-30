@@ -98,7 +98,7 @@ details.rs-tool-card[open] > :not(summary) {
   }
   dialog[open], dialog[open]::backdrop, .rs-drop-overlay, .rs-plan-bar, .rs-usage-popover,
   .rs-attention-popover, .rs-attention-strip,
-  .rs-config-popover, .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-external-cli-banner, .rs-enter, .rs-stream-block-in,
+  .rs-config-popover, .rs-slash-popup, .rs-queue-tray, .rs-continue-banner, .rs-reconnect-pill, .rs-reconnect-dot, #rs-conn-status:not(.is-healthy)::before, .rs-external-cli-banner, .rs-enter, .rs-stream-block-in,
   .rs-table-row-in, .rs-token-fade, .rs-img-reveal, .rs-activity-pill, .rs-activity-text.is-swapping,
   .rs-agent-body.rs-streaming > *::after,
   .rs-agent-body.rs-streaming > ul:last-child > li:last-child::after,
@@ -407,6 +407,20 @@ button.rs-stop-btn.is-visible {
 #rs-topbar-cwd-sep.is-healthy,
 #rs-conn-status.is-healthy {
   display: none;
+}
+#rs-conn-status:not(.is-healthy) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+}
+#rs-conn-status:not(.is-healthy)::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--rs-warn-text, #f59e0b);
+  animation: rs-pulse 1.5s ease-in-out infinite;
 }
 .rs-attention-pop-chrome {
   display: flex;

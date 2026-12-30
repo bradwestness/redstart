@@ -1,4 +1,5 @@
 /** Interactive permission / elicitation resolution tracking and session scoping. */
+import { $ } from '@rs/dom';
 import { dispatchSessionAction } from '@rs/session_store';
 import { appHooks, state } from '@rs/state';
 import type { PendingInteractiveIdSnapshot, TimelineItem } from '@rs/types';
@@ -12,6 +13,47 @@ export function snapshotPendingInteractiveIds(
     perms: new Set(perms.map((p) => p.requestId)),
     elicits: new Set(elicits.map((e) => e.requestId)),
   };
+}
+
+/**
+ * Drops a restored text-only draft if its content already matches one of the most recent sent user
+ * turns in the hydrated session timeline (preventing stale drafts from reappearing after reconnect).
+ */
+export function pruneAlreadySentDraft(
+  sessionId: string | null | undefined,
+  items: readonly TimelineItem[],
+  recentUserTurns = 5,
+): boolean {
+  if (!sessionId || !items.length) return false;
+  const recentUsers: string[] = [];
+  for (let i = items.length - 1; i >= 0 && recentUsers.length < recentUserTurns; i--) {
+    const it = items[i];
+    if (it && it.type === 'user' && typeof it.body === 'string') {
+      const t = it.body.trim();
+      if (t) recentUsers.push(t);
+    }
+  }
+  if (!recentUsers.length) return false;
+  let pruned = false;
+  const saved = state.drafts.get(sessionId);
+  if (
+    saved && !saved.images.length && !saved.files.length &&
+    saved.text.trim() && recentUsers.includes(saved.text.trim())
+  ) {
+    state.drafts.delete(sessionId);
+    pruned = true;
+  }
+  if (state.sessionId === sessionId && !state.pendingImages.length && !state.pendingFiles.length) {
+    const input = $<HTMLTextAreaElement>('rs-prompt-input');
+    const cur = input?.value.trim() ?? '';
+    if (cur && recentUsers.includes(cur)) {
+      if (input) input.value = '';
+      state.drafts.delete(sessionId);
+      appHooks.syncComposerActionButton();
+      pruned = true;
+    }
+  }
+  return pruned;
 }
 
 export function unresolvedInteractiveKeys(

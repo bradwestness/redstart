@@ -222,11 +222,6 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> H
                         }
                         div id="rs-attention-host" hx-sync="this:queue all" {}
 
-                        div class="rs-continue-banner" id="rs-continue-banner" hidden {
-                            span id="rs-continue-msg" { "Connection lost." }
-                            button type="button" class="rs-sm-btn" id="rs-continue-btn" { "Reconnect" }
-                        }
-
                         div class="rs-continue-banner" id="rs-compat-banner" role="status" hidden {
                             span id="rs-compat-msg" {}
                             div style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;" {
@@ -241,6 +236,11 @@ pub fn render_web_ui(host_name: &str, default_cwd: &str, base_prefix: &str) -> H
                         }
                         (crate::web_partials::render_external_cli_banner())
                         div class="rs-timeline-wrap" {
+                            div class="rs-reconnect-pill" id="rs-continue-banner" role="status" aria-live="polite" hidden {
+                                span class="rs-reconnect-dot" aria-hidden="true" {}
+                                span id="rs-continue-msg" { "Connection lost." }
+                                button type="button" class="rs-mini-btn rs-reconnect-btn" id="rs-continue-btn" { "Reconnect" }
+                            }
                             div class="rs-timeline" id="rs-timeline" {}
                             button type="button" class="rs-jump-latest-btn" id="rs-jump-latest-btn" aria-hidden="true" tabindex="-1" disabled {
                                 (lucide(ICON_ARROW_DOWN, 14))

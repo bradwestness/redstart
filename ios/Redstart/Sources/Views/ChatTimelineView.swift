@@ -10,7 +10,6 @@ struct ChatTimelineView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            reconnectBannerView
             errorNoticeView
             phoneActionBannerView
 
@@ -100,6 +99,12 @@ struct ChatTimelineView: View {
                     proxy.scrollTo("timeline-bottom", anchor: .bottom)
                 }
             }
+            .overlay(alignment: .top) {
+                reconnectBannerView
+                    .padding(.top, 8)
+                    .padding(.horizontal, 12)
+            }
+            .animation(.easeInOut(duration: 0.2), value: store.reconnectBanner)
 
             ComposerDockView(store: store)
         }
@@ -108,6 +113,12 @@ struct ChatTimelineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if !store.isConnected, store.activeHost != nil, store.reconnectBanner == .hidden {
+                    Circle()
+                        .fill(palette.warnText)
+                        .frame(width: 7, height: 7)
+                        .accessibilityLabel("Reconnecting")
+                }
                 Button {
                     store.openAttentionInbox()
                 } label: {
@@ -223,21 +234,31 @@ struct ChatTimelineView: View {
         case .hidden:
             EmptyView()
         case .reconnecting(_, let message), .disconnected(let message):
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.mini)
+            HStack(spacing: 8) {
+                if case .reconnecting = store.reconnectBanner {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Circle()
+                        .fill(palette.warnText)
+                        .frame(width: 7, height: 7)
+                }
                 Text(message)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.warnText)
-                Spacer()
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
                 Button("Reconnect") {
                     store.reconnectNow()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(palette.warnText.opacity(0.12))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 

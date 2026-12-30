@@ -267,6 +267,25 @@ final class TimelineReducerTests: XCTestCase {
         XCTAssertFalse(MarkdownLinkSanitizer.isSafeFileLinkUrl(remoteHost))
     }
 
+    func testReconnectGraceAndAlreadySentDraftGuards() {
+        XCTAssertEqual(RedstartAppStore.reconnectBannerGraceNanoseconds, 6_000_000_000)
+
+        struct MockErr: LocalizedError {
+            let errorDescription: String?
+        }
+        XCTAssertFalse(RedstartAppStore.shouldRestoreComposerOnSendError(CancellationError()))
+        XCTAssertFalse(RedstartAppStore.shouldRestoreComposerOnSendError(MockErr(errorDescription: "WebSocket closed")))
+        XCTAssertFalse(RedstartAppStore.shouldRestoreComposerOnSendError(MockErr(errorDescription: "Connection reset by peer")))
+        XCTAssertTrue(RedstartAppStore.shouldRestoreComposerOnSendError(MockErr(errorDescription: "Not connected to server")))
+
+        let timeline: [TimelineItem] = [
+            TimelineItem(id: "u1", kind: .user, text: "Run the test suite"),
+            TimelineItem(id: "a1", kind: .agent, text: "All tests passed."),
+        ]
+        XCTAssertTrue(RedstartAppStore.isDraftAlreadySentInTimeline("Run the test suite", timeline: timeline))
+        XCTAssertFalse(RedstartAppStore.isDraftAlreadySentInTimeline("Brand new prompt", timeline: timeline))
+    }
+
     func testMarkdownAndDiffUniFFIRoundTrip() {
         let md = """
         Hello **world**
