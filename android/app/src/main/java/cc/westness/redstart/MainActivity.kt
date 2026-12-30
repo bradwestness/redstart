@@ -229,7 +229,7 @@ fun RedstartApp(
         { href ->
             val resolved = resolveWorkspaceFileHref(href, latestCwd)
             if (resolved != null) {
-                if (resolved.isArtifact || !resolved.isRelative) {
+                if (resolved.isArtifact) {
                     modals.pendingChatDownloadPath = resolved.path
                 } else {
                     vm.openWorkspaceFile(resolved.path)

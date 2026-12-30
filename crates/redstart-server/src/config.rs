@@ -75,6 +75,11 @@ pub struct ServerConfig {
     #[arg(long = "agent")]
     pub agents: Vec<String>,
 
+    /// Additional trusted directories permitted for read-only file preview, media, and download links.
+    /// May be repeated; also reads OS-separated paths (`:` on Unix, `;` on Windows) from `REDSTART_ALLOW_READ_ROOTS`.
+    #[arg(long = "allow-read-root", value_name = "DIR")]
+    pub allow_read_roots: Vec<PathBuf>,
+
     /// Arguments passed to the ACP command (defaults to the known CLI's ACP flag when omitted, e.g. `acp` or `--acp`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
@@ -248,7 +253,40 @@ impl ServerConfig {
                 self.enable_computer_use = true;
             }
         }
+        if self.allow_read_roots.is_empty()
+            && std::env::var_os("REDSTART_ALLOW_READ_ROOTS").is_none()
+            && let Some(raw_roots) = values.get("REDSTART_ALLOW_READ_ROOTS")
+        {
+            let home = crate::workspace_paths::user_home_dir();
+            self.allow_read_roots =
+                crate::workspace_path_roots::parse_read_roots_env(raw_roots, home.as_deref());
+        }
         Ok(())
+    }
+
+    /// Returns the effective extra read-only workspace roots from `--allow-read-root`,
+    /// `REDSTART_ALLOW_READ_ROOTS`, and `server.env`.
+    #[must_use]
+    pub fn effective_allow_read_roots(&self) -> Vec<PathBuf> {
+        let home = crate::workspace_paths::user_home_dir();
+        let mut out = Vec::new();
+        for raw in &self.allow_read_roots {
+            let expanded = raw
+                .to_str()
+                .and_then(|s| crate::workspace_path_roots::expand_tilde(s.trim(), home.as_deref()))
+                .unwrap_or_else(|| raw.clone());
+            if !expanded.as_os_str().is_empty() && !out.contains(&expanded) {
+                out.push(expanded);
+            }
+        }
+        if let Ok(env_val) = std::env::var("REDSTART_ALLOW_READ_ROOTS") {
+            for p in crate::workspace_path_roots::parse_read_roots_env(&env_val, home.as_deref()) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
     }
 
     /// Returns the effective bind address, defaulting to `127.0.0.1:9123`.

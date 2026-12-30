@@ -1,5 +1,5 @@
 use std::io::SeekFrom;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -10,7 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, Take};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::render_svg_sanitize::sanitize_raw_svg;
-use crate::workspace_download::{open_regular_file_hardened, resolve_contained_download_path};
+use crate::workspace_download::{
+    open_regular_file_hardened, resolve_contained_download_path_with_extra_roots,
+};
 
 /// Infers a MIME type from a file path's extension.
 #[must_use]
@@ -287,16 +289,18 @@ pub async fn handle_workspace_raw(
     sanitize_svg: bool,
     is_head: bool,
     req_headers: &HeaderMap,
+    extra_roots: &[PathBuf],
 ) -> Response {
     let fast_permit = match acquire_media_permit(&FAST_MEDIA_SEMAPHORE).await {
         Ok(permit) => permit,
         Err(resp) => return resp,
     };
 
-    let target = match resolve_contained_download_path(cwd, raw_path).await {
-        Ok(p) => p,
-        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
-    };
+    let target =
+        match resolve_contained_download_path_with_extra_roots(cwd, raw_path, extra_roots).await {
+            Ok(p) => p,
+            Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+        };
     let (file, meta) = match open_regular_file_hardened(&target).await {
         Ok(v) => v,
         Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),

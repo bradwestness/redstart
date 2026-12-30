@@ -75,6 +75,22 @@ struct ChatTimelineView: View {
                     .padding(.vertical, 14)
                 }
                 .background(palette.canvas)
+                .environment(\.openURL, OpenURLAction { url in
+                    if let filePath = MarkdownLinkSanitizer.resolveWorkspaceFilePath(
+                        url: url,
+                        cwd: store.activeCwd
+                    ) {
+                        store.pendingWorkspacePreview = PendingWorkspacePreview(
+                            target: .file(path: filePath),
+                            cwd: store.activeCwd
+                        )
+                        return .handled
+                    }
+                    if isSafeWebLinkUrl(url: url.absoluteString) {
+                        return .systemAction
+                    }
+                    return .discarded
+                })
                 .onChange(of: store.timeline.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo("timeline-bottom", anchor: .bottom)
