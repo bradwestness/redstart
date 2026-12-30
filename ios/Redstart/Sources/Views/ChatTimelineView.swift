@@ -250,13 +250,13 @@ struct ChatTimelineView: View {
                     store.reconnectNow()
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.primary)
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(palette.border, lineWidth: 1))
+            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
             .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
