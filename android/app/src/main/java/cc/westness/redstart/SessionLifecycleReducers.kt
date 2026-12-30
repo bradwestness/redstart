@@ -272,7 +272,12 @@ internal object SessionLifecycleReducers {
         restoredDraft: SessionDraft?,
     ): RedstartUiState {
         val cleaned = SessionHistoryReconciler.clearSessionAttention(current, activeSession)
+        val draftAlreadySent = restoredDraft != null &&
+            restoredDraft.images.isEmpty() &&
+            restoredDraft.resources.isEmpty() &&
+            DraftRestoreReducers.isDraftAlreadySentInTimeline(restoredDraft.text, cleaned.items)
         val applyDraft = restoredDraft != null &&
+            !draftAlreadySent &&
             cleaned.composerDraft.isEmpty() && cleaned.pendingImages.isEmpty() && cleaned.pendingResources.isEmpty()
         return cleaned.copy(
             sessions = updatedSessions,

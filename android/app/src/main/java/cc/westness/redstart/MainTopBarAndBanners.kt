@@ -2,6 +2,7 @@ package cc.westness.redstart
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -261,14 +262,36 @@ private fun RedstartTopBarTitle(
         },
     ) {
         Text(text = primaryTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TopBarSubtitleRow(
+            subtitle = subtitle,
+            isMonospace = state.isConnected && displayCwd.isNotBlank(),
+            showReconnectingDot = !state.isConnected && state.url.isNotBlank(),
+        )
+    }
+}
+
+@Composable
+private fun TopBarSubtitleRow(
+    subtitle: String,
+    isMonospace: Boolean,
+    showReconnectingDot: Boolean,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (showReconnectingDot) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.tertiary),
+            )
+        }
         Text(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = if (state.isConnected && displayCwd.isNotBlank()) {
-                    FontFamily.Monospace
-                } else {
-                    FontFamily.Default
-                },
+                fontFamily = if (isMonospace) FontFamily.Monospace else FontFamily.Default,
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -317,16 +340,6 @@ internal fun RedstartStatusBanners(
             onTriggerSelfUpdate = vm.serverSelfUpdate::triggerUpdate,
         )
     }
-    val showReconnectCandidate = !state.isConnected &&
-        state.url.isNotBlank() &&
-        !state.showConnectionEditor &&
-        !showTailscaleCard &&
-        state.serverHandshake?.isHardIncompatible() != true
-    ReconnectStatusBanner(
-        visibleCandidate = showReconnectCandidate,
-        connectionState = state.connectionState,
-        onReconnect = vm::reconnectNow,
-    )
     if (!state.isHandsFreeMode && state.attentionInbox.items.isNotEmpty()) {
         AttentionStripBanner(
             inbox = state.attentionInbox,

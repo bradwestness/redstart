@@ -41,10 +41,96 @@ extension RedstartAppStore {
         )
     }
 
+    // MARK: - Per-Session Composer Draft Helpers
+
+    private static let maxStoredSessionDrafts = 20
+    nonisolated private static let midTurnDisconnectKeywords = [
+        "disconnected",
+        "connection closed",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "websocket",
+        "reconnecting",
+        "connection switched",
+        "socket closed",
+        "stream closed",
+    ]
+
+    nonisolated static func draftStorageKey(hostId: String?, sessionId: String?) -> String? {
+        guard let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty else {
+            return nil
+        }
+        let hid = (hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(hid.isEmpty ? "default" : hid)\u{0000}\(sid)"
+    }
+
+    nonisolated static func shouldRestoreComposerOnSendError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        let msg = RedstartErrorFormatter.describe(error).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if msg.isEmpty { return false }
+        if msg.contains("not connected") { return true }
+        return !midTurnDisconnectKeywords.contains { msg.contains($0) }
+    }
+
+    nonisolated static func isDraftAlreadySentInTimeline(
+        _ draftText: String,
+        timeline: [TimelineItem],
+        recentUserTurns: Int = 5
+    ) -> Bool {
+        let needle = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return false }
+        var checked = 0
+        for item in timeline.reversed() where item.kind == .userMessage {
+            if item.text.trimmingCharacters(in: .whitespacesAndNewlines) == needle {
+                return true
+            }
+            checked += 1
+            if checked >= recentUserTurns { break }
+        }
+        return false
+    }
+
+    func saveCurrentSessionDraft() {
+        guard let key = Self.draftStorageKey(hostId: activeHostId, sessionId: activeSessionId) else { return }
+        if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sessionDrafts.removeValue(forKey: key)
+        } else {
+            sessionDrafts[key] = composerText
+            if sessionDrafts.count > Self.maxStoredSessionDrafts,
+               let dropKey = sessionDrafts.keys.first(where: { $0 != key }) {
+                sessionDrafts.removeValue(forKey: dropKey)
+            }
+        }
+    }
+
+    func clearSessionDraft(hostId: String?, sessionId: String?) {
+        guard let key = Self.draftStorageKey(hostId: hostId, sessionId: sessionId) else { return }
+        sessionDrafts.removeValue(forKey: key)
+    }
+
+    func pruneAlreadySentDraftIfNeeded(sessionId: String) {
+        guard activeSessionId == sessionId, pendingAttachments.isEmpty else { return }
+        let key = Self.draftStorageKey(hostId: activeHostId, sessionId: sessionId)
+        if let key, let saved = sessionDrafts[key],
+           Self.isDraftAlreadySentInTimeline(saved, timeline: timeline) {
+            sessionDrafts.removeValue(forKey: key)
+        }
+        if !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           Self.isDraftAlreadySentInTimeline(composerText, timeline: timeline) {
+            composerText = ""
+            if let key { sessionDrafts.removeValue(forKey: key) }
+        }
+    }
+
     func openSession(sessionId: String, agentId: String?, cwd: String, title: String?) async {
         guard let host = activeHost else { return }
         let myEpoch = connectionEpoch
         let hostId = host.id
+        let switchingSession = activeSessionId != sessionId
+        if switchingSession {
+            saveCurrentSessionDraft()
+        }
         sessionSelectGen &+= 1
         let myGen = sessionSelectGen
         let wsUrl = host.baseUrl
@@ -55,6 +141,11 @@ extension RedstartAppStore {
         activeSessionId = sessionId
         activeCwd = cwd
         activeSessionTitle = coreUnifiedFormatDisplayTitle(title: title, cwd: cwd, sessionId: sessionId)
+        if switchingSession {
+            let nextKey = Self.draftStorageKey(hostId: hostId, sessionId: sessionId)
+            composerText = nextKey.flatMap { sessionDrafts[$0] } ?? ""
+            pendingAttachments = []
+        }
         isLoadingSession = true
         persistActiveSessionLease(sessionId: sessionId)
 
@@ -180,6 +271,7 @@ extension RedstartAppStore {
         } else {
             usageState = SessionUsageState()
         }
+        pruneAlreadySentDraftIfNeeded(sessionId: snap.sessionId)
         handsFreeCoordinator.onSessionHydrated()
     }
 

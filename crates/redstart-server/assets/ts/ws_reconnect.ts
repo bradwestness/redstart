@@ -3,7 +3,7 @@ import { $, isRecord } from '@rs/dom';
 import type { AgentDescriptor, SavedClientState, SessionRecord } from '@rs/types';
 
 export const WS_RECONNECT_DELAYS_MS: readonly number[] = [500, 1_000, 2_000, 4_000, 8_000];
-export const WS_RECONNECT_BANNER_GRACE_MS = 2_500;
+export const WS_RECONNECT_BANNER_GRACE_MS = 6_000;
 
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let bannerGraceTimer: ReturnType<typeof setTimeout> | null = null;

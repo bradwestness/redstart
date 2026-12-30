@@ -143,6 +143,8 @@ internal fun ViewModelRuntime.commitSnapshotFromReplay(
     if (!catalogRevTracker.acceptSnapshotRev(sessionId, snapshot.catalogRev, expectedEpoch = myEpoch)) return null
     return replayBuffer.commitSnapshotItems(state, sessionId, snapshot) {
         isSelectionCurrent(myGen, myEpoch)
+    }?.also { committed ->
+        pruneAlreadySentDraft(state.value.activeHostId, sessionId, committed)
     }
 }
 
@@ -154,6 +156,8 @@ internal fun ViewModelRuntime.commitReconciledFromReplay(
     myEpoch: Long,
 ): List<TimelineItem>? = replayBuffer.commitReconciled(state, sessionId, useReplay, persistedHistory) {
     isSelectionCurrent(myGen, myEpoch)
+}?.also { committed ->
+    pruneAlreadySentDraft(state.value.activeHostId, sessionId, committed)
 }
 
 internal suspend fun openUsableSessionSnapshot(

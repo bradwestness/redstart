@@ -158,6 +158,7 @@ internal class PromptTurnCoordinator(
 
     private fun stagePromptForReconnect(currentState: RedstartUiState, text: String, audioClip: RecordedAudioClip?) {
         if (currentState.url.isBlank()) return
+        currentState.sessionId?.let { sid -> rt.draftStore.remove(currentState.activeHostId, sid) }
         rt.pendingPromptAfterConnect = QueuedPrompt(text, audioClip, currentState.url.trim(), currentState.sessionId)
         rt.state.update { it.withBanner("Resuming session…").copy(composerDraft = "") }
         if (!rt.pendingConnectActions.isConnectInFlight() && rt.connectJob?.isActive != true) {
@@ -249,6 +250,7 @@ internal class PromptTurnCoordinator(
         if (lastError == null) return true
         if (rt.isStaleTurn(myTurnGen, myEpoch)) return false
         val isBusy = SessionHistoryReconciler.isTransientBusyError(lastError.message)
+        val shouldRestoreDraft = restoreDraft && (isBusy || !DraftRestoreReducers.isMidTurnDisconnectError(lastError.message))
         val errId = "e-${rt.nextLocalId.getAndIncrement()}"
         val errText = formatRedstartError(lastError)
         var appliedToActive = false
@@ -258,11 +260,11 @@ internal class PromptTurnCoordinator(
             } else {
                 appliedToActive = cur.sessionId == sessionId
                 DraftRestoreReducers.applyPromptErrorToState(
-                    cur, sessionId, msgId, errId, errText, isBusy, restoreDraft, trimmed, imagesToSend, resourcesToSend,
+                    cur, sessionId, msgId, errId, errText, isBusy, shouldRestoreDraft, trimmed, imagesToSend, resourcesToSend,
                 )
             }
         }
-        if (!appliedToActive && restoreDraft && !rt.isStaleTurn(myTurnGen, myEpoch)) {
+        if (!appliedToActive && shouldRestoreDraft && !rt.isStaleTurn(myTurnGen, myEpoch)) {
             rt.draftStore.mergeDraft(hostId, sessionId, trimmed, imagesToSend, resourcesToSend)
         }
         return false

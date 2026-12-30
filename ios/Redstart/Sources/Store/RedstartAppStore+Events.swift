@@ -222,6 +222,7 @@ extension RedstartAppStore {
         let cwdSnapshot = activeCwd
         let initialSessionId = activeSessionId
         let encoded = AttachmentEncoder.splitForPrompt(originalAttachments)
+        clearSessionDraft(hostId: activeHostId, sessionId: initialSessionId)
         composerText = ""
         pendingAttachments = []
         composerAttachmentGen &+= 1
@@ -284,10 +285,11 @@ extension RedstartAppStore {
                 if queueMode == nil {
                     self.isGenerating = false
                 }
-                if self.composerText.isEmpty {
+                let shouldRestore = RedstartAppStore.shouldRestoreComposerOnSendError(error)
+                if shouldRestore && self.composerText.isEmpty {
                     self.composerText = originalComposer
                 }
-                if self.pendingAttachments.isEmpty && !originalAttachments.isEmpty {
+                if shouldRestore && self.pendingAttachments.isEmpty && !originalAttachments.isEmpty {
                     self.pendingAttachments = originalAttachments
                 }
                 self.errorNotice = RedstartErrorFormatter.describe(error)

@@ -1,5 +1,6 @@
 /// <reference lib="deno.ns" />
 import { showLocalCommandNote } from '@rs/commands';
+import { pruneAlreadySentDraft } from '@rs/interactive_state';
 import { getTabAgent, persistClientState, setTabAgent, state } from '@rs/state';
 import {
   ensureSessionConnectedForSend,
@@ -302,7 +303,7 @@ Deno.test('ws_reconnect: auto-reconnect preserves open session across server res
             bannerEl.hidden = false;
             assert.strictEqual(await reconnectInPlace({ persistOnOpen: false }), true);
             assert.strictEqual(bannerEl.hidden, true);
-            assert.strictEqual(WS_RECONNECT_BANNER_GRACE_MS, 2_500);
+            assert.strictEqual(WS_RECONNECT_BANNER_GRACE_MS, 6_000);
             cancelWsAutoReconnect(true);
           },
         );
@@ -457,6 +458,35 @@ Deno.test('ws_reconnect: send-reconnect coalesces mid-handshake and manual/send 
   } finally {
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;
+    resetAllClientState();
+  }
+});
+
+Deno.test('composer: pruneAlreadySentDraft drops stale sent prompts while preserving unsent drafts', async () => {
+  resetAllClientState();
+  const inputEl = makeMockEl('textarea', 'rs-prompt-input');
+  const doc = makeMockDocument({ 'rs-prompt-input': inputEl });
+  try {
+    await withBrowserEnv({ document: doc }, () => {
+      state.sessionId = 's-sent';
+      state.drafts.set('s-sent', { text: 'Already sent message', images: [], files: [] });
+      inputEl.value = 'Already sent message';
+      const items = [
+        { type: 'user' as const, body: 'Already sent message' },
+        { type: 'agent' as const, thought: '', body: 'Working on it' },
+      ];
+      assert.strictEqual(pruneAlreadySentDraft('s-sent', items), true);
+      assert.strictEqual(inputEl.value, '');
+      assert.strictEqual(state.drafts.has('s-sent'), false);
+
+      // Genuine unsent draft is left intact.
+      state.drafts.set('s-sent', { text: 'Next unsent thought', images: [], files: [] });
+      inputEl.value = 'Next unsent thought';
+      assert.strictEqual(pruneAlreadySentDraft('s-sent', items), false);
+      assert.strictEqual(inputEl.value, 'Next unsent thought');
+      assert.strictEqual(state.drafts.get('s-sent')?.text, 'Next unsent thought');
+    });
+  } finally {
     resetAllClientState();
   }
 });

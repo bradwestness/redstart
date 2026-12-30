@@ -307,4 +307,70 @@ class ReconnectPreservationTest {
             vm.onAppBackgrounded()
         }
     }
+
+    @Test
+    fun clearingDraftAndReplayingSentTurnNeverResurrectsStaleComposerText() {
+        assertEquals(6_000L, RECONNECT_BANNER_GRACE_MS)
+        assertTrue(DraftRestoreReducers.isMidTurnDisconnectError("WebSocket closed unexpectedly"))
+        assertTrue(DraftRestoreReducers.isMidTurnDisconnectError("Connection reset by peer"))
+        assertTrue(DraftRestoreReducers.isMidTurnDisconnectError("Broken pipe"))
+        assertFalse(DraftRestoreReducers.isMidTurnDisconnectError("Not connected to server"))
+        assertFalse(DraftRestoreReducers.isMidTurnDisconnectError("Previous turn is still running"))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("redstart_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val vm = RedstartViewModel(app)
+        try {
+            val rt = vm.rt
+            rt.state.update {
+                it.copy(
+                    activeHostId = "host-1",
+                    sessionId = "s-1",
+                    composerDraft = "",
+                )
+            }
+            // Simulate switching away/back where draftStore held an older draft, then clearing composer.
+            rt.draftStore.mergeDraft("host-1", "s-1", "Old sent prompt")
+            vm.updateComposerDraft("Old sent prompt")
+            vm.updateComposerDraft("")
+            assertEquals("", rt.draftStore.get("host-1", "s-1").text)
+
+            // Reconnecting after clearing must NOT resurrect the cleared text.
+            val afterConnect = SessionLifecycleReducers.applyConnectSuccess(
+                current = rt.state.value,
+                activeSession = "s-1",
+                updatedSessions = emptyList(),
+                restoredDraft = rt.draftStore.get("host-1", "s-1"),
+            )
+            assertEquals("", afterConnect.composerDraft)
+
+            // Even if a stale draft somehow lingered in draftStore, if it matches a recent sent user turn
+            // in the replayed session timeline, applyConnectSuccess and pruneAlreadySentDraft drop it.
+            rt.draftStore.mergeDraft("host-1", "s-1", "Already delivered prompt")
+            val replayedItems = listOf(
+                TimelineItem.Chat(id = "u-1", sender = "You", body = "Already delivered prompt"),
+                TimelineItem.Chat(id = "a-1", sender = "Agent", body = "Done!"),
+            )
+            val connectedWithHistory = SessionLifecycleReducers.applyConnectSuccess(
+                current = rt.state.value.copy(items = replayedItems, composerDraft = ""),
+                activeSession = "s-1",
+                updatedSessions = emptyList(),
+                restoredDraft = rt.draftStore.get("host-1", "s-1"),
+            )
+            assertEquals("", connectedWithHistory.composerDraft)
+
+            rt.state.update { it.copy(composerDraft = "Already delivered prompt", items = replayedItems) }
+            rt.pruneAlreadySentDraft("host-1", "s-1", replayedItems)
+            assertEquals("", rt.state.value.composerDraft)
+            assertEquals("", rt.draftStore.get("host-1", "s-1").text)
+
+            // Genuine unsent draft that does NOT match sent turns is preserved.
+            vm.updateComposerDraft("Brand new follow-up")
+            rt.pruneAlreadySentDraft("host-1", "s-1", replayedItems)
+            assertEquals("Brand new follow-up", rt.state.value.composerDraft)
+            assertEquals("Brand new follow-up", rt.draftStore.get("host-1", "s-1").text)
+        } finally {
+            vm.onAppBackgrounded()
+        }
+    }
 }

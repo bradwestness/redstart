@@ -413,6 +413,7 @@ internal class ConnectionSessionBootstrap(
             }
         }
         if (committed) {
+            rt.pruneAlreadySentDraft(rt.state.value.activeHostId, activeSession, rt.state.value.items)
             rt.voiceCoordinator.resumeHandsFreeModeListeningIfEligible()
             rt.fleet.resumeHandsFreeModeFleetAlertsIfEligible { epoch == rt.connectionEpoch.get() }
             return true

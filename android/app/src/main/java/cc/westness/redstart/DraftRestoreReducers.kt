@@ -8,6 +8,52 @@ import uniffi.redstart_core.PromptResourceAttachment
  * races, transport/RPC failures, or session switches.
  */
 internal object DraftRestoreReducers {
+    private val MID_TURN_DISCONNECT_PATTERNS = listOf(
+        "disconnected",
+        "connection closed",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "websocket",
+        "reconnecting",
+        "connection switched",
+        "socket closed",
+        "stream closed",
+    )
+
+    /**
+     * Returns `true` when [errorMessage] indicates a mid-turn transport drop after the server may
+     * already have received and started executing the prompt. Pre-send errors like
+     * `"Not connected to server"` return `false` so unsent prompts are still restored.
+     */
+    fun isMidTurnDisconnectError(errorMessage: String?): Boolean {
+        val msg = errorMessage?.trim()?.lowercase().orEmpty()
+        if (msg.isEmpty() || msg.contains("not connected")) return false
+        return MID_TURN_DISCONNECT_PATTERNS.any { msg.contains(it) }
+    }
+
+    /**
+     * Returns `true` when [draftText] matches one of the most recent sent user messages in [items],
+     * indicating that a stale draft was already dispatched and must not be resurrected on restore.
+     */
+    fun isDraftAlreadySentInTimeline(
+        draftText: String,
+        items: List<TimelineItem>,
+        recentUserTurns: Int = 5,
+    ): Boolean {
+        val needle = draftText.trim()
+        if (needle.isEmpty() || items.isEmpty()) return false
+        var checked = 0
+        for (idx in items.lastIndex downTo 0) {
+            val chat = items[idx] as? TimelineItem.Chat ?: continue
+            if (chat.sender != "You") continue
+            if (chat.body.trim() == needle) return true
+            checked += 1
+            if (checked >= recentUserTurns) break
+        }
+        return false
+    }
+
     fun mergeRestoredDraftText(existing: String, restored: String): String {
         val cleanRestored = restored.trim()
         if (cleanRestored.isEmpty()) return existing

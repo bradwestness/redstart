@@ -262,6 +262,32 @@ html, body {
   border-bottom: 1px solid rgba(var(--rs-accent-rgb), 0.45); font-size: 0.88rem;
 }
 .rs-continue-banner button { background: var(--rs-accent); border-color: var(--rs-accent); color: #fff; }
+.rs-reconnect-pill {
+  position: absolute; top: 0.65rem; left: 50%; transform: translateX(-50%); z-index: 24;
+  display: inline-flex; align-items: center; gap: 0.5rem; max-width: calc(100% - 1.5rem);
+  padding: 0.34rem 0.42rem 0.34rem 0.72rem; border-radius: 999px;
+  background: color-mix(in srgb, var(--rs-surface) 92%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--rs-border); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  font-size: 0.79rem; line-height: 1.25; color: var(--rs-text);
+  animation: rs-reveal var(--rs-dur-med) var(--rs-ease) both;
+}
+.rs-reconnect-pill[hidden] { display: none; }
+.rs-reconnect-pill #rs-continue-msg {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-muted);
+}
+.rs-reconnect-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  background: var(--rs-warn-text, #f59e0b);
+  animation: rs-pulse 1.4s ease-in-out infinite;
+}
+.rs-reconnect-pill .rs-reconnect-btn {
+  border-radius: 999px; padding: 0.16rem 0.58rem; font-size: 0.75rem;
+  border-color: rgba(var(--rs-accent-rgb), 0.45); color: var(--rs-accent);
+}
+.rs-reconnect-pill .rs-reconnect-btn:hover {
+  background: rgba(var(--rs-accent-rgb), 0.12);
+}
 .rs-external-cli-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; flex-wrap: wrap;
   padding: 0.46rem 0.9rem;

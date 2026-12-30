@@ -261,6 +261,7 @@ export async function selectSession(
       eph.dividers,
     );
     state.items = attachPending(merged, sid);
+    if (snapshot) interactive.pruneAlreadySentDraft(sid, state.items);
     state.planSteps = livePlan?.length
       ? livePlan
       : (snapshot

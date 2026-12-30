@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.redstart_core.ClientCoreActor
 import uniffi.redstart_core.ConfigOptionInfo
@@ -116,6 +117,39 @@ internal class ViewModelRuntime(
 
     fun matchesActiveSessionForEpoch(epoch: Long, eventSessionId: String): Boolean =
         epoch == connectionEpoch.get() && matchesActiveSession(eventSessionId)
+
+    fun updateComposerDraft(text: String) {
+        var snapshot: RedstartUiState? = null
+        state.update { cur ->
+            cur.copy(composerDraft = text).also { snapshot = it }
+        }
+        snapshot?.let { draftStore.saveFromState(it) }
+    }
+
+    fun pruneAlreadySentDraft(hostId: String, sessionId: String, items: List<TimelineItem>) {
+        if (sessionId.isBlank() || items.isEmpty()) return
+        val stored = draftStore.get(hostId, sessionId)
+        val storedAlreadySent = stored.text.isNotBlank() &&
+            stored.images.isEmpty() &&
+            stored.resources.isEmpty() &&
+            DraftRestoreReducers.isDraftAlreadySentInTimeline(stored.text, items)
+        if (storedAlreadySent) {
+            draftStore.remove(hostId, sessionId)
+        }
+        state.update { cur ->
+            if (cur.sessionId != sessionId) return@update cur
+            val clearActive = cur.composerDraft.isNotBlank() &&
+                cur.pendingImages.isEmpty() &&
+                cur.pendingResources.isEmpty() &&
+                DraftRestoreReducers.isDraftAlreadySentInTimeline(cur.composerDraft, items)
+            if (clearActive) {
+                draftStore.remove(cur.activeHostId, sessionId)
+                cur.copy(composerDraft = "")
+            } else {
+                cur
+            }
+        }
+    }
 
     fun cacheConfigOptions(epoch: Long, sessionId: String, options: List<ConfigOptionInfo>) {
         if (sessionId.isBlank()) return

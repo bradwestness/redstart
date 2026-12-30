@@ -56,6 +56,7 @@ final class RedstartAppStore {
     var queuedPrompts: [CoreQueuedFollowUp] = []
     var usageState = SessionUsageState()
     var composerText: String = ""
+    @ObservationIgnored var sessionDrafts: [String: String] = [:]
     var pendingAttachments: [PendingComposerAttachment] = []
     var activityBanner: String?
     var errorNotice: String?
@@ -394,6 +395,8 @@ final class RedstartAppStore {
         }
     }
 
+    static let reconnectBannerGraceNanoseconds: UInt64 = 6_000_000_000
+
     func scheduleReconnect(reason: String, epoch: UInt64) {
         guard !manualDisconnect,
               let host = activeHost,
@@ -410,7 +413,7 @@ final class RedstartAppStore {
         if bannerGraceTask == nil && reconnectBanner == .hidden {
             let attemptSnapshot = reconnectAttempt
             bannerGraceTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                try? await Task.sleep(nanoseconds: Self.reconnectBannerGraceNanoseconds)
                 guard let self, !Task.isCancelled, !self.manualDisconnect, !self.isConnected else {
                     return
                 }

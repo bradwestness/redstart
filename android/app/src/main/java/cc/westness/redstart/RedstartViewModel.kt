@@ -351,7 +351,7 @@ class RedstartViewModel(application: Application) : AndroidViewModel(application
     fun consumeMcpReconnect() = _state.update(::dismissPendingMcpReconnectInState)
     fun dismissPendingHumanOp(opId: String) = _state.update { dismissPendingHumanOpInState(it, opId) }
     fun reconcilePendingHumanOps(url: String, ops: List<PendingHumanOpUi>, beforeIds: Set<String>) = _state.update { reconcilePendingHumanOpsInState(it, url, ops, beforeIds) }
-    fun updateComposerDraft(text: String) { _state.update { it.copy(composerDraft = text) } }
+    fun updateComposerDraft(text: String) = rt.updateComposerDraft(text)
     fun dismissBanner() = _state.update { it.clearBanner() }
     fun dismissCompatibilityBanner() = _state.update(SessionLifecycleReducers::dismissCompatibilityBanner)
     fun dismissErrorDialog() = _state.update { it.copy(errorDialogMessage = null) }
