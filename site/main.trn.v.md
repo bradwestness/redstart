@@ -5,20 +5,25 @@ Pure-Terrane Slipform + Tarmac static site builder CLI entrypoint for `redstart.
 Supports optional CLI flags:
 - `--out <dir>` (output directory; defaults to `site/dist` when run from the repository root or
   `dist` when run from `site/`)
+- `--serve` (after building and link-checking, launches Slipform's zero-Node live-reload preview
+  server on `127.0.0.1:<port>`)
+- `--port <N>` (preview server port when `--serve` is set; defaults to `8080`)
 
-Renders `index.html`, `demos.html`, `privacy.html`, `sitemap.xml`, emits `wasm/terrane.boot.mjs`,
+Renders `index.html`, `demos.html`, `privacy.html`, `sitemap.xml`, audits all internal links and
+`#anchor` fragments via `ext/slipform/site_index::ssg_check_links`, emits `wasm/terrane.boot.mjs`,
 and copies static assets (`styles.css`, `tokens.css`, `robots.txt`, `og-image.png`) into the
 output directory.
 
 ## Permissions
-- Only: `alloc, io, fs`
+- Only: `alloc, async, clock, fs, io, net, rng`
 
 ## Dependencies
-- `std` (allow: `alloc, io, fs`)
+- `std` (allow: `alloc, async, clock, fs, io, net, rng`)
 - `ext/browser` (allow: `alloc`)
+- `ext/slipform` (allow: `alloc, async, clock, fs, io, net, rng`)
 
 ## Limits
-- Wasm size: <= 512 KB
+- Wasm size: <= 768 KB
 - Memory: <= 32 MB
 - Fuel: <= 200,000,000
 - Max fn params: <= 10

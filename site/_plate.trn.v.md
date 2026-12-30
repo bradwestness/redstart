@@ -5,17 +5,18 @@ powered by **Slipform**, **Tarmac** (`views/*.trn.{html,xml}`), and a pure-Terra
 WebAssembly controller (`client/`, `Only: alloc, dom`) — zero hand-written UI JavaScript.
 
 ## Permissions
-- Only: `alloc, io, fs, dom`
+- Only: `alloc, async, clock, fs, io, net, rng, dom`
 
 ## Dependencies
-- `std` (allow: `alloc, io, fs`)
+- `std` (allow: `alloc, async, clock, fs, io, net, rng`)
 - `ext/browser` (allow: `alloc, dom`)
+- `ext/slipform` (allow: `alloc, async, clock, fs, io, net, rng`)
 
 ## Entrypoint
 - `main`
 
 ## Limits
-- Wasm size: <= 512 KB
+- Wasm size: <= 768 KB
 - Memory: <= 32 MB
 - Fuel: <= 200,000,000
 - Max fn params: <= 10
