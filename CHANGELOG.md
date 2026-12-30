@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **iOS Turn Changes Pill, Inline Diff Review Comments, Session Handoff & Transcript Export (`ios/`):**
+  - Added clickable `+N -M` **Turn Changes Pill** above the composer ([ChatTimelineView.swift](ios/Redstart/Sources/Views/ChatTimelineView.swift), [DiffReviewComponents.swift](ios/Redstart/Sources/Views/DiffReviewComponents.swift)) and tap-to-comment **Inline Diff Review** in [WorkspacePreviewSheets.swift](ios/Redstart/Sources/Views/WorkspacePreviewSheets.swift) with a floating review tray that stages anchored `path:line` comments straight into the composer.
+  - Added **Hand Off Session** (`POST /api/sessions/{id}/handoff`) ([SessionHandoffSheet.swift](ios/Redstart/Sources/Views/SessionHandoffSheet.swift), [SessionHandoffClient.swift](ios/Redstart/Sources/Services/SessionHandoffClient.swift)) and one-tap **Export Transcript (Markdown)** / **Copy Transcript** in the session actions menu ([DiffReviewAndTranscriptModels.swift](ios/Redstart/Sources/Models/DiffReviewAndTranscriptModels.swift)).
 - **iOS Isolated Git Worktrees & Cleanup in `+ New Session` (`ios/`):**
   - Added `/workspace/worktrees` & `/workspace/worktrees/cleanup` client and models ([WorktreeModels.swift](ios/Redstart/Sources/Models/WorktreeModels.swift), [WorktreeClient.swift](ios/Redstart/Sources/Services/WorktreeClient.swift)) and wired live worktree probing, optional isolated branch/base-ref creation (with automatic orphan rollback on launch error), existing worktree selection, and confirmed safe/force worktree cleanup into [NewSessionSheet.swift](ios/Redstart/Sources/Views/NewSessionSheet.swift).
 - **iOS Synced Host Preferences & Full Voice Controls (`ios/`):**

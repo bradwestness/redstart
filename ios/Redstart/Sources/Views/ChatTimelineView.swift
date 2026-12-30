@@ -1,5 +1,6 @@
 import RedstartCore
 import SwiftUI
+import UIKit
 
 struct ChatTimelineView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -106,7 +107,24 @@ struct ChatTimelineView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: store.reconnectBanner)
 
+            if let changes = store.turnChangesSummary {
+                HStack {
+                    TurnChangesPillButton(summary: changes, palette: palette) {
+                        store.activeUtilitySheet = .workspaceInspector
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(palette.canvas)
+            }
+
             ComposerDockView(store: store)
+        }
+        .task(id: "\(store.connectionEpoch):\(store.activeCwd):\(store.isGenerating)") {
+            if !store.isGenerating {
+                await store.refreshTurnChangesSummary()
+            }
         }
         .background(palette.canvas)
         .navigationTitle(store.activeSessionTitle.isEmpty ? (store.activeHost?.name ?? "Redstart") : store.activeSessionTitle)
@@ -195,6 +213,29 @@ struct ChatTimelineView: View {
                     Image(systemName: "square.and.pencil")
                 }
                 .accessibilityLabel("New Session")
+
+                Menu {
+                    Button {
+                        store.activeUtilitySheet = .sessionHandoff
+                    } label: {
+                        Label("Hand Off Session", systemImage: "arrow.triangle.branch")
+                    }
+                    .disabled((store.activeSessionId?.isEmpty ?? true) || store.isGenerating)
+
+                    if !store.timeline.isEmpty {
+                        ShareLink(item: store.exportCurrentTranscriptMarkdown()) {
+                            Label("Export Transcript (Markdown)", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            UIPasteboard.general.string = store.exportCurrentTranscriptMarkdown()
+                        } label: {
+                            Label("Copy Transcript", systemImage: "doc.on.doc")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Session Actions")
             }
         }
         .sheet(item: $store.pendingWorkspacePreview, onDismiss: {

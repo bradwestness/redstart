@@ -87,6 +87,7 @@ final class RedstartAppStore {
     var pendingElicitations: [PendingElicitation] = []
     var queuedPrompts: [CoreQueuedFollowUp] = []
     var usageState = SessionUsageState()
+    var turnChangesSummary: TurnChangesSummary?
     var composerText: String = ""
     @ObservationIgnored var sessionDrafts: [String: String] = [:]
     var pendingAttachments: [PendingComposerAttachment] = []
@@ -372,6 +373,7 @@ final class RedstartAppStore {
         pendingElicitations = []
         queuedPrompts = []
         usageState = SessionUsageState()
+        turnChangesSummary = nil
         isGenerating = false
         activeSessionTitle = ""
         phoneActionBanner = nil

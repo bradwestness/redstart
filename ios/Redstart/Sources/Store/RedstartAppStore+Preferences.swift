@@ -145,4 +145,34 @@ extension RedstartAppStore {
     func conciseSystemPromptIfEnabled() -> String? {
         conciseMode ? SyncedPrefsCodec.conciseModeSystemPrompt : nil
     }
+
+    func refreshTurnChangesSummary() async {
+        guard let host = activeHost else {
+            turnChangesSummary = nil
+            return
+        }
+        let myEpoch = connectionEpoch
+        let wsUrl = host.baseUrl
+        let token = activeToken
+        let cwd = WorkspaceFormatters.effectiveCwd(activeCwd)
+        let status = await Task.detached {
+            coreFetchGitStatus(wsUrl: wsUrl, token: token, cwd: cwd)
+        }.value
+        guard connectionEpoch == myEpoch else { return }
+        if let status, status.isRepo {
+            turnChangesSummary = TurnChangesSummary.from(files: status.files)
+        } else {
+            turnChangesSummary = nil
+        }
+    }
+
+    func exportCurrentTranscriptMarkdown() -> String {
+        TranscriptMarkdownExporter.renderMarkdown(
+            title: activeSessionTitle,
+            hostName: activeHost?.name,
+            agentName: agentName,
+            cwd: activeCwd,
+            items: timeline
+        )
+    }
 }

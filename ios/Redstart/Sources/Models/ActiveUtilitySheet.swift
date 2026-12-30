@@ -11,6 +11,7 @@ enum ActiveUtilitySheet: String, Identifiable, Sendable {
     case virtualBrowser
     case dynamicPanels
     case schedules
+    case sessionHandoff
     case preferences
 
     var id: String { rawValue }

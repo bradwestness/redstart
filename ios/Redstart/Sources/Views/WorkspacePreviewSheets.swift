@@ -17,6 +17,8 @@ struct WorkspacePreviewSheet: View {
     @State private var loadFence = SheetLoadFence()
     @State private var loadFailed = false
     @State private var copied = false
+    @State private var stagedComments: [InlineDiffComment] = []
+    @State private var pendingCommentTarget: DiffCommentTarget?
 
     private var palette: RedstartPalette { .forScheme(colorScheme) }
     private var syntaxPalette: WorkspaceSyntaxPalette { .forScheme(colorScheme) }
@@ -73,6 +75,38 @@ struct WorkspacePreviewSheet: View {
         .task(id: "\(store.connectionEpoch):\(target.id):\(cwd)") {
             await loadPreview()
         }
+        .safeAreaInset(edge: .bottom) {
+            if !stagedComments.isEmpty {
+                StagedReviewCommentsBar(
+                    count: stagedComments.count,
+                    palette: palette,
+                    onClear: { stagedComments = [] },
+                    onStageToComposer: {
+                        store.composerText = InlineDiffReviewFormatter.formatCommentsForComposer(
+                            stagedComments,
+                            existingDraft: store.composerText
+                        )
+                        stagedComments = []
+                        dismiss()
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+            }
+        }
+        .sheet(item: $pendingCommentTarget) { commentTarget in
+            DiffReviewCommentComposerSheet(target: commentTarget) { text in
+                stagedComments.append(
+                    InlineDiffComment(
+                        filePath: commentTarget.filePath,
+                        lineNumber: commentTarget.lineNumber,
+                        side: commentTarget.side,
+                        linePreview: commentTarget.linePreview,
+                        comment: text
+                    )
+                )
+            }
+        }
     }
 
     private var navigationTitle: String {
@@ -105,6 +139,9 @@ struct WorkspacePreviewSheet: View {
                 if preview.isBinary {
                     binaryPreviewCard(preview)
                 } else if preview.isDiff && !parsedSections.isEmpty {
+                    Text("Tap any diff line to add an inline review comment.")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
                     ForEach(parsedSections) { section in
                         DiffSectionCard(
                             section: section,
@@ -112,14 +149,30 @@ struct WorkspacePreviewSheet: View {
                             isCollapsed: collapsedSectionIds.contains(section.id),
                             textSize: store.chatTextSize,
                             palette: palette,
-                            syntaxPalette: syntaxPalette
-                        ) {
-                            if collapsedSectionIds.contains(section.id) {
-                                collapsedSectionIds.remove(section.id)
-                            } else {
-                                collapsedSectionIds.insert(section.id)
+                            syntaxPalette: syntaxPalette,
+                            commentedLines: Set(
+                                stagedComments
+                                    .filter { $0.filePath == section.path }
+                                    .compactMap(\.lineNumber)
+                            ),
+                            onToggle: {
+                                if collapsedSectionIds.contains(section.id) {
+                                    collapsedSectionIds.remove(section.id)
+                                } else {
+                                    collapsedSectionIds.insert(section.id)
+                                }
+                            },
+                            onSelectLine: { row in
+                                let lineNum = row.newLine.map(Int.init) ?? row.oldLine.map(Int.init)
+                                let side = row.kind == .del ? "old" : "new"
+                                pendingCommentTarget = DiffCommentTarget(
+                                    filePath: section.path,
+                                    lineNumber: lineNum,
+                                    side: side,
+                                    linePreview: row.code
+                                )
                             }
-                        }
+                        )
                     }
                 } else if preview.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(preview.isDiff ? "No diff hunks to display." : "File is empty.")
@@ -305,49 +358,6 @@ struct WorkspacePreviewSheet: View {
     }
 }
 
-private struct NumberedCodeCard: View {
-    let content: String
-    let highlight: CoreSemanticHighlight?
-    let textSize: ChatTextSize
-    let palette: RedstartPalette
-    let syntaxPalette: WorkspaceSyntaxPalette
-
-    var body: some View {
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let gutterWidth = max(28, CGFloat(String(lines.count).count) * 8 + 10)
-
-        ScrollView(.horizontal, showsIndicators: true) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                    let spans = (highlight != nil && idx < (highlight?.lines.count ?? 0))
-                        ? highlight?.lines[idx]
-                        : nil
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("\(idx + 1)")
-                            .font(.system(size: textSize.codePointSize - 1).monospacedDigit())
-                            .foregroundStyle(palette.secondaryText.opacity(0.65))
-                            .frame(width: gutterWidth, alignment: .trailing)
-                        Text(
-                            SemanticSyntaxRenderer.highlightLine(
-                                line,
-                                spans: spans,
-                                palette: syntaxPalette
-                            )
-                        )
-                        .font(RedstartTypography.codeFont(size: textSize))
-                        .textSelection(.enabled)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 1.5)
-                }
-            }
-            .padding(.vertical, 8)
-        }
-        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.hairline, lineWidth: 1))
-    }
-}
-
 private struct DiffSectionCard: View {
     let section: ParsedDiffSection
     let highlight: CoreSemanticHighlight?
@@ -355,7 +365,9 @@ private struct DiffSectionCard: View {
     let textSize: ChatTextSize
     let palette: RedstartPalette
     let syntaxPalette: WorkspaceSyntaxPalette
+    let commentedLines: Set<Int>
     let onToggle: () -> Void
+    let onSelectLine: (CoreStructuredDiffRow) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -422,11 +434,9 @@ private struct DiffSectionCard: View {
         case .hunk: syntaxPalette.hunkLineBg
         case .context, .meta: .clear
         }
-        let intraBg: Color? = switch row.kind {
-        case .add: syntaxPalette.addIntralineBg
-        case .del: syntaxPalette.delIntralineBg
-        default: nil
-        }
+        let intraBg: Color? = row.kind == .add
+            ? syntaxPalette.addIntralineBg
+            : (row.kind == .del ? syntaxPalette.delIntralineBg : nil)
         let signColor: Color = switch row.kind {
         case .add: syntaxPalette.diffAdd
         case .del: syntaxPalette.diffDel
@@ -434,13 +444,20 @@ private struct DiffSectionCard: View {
         case .meta: syntaxPalette.diffMeta
         case .context: palette.secondaryText.opacity(0.6)
         }
-        let defaultCodeColor: Color = switch row.kind {
-        case .hunk: syntaxPalette.diffHunk
-        case .meta: syntaxPalette.diffMeta
-        default: syntaxPalette.defaultText
-        }
+        let defaultCodeColor: Color = row.kind == .hunk
+            ? syntaxPalette.diffHunk
+            : (row.kind == .meta ? syntaxPalette.diffMeta : syntaxPalette.defaultText)
+        let commentable = row.kind != .hunk && row.kind != .meta
+        let lineNum = row.newLine.map(Int.init) ?? row.oldLine.map(Int.init)
+        let hasComment = lineNum.map { commentedLines.contains($0) } ?? false
 
         return HStack(alignment: .top, spacing: 6) {
+            if hasComment {
+                Image(systemName: "text.bubble.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(palette.primary)
+                    .padding(.top, 3)
+            }
             Text(row.oldLine.map(String.init) ?? "")
                 .font(.system(size: textSize.codePointSize - 2).monospacedDigit())
                 .foregroundStyle(palette.secondaryText.opacity(0.55))
@@ -453,17 +470,15 @@ private struct DiffSectionCard: View {
                 .font(RedstartTypography.codeFont(size: textSize).weight(.semibold))
                 .foregroundStyle(signColor)
                 .frame(width: 12, alignment: .center)
-            Text(
-                SemanticSyntaxRenderer.highlightLine(
-                    row.code,
-                    spans: row.kind == .hunk || row.kind == .meta ? nil : spans,
-                    intraline: intraline,
-                    intralineBg: intraBg,
-                    shiftUtf16: Int(row.spanShift),
-                    palette: syntaxPalette,
-                    defaultColor: defaultCodeColor
-                )
-            )
+            Text(SemanticSyntaxRenderer.highlightLine(
+                row.code,
+                spans: commentable ? spans : nil,
+                intraline: intraline,
+                intralineBg: intraBg,
+                shiftUtf16: Int(row.spanShift),
+                palette: syntaxPalette,
+                defaultColor: defaultCodeColor
+            ))
             .font(RedstartTypography.codeFont(size: textSize))
             .textSelection(.enabled)
         }
@@ -471,5 +486,7 @@ private struct DiffSectionCard: View {
         .padding(.vertical, 1.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBg)
+        .contentShape(Rectangle())
+        .onTapGesture { if commentable { onSelectLine(row) } }
     }
 }
