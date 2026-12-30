@@ -44,7 +44,7 @@ extension RedstartAppStore {
     // MARK: - Per-Session Composer Draft Helpers
 
     private static let maxStoredSessionDrafts = 20
-    private static let midTurnDisconnectKeywords = [
+    nonisolated private static let midTurnDisconnectKeywords = [
         "disconnected",
         "connection closed",
         "connection reset",
@@ -57,7 +57,7 @@ extension RedstartAppStore {
         "stream closed",
     ]
 
-    static func draftStorageKey(hostId: String?, sessionId: String?) -> String? {
+    nonisolated static func draftStorageKey(hostId: String?, sessionId: String?) -> String? {
         guard let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty else {
             return nil
         }
@@ -65,7 +65,7 @@ extension RedstartAppStore {
         return "\(hid.isEmpty ? "default" : hid)\u{0000}\(sid)"
     }
 
-    static func shouldRestoreComposerOnSendError(_ error: Error) -> Bool {
+    nonisolated static func shouldRestoreComposerOnSendError(_ error: Error) -> Bool {
         if error is CancellationError { return false }
         let msg = RedstartErrorFormatter.describe(error).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if msg.isEmpty { return false }
@@ -73,7 +73,7 @@ extension RedstartAppStore {
         return !midTurnDisconnectKeywords.contains { msg.contains($0) }
     }
 
-    static func isDraftAlreadySentInTimeline(
+    nonisolated static func isDraftAlreadySentInTimeline(
         _ draftText: String,
         timeline: [TimelineItem],
         recentUserTurns: Int = 5

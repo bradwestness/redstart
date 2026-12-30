@@ -267,6 +267,7 @@ final class TimelineReducerTests: XCTestCase {
         XCTAssertFalse(MarkdownLinkSanitizer.isSafeFileLinkUrl(remoteHost))
     }
 
+    @MainActor
     func testReconnectGraceAndAlreadySentDraftGuards() {
         XCTAssertEqual(RedstartAppStore.reconnectBannerGraceNanoseconds, 6_000_000_000)
 
