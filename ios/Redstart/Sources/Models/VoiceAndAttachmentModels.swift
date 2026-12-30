@@ -284,7 +284,7 @@ enum PhoneBridgeParser {
         let sessionId = nonBlankString(obj["sessionId"] ?? obj["session_id"])
 
         switch action {
-        case "speak", "speak_on_phone":
+        case "speak", "speak_on_phone", "speak_on_speaker":
             guard let text = nonBlankString(obj["text"] ?? obj["message"]) else { return .ignored }
             return .speak(text: String(text.prefix(1200)), sessionId: sessionId)
 

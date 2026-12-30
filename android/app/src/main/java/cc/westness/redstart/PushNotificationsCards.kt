@@ -1,5 +1,6 @@
 package cc.westness.redstart
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,10 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,6 +34,62 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun PushSheetHeader(hostName: String, onRefresh: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Wake-Up Push & Speakers", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = hostName.ifBlank { "Active host" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh push targets")
+        }
+    }
+}
+
+@Composable
+internal fun PushStatusBanner(message: String?, isError: Boolean) {
+    if (message.isNullOrBlank()) return
+    Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+internal fun PushTargetsHeader(
+    showAddForm: Boolean,
+    scanningSpeakers: Boolean,
+    onScanSpeakers: () -> Unit,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Host Targets", style = MaterialTheme.typography.titleSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onScanSpeakers, enabled = !scanningSpeakers) {
+                Text(if (scanningSpeakers) "Scanning…" else "Scan LAN")
+            }
+            TextButton(onClick = onToggle) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(if (showAddForm) "Hide" else "Add")
+            }
+        }
+    }
+}
 
 @Composable
 internal fun PushFgsStatusCard(
@@ -73,7 +133,7 @@ internal fun PushFgsStatusCard(
                 text = if (hasActivePush) {
                     "Redstart skips the silent background foreground service outside Hands-Free Mode and wakes your phone over your self-hosted push target."
                 } else {
-                    "Configure a self-hosted ntfy, UnifiedPush, or webhook target to wake your phone even when the app is swiped away and avoid background foreground service notifications."
+                    "Configure a self-hosted ntfy, UnifiedPush, webhook, or LAN Google Cast speaker target to wake your phone or speak alerts aloud with zero cloud relays."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -166,8 +226,16 @@ internal fun AddPushTargetCard(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ntfy" to "ntfy", "webhook" to "Webhook", "unifiedpush" to "UnifiedPush").forEach { (id, title) ->
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "ntfy" to "ntfy",
+                    "webhook" to "Webhook",
+                    "unifiedpush" to "UnifiedPush",
+                    "cast" to "Google Cast",
+                ).forEach { (id, title) ->
                     FilterChip(
                         selected = kind == id,
                         onClick = { onKindChange(id) },
@@ -175,11 +243,12 @@ internal fun AddPushTargetCard(
                     )
                 }
             }
+            val isCast = kind == "cast"
             OutlinedTextField(
                 value = label,
                 onValueChange = onLabelChange,
                 label = { Text("Label") },
-                placeholder = { Text("Tailnet ntfy") },
+                placeholder = { Text(if (isCast) "Office Nest Mini" else "Tailnet ntfy") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -187,19 +256,25 @@ internal fun AddPushTargetCard(
                 value = url,
                 onValueChange = onUrlChange,
                 label = { Text("Endpoint URL") },
-                placeholder = { Text("https://ntfy.my-tailnet.ts.net/redstart") },
+                placeholder = {
+                    Text(
+                        if (isCast) "cast://192.168.1.42:8009" else "https://ntfy.my-tailnet.ts.net/redstart",
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            @Suppress("DEPRECATION")
-            OutlinedTextField(
-                value = authToken,
-                onValueChange = onAuthTokenChange,
-                label = { Text("Optional Bearer token") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (!isCast) {
+                @Suppress("DEPRECATION")
+                OutlinedTextField(
+                    value = authToken,
+                    onValueChange = onAuthTokenChange,
+                    label = { Text("Optional Bearer token") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Button(
                 onClick = onSave,
@@ -207,6 +282,45 @@ internal fun AddPushTargetCard(
                 modifier = Modifier.align(Alignment.End),
             ) {
                 Text(if (saving) "Saving…" else "Save target")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DiscoveredSpeakersSection(
+    speakers: List<DiscoveredCastSpeakerUi>,
+    existingUrls: Set<String>,
+    onAddSpeaker: (DiscoveredCastSpeakerUi) -> Unit,
+) {
+    if (speakers.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Discovered LAN Speakers", style = MaterialTheme.typography.titleSmall)
+        speakers.forEach { sp ->
+            val alreadySaved = existingUrls.contains(sp.url)
+            Card {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(sp.name, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "${sp.model} · ${sp.url}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Button(
+                        onClick = { onAddSpeaker(sp) },
+                        enabled = !alreadySaved,
+                    ) {
+                        Text(if (alreadySaved) "Added" else "Add")
+                    }
+                }
             }
         }
     }

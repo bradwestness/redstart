@@ -28,6 +28,8 @@ use tracing_subscriber::EnvFilter;
 
 fn init_runtime_env(config: &mut ServerConfig) -> Result<()> {
     config.apply_env_file_fallbacks()?;
+    redstart_server::speaker_tts::set_tts_runtime_config(config.effective_tts_config());
+    redstart_server::voice_bridge::set_alexa_skill_id(config.effective_alexa_skill_id());
     redstart_server::workspace_download::set_configured_read_roots(
         config.effective_allow_read_roots(),
     );

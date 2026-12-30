@@ -344,14 +344,59 @@ fn build_request_headers_and_body(
             insert_header(&mut headers, "X-Redstart-Host-Id", host_id);
             build_compact_json_body(payload, host_id, host_name, &deep_link, true)
         }
+        PushEndpointKind::Cast => String::new(),
     };
     (headers, body)
+}
+
+async fn deliver_to_cast_speaker(
+    endpoint: &PushEndpointRecord,
+    payload: &PushEventPayload,
+    host_name: &str,
+) -> PushDeliveryOutcome {
+    let clean_title = sanitize_push_text(&payload.title, 120);
+    let clean_body = sanitize_push_text(&payload.body, 260);
+    let spoken = if clean_body.is_empty() {
+        format!("Redstart on {host_name}. {clean_title}")
+    } else if clean_title.is_empty() {
+        format!("Redstart on {host_name}. {clean_body}")
+    } else {
+        format!("{clean_title}. {clean_body}")
+    };
+    let clip = match crate::speaker_tts::synthesize_speech(&spoken).await {
+        Ok(c) => c,
+        Err(err) => {
+            return PushDeliveryOutcome {
+                ok: false,
+                status_code: None,
+                message: sanitize_push_text(&format!("TTS failed: {err}"), 200),
+            };
+        }
+    };
+    let engine = clip.engine;
+    match crate::speaker_cast::cast_audio_to_url(&endpoint.url, clip).await {
+        Ok(()) => PushDeliveryOutcome {
+            ok: true,
+            status_code: None,
+            message: format!("Spoken on speaker ({engine})"),
+        },
+        Err(err) => PushDeliveryOutcome {
+            ok: false,
+            status_code: None,
+            message: sanitize_push_text(&format!("Cast failed: {err}"), 200),
+        },
+    }
 }
 
 async fn deliver_to_endpoint(
     endpoint: &PushEndpointRecord,
     payload: &PushEventPayload,
 ) -> PushDeliveryOutcome {
+    let identity = current_host_identity();
+    if endpoint.kind == PushEndpointKind::Cast {
+        return deliver_to_cast_speaker(endpoint, payload, &identity.host_name).await;
+    }
+
     let client = match client_for_url(&endpoint.url) {
         Ok(c) => c,
         Err(err) => {
@@ -363,7 +408,6 @@ async fn deliver_to_endpoint(
         }
     };
 
-    let identity = current_host_identity();
     let (headers, body) =
         build_request_headers_and_body(endpoint, payload, &identity.host_id, &identity.host_name);
 

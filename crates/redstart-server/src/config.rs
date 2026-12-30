@@ -80,6 +80,26 @@ pub struct ServerConfig {
     #[arg(long = "allow-read-root", value_name = "DIR")]
     pub allow_read_roots: Vec<PathBuf>,
 
+    /// Optional self-hosted OpenAI-compatible TTS endpoint (`POST /v1/audio/speech`) for LAN smart speaker announcements.
+    #[arg(long, env = "REDSTART_TTS_URL")]
+    pub tts_url: Option<String>,
+
+    /// Optional neural TTS voice name (defaults to `af_heart`).
+    #[arg(long, env = "REDSTART_TTS_VOICE")]
+    pub tts_voice: Option<String>,
+
+    /// Optional neural TTS model name (defaults to `kokoro`).
+    #[arg(long, env = "REDSTART_TTS_MODEL")]
+    pub tts_model: Option<String>,
+
+    /// Optional Bearer API key for `REDSTART_TTS_URL`.
+    #[arg(long, env = "REDSTART_TTS_API_KEY")]
+    pub tts_api_key: Option<String>,
+
+    /// Opt-in Alexa Custom Skill Application ID (`amzn1.ask.skill.*`) enabling `POST /api/voice/alexa`.
+    #[arg(long, env = "REDSTART_ALEXA_SKILL_ID")]
+    pub alexa_skill_id: Option<String>,
+
     /// Arguments passed to the ACP command (defaults to the known CLI's ACP flag when omitted, e.g. `acp` or `--acp`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
@@ -175,6 +195,25 @@ pub fn normalized_command_stem(cmd: &str) -> String {
     raw
 }
 
+fn apply_speaker_env_fallbacks(
+    cfg: &mut ServerConfig,
+    values: &std::collections::HashMap<String, String>,
+) {
+    for (slot, key) in [
+        (&mut cfg.tts_url, "REDSTART_TTS_URL"),
+        (&mut cfg.tts_voice, "REDSTART_TTS_VOICE"),
+        (&mut cfg.tts_model, "REDSTART_TTS_MODEL"),
+        (&mut cfg.tts_api_key, "REDSTART_TTS_API_KEY"),
+        (&mut cfg.alexa_skill_id, "REDSTART_ALEXA_SKILL_ID"),
+    ] {
+        if slot.is_none()
+            && let Some(v) = values.get(key)
+        {
+            *slot = Some(v.clone());
+        }
+    }
+}
+
 impl ServerConfig {
     /// Loads fallback values from `--env-file` (or the default `server.env` if present on disk)
     /// for any server options not already provided via CLI flags or process environment variables.
@@ -261,7 +300,57 @@ impl ServerConfig {
             self.allow_read_roots =
                 crate::workspace_path_roots::parse_read_roots_env(raw_roots, home.as_deref());
         }
+        apply_speaker_env_fallbacks(self, &values);
         Ok(())
+    }
+
+    /// Returns the effective smart speaker TTS runtime configuration.
+    #[must_use]
+    pub fn effective_tts_config(&self) -> crate::speaker_tts::TtsRuntimeConfig {
+        let mut cfg = crate::speaker_tts::TtsRuntimeConfig::default();
+        if let Some(url) = self
+            .tts_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cfg.endpoint_url = Some(url.to_owned());
+        }
+        if let Some(voice) = self
+            .tts_voice
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            voice.clone_into(&mut cfg.voice);
+        }
+        if let Some(model) = self
+            .tts_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            model.clone_into(&mut cfg.model);
+        }
+        if let Some(key) = self
+            .tts_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cfg.api_key = Some(key.to_owned());
+        }
+        cfg
+    }
+
+    /// Returns the optional Alexa Custom Skill ID enabling `/api/voice/alexa`.
+    #[must_use]
+    pub fn effective_alexa_skill_id(&self) -> Option<String> {
+        self.alexa_skill_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
     }
 
     /// Returns the effective extra read-only workspace roots from `--allow-read-root`,

@@ -366,6 +366,7 @@ fn tool_definitions(computer_use_enabled: bool) -> Value {
     ]);
     if let Some(arr) = tools.as_array_mut() {
         arr.extend(crate::mcp_phone_bridge::extra_tool_definitions());
+        arr.extend(crate::mcp_speakers::speaker_tool_definitions());
         crate::mcp_fleet::attach_host_param_to_tools(arr);
         arr.extend(crate::mcp_fleet::fleet_tool_definitions());
         arr.extend(crate::run_waits_mcp::durable_wait_tool_definitions());
@@ -673,6 +674,9 @@ async fn dispatch_extension_tool(
     ctx: &McpContext<'_>,
 ) -> Result<String, String> {
     if let Some(res) = crate::mcp_phone_bridge::try_call_extra_tool(name, args, cwd, ctx).await {
+        return res;
+    }
+    if let Some(res) = crate::mcp_speakers::try_call_speaker_tool(name, args, ctx).await {
         return res;
     }
     if let Some(res) = crate::mcp_fleet::try_call_fleet_tool(name, args, cwd, ctx).await {

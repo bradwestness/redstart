@@ -23,13 +23,14 @@ pub const ALL_PUSH_EVENTS: &[&str] = &[
     "watch",
 ];
 
-/// Transport kind for a self-hosted zero-relay push endpoint.
+/// Transport kind for a self-hosted zero-relay push or LAN smart speaker endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PushEndpointKind {
     Ntfy,
     UnifiedPush,
     Webhook,
+    Cast,
 }
 
 impl PushEndpointKind {
@@ -39,6 +40,7 @@ impl PushEndpointKind {
             Self::Ntfy => "ntfy",
             Self::UnifiedPush => "unifiedpush",
             Self::Webhook => "webhook",
+            Self::Cast => "cast",
         }
     }
 
@@ -47,8 +49,9 @@ impl PushEndpointKind {
             "ntfy" => Ok(Self::Ntfy),
             "unifiedpush" | "unified_push" => Ok(Self::UnifiedPush),
             "webhook" => Ok(Self::Webhook),
+            "cast" | "chromecast" | "google_cast" | "speaker" => Ok(Self::Cast),
             other => bail!(
-                "unsupported push endpoint kind `{other}` (expected ntfy, unifiedpush, or webhook)"
+                "unsupported push endpoint kind `{other}` (expected ntfy, unifiedpush, webhook, or cast)"
             ),
         }
     }
@@ -180,6 +183,13 @@ pub fn validate_push_url(raw: &str) -> Result<String> {
     }
     if trimmed.chars().any(char::is_control) {
         bail!("push url contains invalid control characters");
+    }
+    if trimmed.starts_with("cast://") {
+        let (ip, port) = crate::speaker_cast_proto::parse_cast_url(trimmed)?;
+        return Ok(match ip {
+            std::net::IpAddr::V4(v4) => format!("cast://{v4}:{port}"),
+            std::net::IpAddr::V6(v6) => format!("cast://[{v6}]:{port}"),
+        });
     }
     let parsed =
         reqwest::Url::parse(trimmed).map_err(|e| anyhow::anyhow!("invalid push url: {e}"))?;

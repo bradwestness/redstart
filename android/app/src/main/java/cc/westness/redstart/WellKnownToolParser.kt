@@ -96,6 +96,7 @@ private fun isPhoneMcpToolTitle(lowerTitle: String): Boolean =
     lowerTitle.contains("notify_phone") ||
         lowerTitle.contains("open_url_on_phone") ||
         lowerTitle.contains("speak_on_phone") ||
+        lowerTitle.contains("speak_on_speaker") ||
         lowerTitle.contains("copy_to_phone_clipboard") ||
         lowerTitle.contains("send_file_to_phone")
 

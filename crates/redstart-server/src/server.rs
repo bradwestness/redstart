@@ -265,6 +265,7 @@ pub(crate) fn build_router_inner(router_state: RouterState) -> Router {
         .merge(crate::pty_tab_routes::routes())
         .merge(crate::vdisplay_routes::routes())
         .merge(crate::push_routes::routes())
+        .merge(crate::speaker_routes::routes())
         .merge(crate::turn_telemetry_routes::routes())
         .merge(crate::web_attention::routes())
         .merge(crate::host_manifest::routes())

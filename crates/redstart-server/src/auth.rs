@@ -151,6 +151,7 @@ pub fn required_capability_for_route(
         || path == "/api/fleet/wol"
         || path == "/partials/fleet/update"
         || path.starts_with("/api/push")
+        || path.starts_with("/api/speakers")
         || path.starts_with("/api/mcp-hub")
         || path == "/auth/logout"
         || (path.starts_with("/api/agents/") && path.ends_with("/restart"))

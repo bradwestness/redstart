@@ -3,23 +3,15 @@ package cc.westness.redstart
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +78,8 @@ fun PushNotificationsBottomSheet(
     var draftUrl by remember { mutableStateOf("") }
     var draftToken by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var scanningSpeakers by remember { mutableStateOf(false) }
+    var discoveredSpeakers by remember { mutableStateOf<List<DiscoveredCastSpeakerUi>>(emptyList()) }
 
     fun reload(preserveStatus: Boolean = false) {
         activeReloadJob?.cancel()
@@ -188,7 +182,25 @@ fun PushNotificationsBottomSheet(
                 },
             )
             HorizontalDivider()
-            PushTargetsHeader(showAddForm = showAddForm, onToggle = { showAddForm = !showAddForm })
+            PushTargetsHeader(
+                showAddForm = showAddForm,
+                scanningSpeakers = scanningSpeakers,
+                onScanSpeakers = {
+                    scanningSpeakers = true
+                    scanLanSpeakers(scope, wsUrl, token, actions) { found ->
+                        scanningSpeakers = false
+                        if (found != null) discoveredSpeakers = found
+                    }
+                },
+                onToggle = { showAddForm = !showAddForm },
+            )
+            DiscoveredSpeakersSection(
+                speakers = discoveredSpeakers,
+                existingUrls = endpoints.map { it.url }.toSet(),
+                onAddSpeaker = { sp ->
+                    savePushTarget(scope, "cast", sp.name, sp.url, "", actions) {}
+                },
+            )
             if (showAddForm) {
                 AddPushTargetCard(
                     kind = draftKind,
@@ -217,52 +229,6 @@ fun PushNotificationsBottomSheet(
                 scope = scope,
                 actions = actions,
             )
-        }
-    }
-}
-
-@Composable
-private fun PushSheetHeader(hostName: String, onRefresh: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Wake-Up Push Notifications", style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = hostName.ifBlank { "Active host" },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        IconButton(onClick = onRefresh) {
-            Icon(Icons.Default.Refresh, contentDescription = "Refresh push targets")
-        }
-    }
-}
-
-@Composable
-private fun PushStatusBanner(message: String?, isError: Boolean) {
-    if (message.isNullOrBlank()) return
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall,
-        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-    )
-}
-
-@Composable
-private fun PushTargetsHeader(showAddForm: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Host Push Targets", style = MaterialTheme.typography.titleSmall)
-        TextButton(onClick = onToggle) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text(if (showAddForm) "Hide form" else "Add target")
         }
     }
 }
@@ -386,6 +352,37 @@ internal fun savePushTarget(
         }
     }
     return mutationJob
+}
+
+private fun scanLanSpeakers(
+    scope: CoroutineScope,
+    wsUrl: String,
+    token: String?,
+    actions: PushSheetActions,
+    onComplete: (List<DiscoveredCastSpeakerUi>?) -> Unit,
+) {
+    actions.onStatus("Scanning LAN for Google Home / Cast speakers…", false)
+    scope.launch {
+        val res = withContext(Dispatchers.IO) { PushApiClient.discoverSpeakers(wsUrl, token) }
+        val found = res.value
+        if (found == null) {
+            actions.onStatus(res.error ?: "Speaker scan failed", true)
+            onComplete(null)
+            return@launch
+        }
+        val ttsNote = when {
+            found.tts.neuralConfigured -> "Neural TTS ready"
+            !found.tts.osFallback.isNullOrBlank() -> "OS TTS (${found.tts.osFallback})"
+            else -> "No TTS engine detected"
+        }
+        val msg = if (found.speakers.isEmpty()) {
+            "No LAN Cast speakers found. $ttsNote."
+        } else {
+            "Found ${found.speakers.size} LAN speaker(s). $ttsNote."
+        }
+        actions.onStatus(msg, !found.tts.ready)
+        onComplete(found.speakers)
+    }
 }
 
 private fun testPushEndpoint(
