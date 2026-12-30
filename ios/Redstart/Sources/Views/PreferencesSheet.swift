@@ -49,6 +49,18 @@ struct PreferencesSheet: View {
                             .font(.caption2)
                             .foregroundStyle(palette.errText)
                     }
+                    if store.activeHost != nil {
+                        NavigationLink {
+                            PushAndSpeakersView(store: store)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Wake-Up Push & Smart Speakers")
+                                Text("ntfy, webhooks, and LAN Google Cast speakers")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                        }
+                    }
                 }
 
                 Section("Voice") {
