@@ -155,6 +155,13 @@ pub async fn upsert_push_endpoint(
     let label = validate_label(&req.label)?;
     let kind = PushEndpointKind::parse(&req.kind)?;
     let url = validate_push_url(&req.url)?;
+    let is_cast_url = url.starts_with("cast://");
+    if kind == PushEndpointKind::Cast && !is_cast_url {
+        bail!("Google Cast speaker endpoints must use a cast://ip[:port] URL");
+    }
+    if kind != PushEndpointKind::Cast && is_cast_url {
+        bail!("cast:// URLs require endpoint kind `cast`");
+    }
     let new_token = validate_optional_token(req.auth_token.as_deref())?;
     let device_id = validate_optional_device_id(req.device_id.as_deref())?;
 

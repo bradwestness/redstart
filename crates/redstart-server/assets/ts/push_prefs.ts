@@ -1,11 +1,12 @@
-/** Zero-relay wake-up push notifications (ntfy / UnifiedPush / Webhook) preferences panel. */
+/** Zero-relay wake-up push notifications (ntfy / UnifiedPush / Webhook / Cast) preferences panel. */
 import { apiGet, apiPost, authHeaders } from '@rs/api';
 import { $, getBasePrefix, isRecord } from '@rs/dom';
+import { runSpeakerScan } from '@rs/speaker_scan';
 
 export interface PushEndpointItem {
   id: string;
   label: string;
-  kind: 'ntfy' | 'unifiedpush' | 'webhook' | string;
+  kind: 'ntfy' | 'unifiedpush' | 'webhook' | 'cast' | string;
   url: string;
   has_auth_token: boolean;
   events: string[];
@@ -45,7 +46,30 @@ const boundPushRoots = new WeakSet<HTMLElement>();
 function formatKindLabel(kind: string): string {
   if (kind === 'unifiedpush') return 'UnifiedPush';
   if (kind === 'webhook') return 'Webhook';
+  if (kind === 'cast') return 'Google Cast';
   return 'ntfy';
+}
+
+function syncPushKindFields(): void {
+  const kind = $<HTMLSelectElement>('rs-push-kind')?.value || 'ntfy';
+  const label = $<HTMLInputElement>('rs-push-label');
+  const url = $<HTMLInputElement>('rs-push-url');
+  const token = $<HTMLInputElement>('rs-push-token');
+  const isCast = kind === 'cast';
+  if (label) {
+    label.placeholder = isCast
+      ? 'Speaker name (e.g. Office Nest Mini)'
+      : 'Target label (e.g. Tailnet ntfy)';
+  }
+  if (url) {
+    url.placeholder = isCast
+      ? 'cast://192.168.1.42:8009'
+      : 'https://ntfy.my-tailnet.ts.net/redstart';
+  }
+  if (token) {
+    token.hidden = isCast;
+    if (isCast) token.value = '';
+  }
 }
 
 function syncPushSectionVisibility(): void {
@@ -53,9 +77,11 @@ function syncPushSectionVisibility(): void {
   if (!section) return;
   const form = $<HTMLFormElement>('rs-pref-push-form');
   const statusEl = $('rs-pref-push-status');
+  const scanEl = $('rs-speaker-scan-results');
   const hasFormOpen = Boolean(form && !form.hidden);
   const hasStatus = Boolean(statusEl && !statusEl.hidden && statusEl.textContent?.trim());
-  section.hidden = pushEndpoints.length === 0 && !hasFormOpen && !hasStatus;
+  const hasScan = Boolean(scanEl && !scanEl.hidden && scanEl.children.length > 0);
+  section.hidden = pushEndpoints.length === 0 && !hasFormOpen && !hasStatus && !hasScan;
 }
 
 function setStatusMessage(msg: string, isError = false): void {
@@ -96,6 +122,7 @@ function resetPushForm(): void {
   if (token) token.value = '';
   const kind = $<HTMLSelectElement>('rs-push-kind');
   if (kind) kind.value = 'ntfy';
+  syncPushKindFields();
   $('rs-push-events')?.querySelectorAll<HTMLInputElement>('input[data-push-event]').forEach(
     (cb) => {
       cb.checked = true;
@@ -353,6 +380,23 @@ export function initPushPrefs(): void {
   const section = $('rs-pref-push-section');
   if (!section || boundPushRoots.has(section)) return;
   boundPushRoots.add(section);
+
+  const scanBtn = $<HTMLButtonElement>('rs-speaker-scan-btn');
+  if (scanBtn) {
+    scanBtn.addEventListener('click', () => {
+      void runSpeakerScan(scanBtn, {
+        defaultEvents: DEFAULT_EVENTS,
+        existingUrls: () => new Set(pushEndpoints.map((ep) => ep.url)),
+        setStatus: setStatusMessage,
+        onAdded: () => refreshPushEndpoints({ preserveStatus: true }),
+      });
+    });
+  }
+  const kindSel = $<HTMLSelectElement>('rs-push-kind');
+  if (kindSel) {
+    kindSel.addEventListener('change', syncPushKindFields);
+    syncPushKindFields();
+  }
 
   const toggleBtn = $('rs-pref-push-add-toggle');
   if (toggleBtn) {

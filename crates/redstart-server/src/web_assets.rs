@@ -114,6 +114,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "sidebar_search",
     "smart_launch",
     "snapshot_merge",
+    "speaker_scan",
     "state",
     "store",
     "stream_smooth",

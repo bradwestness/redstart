@@ -156,6 +156,96 @@ Deno.test('push_prefs: loads endpoints, renders controls, saves, tests, and dele
   );
 });
 
+Deno.test('push_prefs: scans LAN Cast speakers and toggles cast form fields', async () => {
+  resetAllClientState({ basePrefix: '/acp', token: 'tok-2' });
+
+  const section = makeMockEl('div', 'rs-pref-push-section');
+  const badge = makeMockEl('span', 'rs-pref-push-badge');
+  const status = makeMockEl('div', 'rs-pref-push-status');
+  const list = makeMockEl('div', 'rs-pref-push-list');
+  const scanBtn = makeMockEl('button', 'rs-speaker-scan-btn');
+  const scanResults = makeMockEl('div', 'rs-speaker-scan-results');
+  scanResults.hidden = true;
+  const kindSel = makeMockEl('select', 'rs-push-kind');
+  kindSel.value = 'ntfy';
+  const labelInput = makeMockEl('input', 'rs-push-label');
+  const urlInput = makeMockEl('input', 'rs-push-url');
+  const tokenInput = makeMockEl('input', 'rs-push-token');
+
+  const doc = makeMockDocument({
+    'rs-pref-push-section': section,
+    'rs-pref-push-badge': badge,
+    'rs-pref-push-status': status,
+    'rs-pref-push-list': list,
+    'rs-speaker-scan-btn': scanBtn,
+    'rs-speaker-scan-results': scanResults,
+    'rs-push-kind': kindSel,
+    'rs-push-label': labelInput,
+    'rs-push-url': urlInput,
+    'rs-push-token': tokenInput,
+  });
+
+  let stored: Array<Record<string, unknown>> = [];
+  apiClient.get = <T>(path: string): Promise<T> => {
+    if (path === '/api/speakers/discover') {
+      return Promise.resolve({
+        speakers: [
+          {
+            id: 'sp-1',
+            name: 'Office Nest Mini',
+            model: 'Google Nest Mini',
+            host: '192.168.1.42',
+            port: 8009,
+            url: 'cast://192.168.1.42:8009',
+          },
+        ],
+        tts: {
+          neural_configured: false,
+          neural_host: null,
+          os_fallback: 'espeak-ng',
+          ready: true,
+        },
+      } as T);
+    }
+    return Promise.resolve({ has_enabled_endpoints: stored.length > 0, endpoints: stored } as T);
+  };
+  apiClient.post = <T>(_path: string, body: unknown): Promise<T | null> => {
+    const payload = body as { label: string; kind: string; url: string };
+    stored = [
+      ...stored,
+      {
+        id: 'push-cast-1',
+        label: payload.label,
+        kind: payload.kind,
+        url: payload.url,
+        has_auth_token: false,
+        events: ['permission', 'turn_completed'],
+        enabled: true,
+      },
+    ];
+    return Promise.resolve({ ok: true } as T);
+  };
+
+  await withBrowserEnv({ document: doc }, async () => {
+    initPushPrefs();
+    kindSel.value = 'cast';
+    kindSel.dispatchEvent({ type: 'change' });
+    assertStrictEqual(tokenInput.hidden, true);
+    assert(urlInput.placeholder.startsWith('cast://'), 'cast placeholder applied');
+
+    scanBtn.dispatchEvent({ type: 'click' });
+    await flushAsync();
+    assertStrictEqual(scanResults.hidden, false);
+    assert(status.textContent.includes('Found 1 LAN speaker'), 'scan status reported');
+
+    const addBtn = scanResults.querySelector('[data-speaker-add="cast://192.168.1.42:8009"]');
+    addBtn?.dispatchEvent({ type: 'click' });
+    await flushAsync();
+    assertStrictEqual(badge.textContent, '1 active');
+    assertStrictEqual(stored[0]?.kind, 'cast');
+  });
+});
+
 Deno.test(
   'pwa: registers service worker, handles install prompt, and syncs theme-color',
   async () => {

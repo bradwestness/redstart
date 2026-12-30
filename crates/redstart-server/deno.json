@@ -109,6 +109,7 @@
     "@rs/vdisplay": "./assets/ts/vdisplay.ts",
     "@rs/panel_resizers": "./assets/ts/panel_resizers.ts",
     "@rs/push_prefs": "./assets/ts/push_prefs.ts",
+    "@rs/speaker_scan": "./assets/ts/speaker_scan.ts",
     "@rs/pwa": "./assets/ts/pwa.ts",
     "@rs/attachments": "./assets/ts/attachments.ts",
     "@rs/user_attachments": "./assets/ts/user_attachments.ts",

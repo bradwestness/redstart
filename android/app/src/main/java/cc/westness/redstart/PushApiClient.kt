@@ -44,6 +44,27 @@ data class PushDeleteResponseUi(
     val hasEnabledEndpoints: Boolean?,
 )
 
+data class DiscoveredCastSpeakerUi(
+    val id: String,
+    val name: String,
+    val model: String,
+    val host: String,
+    val port: Int,
+    val url: String,
+)
+
+data class TtsCapabilitiesUi(
+    val neuralConfigured: Boolean,
+    val neuralHost: String?,
+    val osFallback: String?,
+    val ready: Boolean,
+)
+
+data class SpeakerDiscoverResponseUi(
+    val speakers: List<DiscoveredCastSpeakerUi>,
+    val tts: TtsCapabilitiesUi,
+)
+
 data class PushUpsertPayload(
     val id: String? = null,
     val label: String,
@@ -153,6 +174,55 @@ object PushApiClient {
                 ),
             )
         }.getOrElse { PushApiResult(error = "Invalid test response") }
+    }
+
+    fun discoverSpeakers(
+        wsUrl: String,
+        token: String?,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+    ): PushApiResult<SpeakerDiscoverResponseUi> {
+        val raw = requestCandidates(
+            wsUrl,
+            "/api/speakers/discover",
+            "GET",
+            token,
+            null,
+            connectTimeoutMs,
+            readTimeoutMs,
+        )
+        if (raw.error != null) return PushApiResult(error = raw.error)
+        return runCatching {
+            val obj = JSONObject(raw.value.orEmpty())
+            PushApiResult(value = parseSpeakerDiscoverResponse(obj))
+        }.getOrElse { PushApiResult(error = "Invalid speaker discovery response") }
+    }
+
+    internal fun parseSpeakerDiscoverResponse(obj: JSONObject): SpeakerDiscoverResponseUi {
+        val arr = obj.optJSONArray("speakers") ?: JSONArray()
+        val speakers = buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                add(
+                    DiscoveredCastSpeakerUi(
+                        id = item.optString("id", ""),
+                        name = item.optString("name", "Cast Speaker"),
+                        model = item.optString("model", "Google Cast"),
+                        host = item.optString("host", ""),
+                        port = item.optInt("port", 8009),
+                        url = item.optString("url", ""),
+                    ),
+                )
+            }
+        }
+        val ttsObj = obj.optJSONObject("tts")
+        val tts = TtsCapabilitiesUi(
+            neuralConfigured = ttsObj?.optBoolean("neural_configured", false) == true,
+            neuralHost = ttsObj?.optString("neural_host", "")?.ifBlank { null },
+            osFallback = ttsObj?.optString("os_fallback", "")?.ifBlank { null },
+            ready = ttsObj?.optBoolean("ready", false) == true,
+        )
+        return SpeakerDiscoverResponseUi(speakers = speakers, tts = tts)
     }
 
     internal fun parseEndpointsResponse(obj: JSONObject): PushEndpointsResponseUi {

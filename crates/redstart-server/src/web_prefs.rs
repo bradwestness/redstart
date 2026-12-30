@@ -209,12 +209,13 @@ fn render_prefs_alerts_panel() -> Html {
             div class="rs-pref-row" {
                 div class="rs-pref-copy" {
                     div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;" {
-                        strong { "Wake-Up Push Notifications" }
+                        strong { "Wake-Up Push & Smart Speakers" }
                         span class="rs-pref-sync-badge" id="rs-pref-push-badge" { "Off" }
                     }
-                    span class="rs-muted" { "Self-hosted ntfy, UnifiedPush, or webhook alerts over your private tailnet—wake your phone even when closed." }
+                    span class="rs-muted" { "Self-hosted ntfy, UnifiedPush, webhooks, or LAN Google Home / Nest Cast speakers—zero cloud relays." }
                 }
                 div class="rs-pref-inline-ctrl" {
+                    button type="button" class="rs-sm-btn" id="rs-speaker-scan-btn" { "Scan LAN Speakers" }
                     button type="button" class="rs-sm-btn" id="rs-pref-push-add-toggle" { "Add target" }
                 }
             }
@@ -227,17 +228,19 @@ fn render_prefs_push_form() -> Html {
     html! {
         div class="rs-pref-sub" id="rs-pref-push-section" hidden {
             div id="rs-pref-push-status" class="rs-muted" style="font-size:0.78rem;" hidden {}
+            div id="rs-speaker-scan-results" style="display:flex;flex-direction:column;gap:0.4rem;" hidden {}
             div id="rs-pref-push-list" style="display:flex;flex-direction:column;gap:0.45rem;" {}
             form id="rs-pref-push-form" style="display:flex;flex-direction:column;gap:0.5rem;margin-top:0.35rem;" hidden {
-                div style="display:grid;grid-template-columns:130px 1fr;gap:0.45rem;" {
+                div style="display:grid;grid-template-columns:150px 1fr;gap:0.45rem;" {
                     select id="rs-push-kind" aria-label="Push transport" style="margin:0;font-size:0.8rem;padding:0.35rem 0.5rem;" {
                         option value="ntfy" { "ntfy" }
                         option value="webhook" { "Webhook" }
                         option value="unifiedpush" { "UnifiedPush" }
+                        option value="cast" { "Google Home / Cast" }
                     }
                     input type="text" id="rs-push-label" placeholder="Target label (e.g. Tailnet ntfy)" maxlength="128" required style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
                 }
-                input type="url" id="rs-push-url" placeholder="https://ntfy.my-tailnet.ts.net/redstart" maxlength="1024" required style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
+                input type="text" inputmode="url" id="rs-push-url" placeholder="https://ntfy.my-tailnet.ts.net/redstart" maxlength="1024" required style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
                 input type="password" id="rs-push-token" placeholder="Optional Bearer auth token" maxlength="512" autocomplete="off" style="margin:0;font-size:0.8rem;padding:0.35rem 0.55rem;";
                 div id="rs-push-events" style="display:flex;flex-wrap:wrap;gap:0.4rem 0.75rem;font-size:0.76rem;" {
                     label style="display:inline-flex;align-items:center;gap:0.25rem;margin:0;" {

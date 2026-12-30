@@ -285,11 +285,11 @@ private fun PreferencesAlertsTab(
         val pushActive = UnifiedPushManager.hasEnabledPushForHost(context, pushHost.hostId)
         PrefNavRow(
             icon = Icons.Default.NotificationsActive,
-            title = "Wake-Up Push Notifications",
+            title = "Wake-Up Push & Speakers",
             subtitle = if (pushActive) {
-                "Active on ${pushHost.hostName.ifBlank { "this host" }} · tap to manage ntfy / UnifiedPush"
+                "Active on ${pushHost.hostName.ifBlank { "this host" }} · tap to manage push & Cast speakers"
             } else {
-                "Configure zero-relay ntfy, UnifiedPush, or webhook wake-up alerts"
+                "Configure ntfy, UnifiedPush, webhooks, or LAN Google Cast speakers"
             },
             onClick = onOpenPushNotifications,
         )

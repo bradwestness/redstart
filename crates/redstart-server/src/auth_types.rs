@@ -390,9 +390,8 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let base = match name {
-        "host_stats" | "list_fleet_hosts" | "list_agents" | "agent_quota" | "tailnet_peers" => {
-            CapabilitySet::FLEET_READ
-        }
+        "host_stats" | "list_fleet_hosts" | "list_agents" | "agent_quota" | "tailnet_peers"
+        | "voice_status" => CapabilitySet::FLEET_READ,
         "homelab_op" | "expose_preview" | "homelab_services" | "gpu_processes"
         | "watch_threshold" => CapabilitySet::HOST_OPS,
         "desktop_list" | "desktop_open_url" | "desktop_screenshot" | "desktop_click"
@@ -430,6 +429,7 @@ pub fn required_capability_for_mcp_payload(payload: &Value) -> CapabilitySet {
         | "open_url_on_phone"
         | "copy_to_phone_clipboard"
         | "speak_on_phone"
+        | "speak_on_speaker"
         | "suggest_terminal_command"
         | "request_phone_input"
         | "wait_for_human"
