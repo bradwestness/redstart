@@ -14,6 +14,15 @@ struct NewSessionSheet: View {
     @State private var isLaunching = false
     @State private var launchError: String?
 
+    @State private var worktreeProbe: WorktreeListResponse?
+    @State private var isProbingWorktrees = false
+    @State private var isolateWorktree = false
+    @State private var worktreeBranchInput = ""
+    @State private var worktreeBaseRefInput = ""
+    @State private var pendingCleanupWorktree: GitWorktreeInfo?
+    @State private var cleanupDeleteBranch = true
+    @State private var isCleaningWorktree = false
+
     private var palette: RedstartPalette { .forScheme(colorScheme) }
 
     private var selectedHost: CoreLaunchHost? {
@@ -22,6 +31,14 @@ struct NewSessionSheet: View {
             return match
         }
         return hosts.first(where: { $0.isSelf }) ?? hosts.first
+    }
+
+    private var linkedWorktrees: [GitWorktreeInfo] {
+        (worktreeProbe?.worktrees ?? []).filter { !$0.isMain }
+    }
+
+    private var isSelfHostSelected: Bool {
+        selectedHost?.isSelf ?? true
     }
 
     var body: some View {
@@ -79,6 +96,64 @@ struct NewSessionSheet: View {
                         .autocorrectionDisabled()
                 }
 
+                if isSelfHostSelected && worktreeProbe?.isRepo == true {
+                    Section {
+                        Toggle("Create Isolated Git Worktree", isOn: $isolateWorktree)
+                        if isolateWorktree {
+                            TextField("Branch (optional, auto-generated)", text: $worktreeBranchInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.footnote.monospaced())
+                            TextField("Base ref (e.g. main)", text: $worktreeBaseRefInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.footnote.monospaced())
+                        }
+                    } header: {
+                        HStack {
+                            Text("Git Worktree Isolation")
+                            if isProbingWorktrees {
+                                Spacer()
+                                ProgressView().controlSize(.mini)
+                            }
+                        }
+                    } footer: {
+                        Text("Creates a dedicated branch and sibling worktree checkout so parallel agent sessions never collide on the same working tree.")
+                    }
+
+                    if !linkedWorktrees.isEmpty {
+                        Section("Existing Worktrees") {
+                            ForEach(linkedWorktrees) { wt in
+                                HStack(spacing: 10) {
+                                    Button {
+                                        isolateWorktree = false
+                                        cwdInput = wt.path
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(WorktreeDisplayHelper.displayTitle(for: wt))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                            Text(WorktreeDisplayHelper.statusSummary(for: wt))
+                                                .font(.caption)
+                                                .foregroundStyle(wt.isDirty ? palette.warnText : palette.secondaryText)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        cleanupDeleteBranch = !wt.isDirty
+                                        pendingCleanupWorktree = wt
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(isCleaningWorktree)
+                                    .accessibilityLabel("Clean up worktree")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if let repos = targets?.repos, !repos.isEmpty {
                     Section("Repositories") {
                         ForEach(repos, id: \.key) { repo in
@@ -126,27 +201,154 @@ struct NewSessionSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Start") {
-                        launchError = nil
-                        isLaunching = true
-                        let host = selectedHost
-                        Task {
-                            let errorMessage = await store.launchNewSession(
-                                hostId: host?.hostId,
-                                isSelfHost: host?.isSelf ?? true,
-                                agentId: selectedAgentId,
-                                cwd: cwdInput
-                            )
-                            launchError = errorMessage
-                            isLaunching = false
-                        }
+                    Button(isLaunching ? "Starting…" : "Start") {
+                        Task { await startSession() }
                     }
-                    .disabled(isLaunching)
+                    .disabled(isLaunching || isCleaningWorktree)
                 }
+            }
+            .confirmationDialog(
+                "Clean Up Worktree",
+                isPresented: Binding(
+                    get: { pendingCleanupWorktree != nil },
+                    set: { if !$0 { pendingCleanupWorktree = nil } }
+                ),
+                presenting: pendingCleanupWorktree
+            ) { wt in
+                if wt.isDirty {
+                    Button("Force Remove Dirty Worktree", role: .destructive) {
+                        Task { await performWorktreeCleanup(wt, deleteBranch: false, force: true) }
+                    }
+                } else {
+                    Button("Remove Worktree & Branch", role: .destructive) {
+                        Task { await performWorktreeCleanup(wt, deleteBranch: true, force: false) }
+                    }
+                    Button("Remove Worktree Only", role: .destructive) {
+                        Task { await performWorktreeCleanup(wt, deleteBranch: false, force: false) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingCleanupWorktree = nil
+                }
+            } message: { wt in
+                let name = WorktreeDisplayHelper.displayTitle(for: wt)
+                Text(
+                    wt.isDirty
+                        ? "Worktree \"\(name)\" has uncommitted changes. Force removing will discard them."
+                        : "Remove worktree \"\(name)\" at \(wt.path)?"
+                )
             }
             .task {
                 await loadLaunchTargets()
             }
+            .task(id: "\(selectedHost?.hostId ?? "")|\(cwdInput)") {
+                await probeWorktreesForCurrentCwd()
+            }
+        }
+    }
+
+    private func startSession() async {
+        launchError = nil
+        isLaunching = true
+        defer { isLaunching = false }
+
+        let host = selectedHost
+        var targetCwd = cwdInput
+        var createdWorktree: GitWorktreeInfo?
+
+        if isolateWorktree && (host?.isSelf ?? true), let activeHost = store.activeHost {
+            let res = await WorktreeClient.shared.createWorktree(
+                wsUrl: activeHost.baseUrl,
+                token: store.activeToken,
+                cwd: cwdInput,
+                branch: worktreeBranchInput,
+                baseRef: worktreeBaseRefInput
+            )
+            switch res {
+            case .success(let wt):
+                createdWorktree = wt
+                targetCwd = wt.path
+            case .failure(let err):
+                launchError = err.localizedDescription
+                return
+            }
+        }
+
+        let errorMessage = await store.launchNewSession(
+            hostId: host?.hostId,
+            isSelfHost: host?.isSelf ?? true,
+            agentId: selectedAgentId,
+            cwd: targetCwd
+        )
+        if let errorMessage {
+            // Roll back freshly created orphaned worktree if launching the session failed.
+            if let createdWorktree, let activeHost = store.activeHost {
+                _ = await WorktreeClient.shared.cleanupWorktree(
+                    wsUrl: activeHost.baseUrl,
+                    token: store.activeToken,
+                    path: createdWorktree.path,
+                    mainRepoPath: createdWorktree.mainRepoPath,
+                    deleteBranch: true,
+                    force: true
+                )
+            }
+            launchError = errorMessage
+        }
+    }
+
+    private func performWorktreeCleanup(_ wt: GitWorktreeInfo, deleteBranch: Bool, force: Bool) async {
+        guard let activeHost = store.activeHost else { return }
+        pendingCleanupWorktree = nil
+        isCleaningWorktree = true
+        launchError = nil
+        let res = await WorktreeClient.shared.cleanupWorktree(
+            wsUrl: activeHost.baseUrl,
+            token: store.activeToken,
+            path: wt.path,
+            mainRepoPath: wt.mainRepoPath,
+            deleteBranch: deleteBranch,
+            force: force
+        )
+        isCleaningWorktree = false
+        switch res {
+        case .success:
+            if cwdInput == wt.path {
+                cwdInput = wt.mainRepoPath
+            }
+            await probeWorktreesForCurrentCwd()
+        case .failure(let err):
+            launchError = err.localizedDescription
+        }
+    }
+
+    private func probeWorktreesForCurrentCwd() async {
+        guard isSelfHostSelected, let activeHost = store.activeHost else {
+            worktreeProbe = nil
+            isolateWorktree = false
+            return
+        }
+        let cleanCwd = cwdInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCwd.isEmpty else {
+            worktreeProbe = nil
+            return
+        }
+        isProbingWorktrees = true
+        let res = await WorktreeClient.shared.listRepoWorktrees(
+            wsUrl: activeHost.baseUrl,
+            token: store.activeToken,
+            cwd: cleanCwd
+        )
+        isProbingWorktrees = false
+        if case .success(let list) = res {
+            worktreeProbe = list
+            if let defBase = list.defaultBaseRef, !defBase.isEmpty {
+                worktreeBaseRefInput = defBase
+            }
+            if !list.isRepo {
+                isolateWorktree = false
+            }
+        } else {
+            worktreeProbe = nil
         }
     }
 
