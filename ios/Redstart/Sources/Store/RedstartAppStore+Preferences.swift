@@ -1,4 +1,5 @@
 import Foundation
+import RedstartCore
 
 extension RedstartAppStore {
     private enum PrefDefaultsKey {
