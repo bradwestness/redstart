@@ -179,6 +179,9 @@ struct ComposerDockView: View {
                             holdDictationActive = false
                             if !store.voiceController.state.isLockedHandsFree {
                                 store.voiceController.finishDictation()
+                                if store.pttAutoSend && canSend {
+                                    store.sendPrompt()
+                                }
                             }
                         }
                     }
@@ -227,6 +230,9 @@ struct ComposerDockView: View {
                 .controlSize(.mini)
                 Button("Done") {
                     store.voiceController.finishDictation()
+                    if store.pttAutoSend && canSend {
+                        store.sendPrompt()
+                    }
                 }
                 .font(.caption2.weight(.semibold))
                 .buttonStyle(.borderedProminent)
@@ -265,7 +271,7 @@ struct ComposerDockView: View {
                     Button {
                         store.sendPrompt(queueMode: "steer")
                     } label: {
-                        Label("Steer Now", systemImage: "bolt.fill")
+                        Label("Interrupt / Steer Now", systemImage: "bolt.fill")
                     }
                     Button {
                         store.sendPrompt(queueMode: "queue")
@@ -276,8 +282,14 @@ struct ComposerDockView: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
                         .foregroundStyle(palette.primary)
+                } primaryAction: {
+                    store.sendPrompt(queueMode: store.busySendMode.wireQueueMode)
                 }
-                .accessibilityLabel("Queue or steer message")
+                .accessibilityLabel(
+                    store.busySendMode == .interrupt
+                        ? "Interrupt active turn (hold for options)"
+                        : "Queue message after turn (hold for options)"
+                )
             }
 
             Button {
