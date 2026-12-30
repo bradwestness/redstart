@@ -127,6 +127,11 @@ final class PushAndSpeakersTests: XCTestCase {
             token: "tok",
             payload: payload
         )
-        XCTAssertEqual(res, .failure(.serverError("cast:// URLs require endpoint kind cast")))
+        switch res {
+        case .failure(let err):
+            XCTAssertEqual(err, .serverError("cast:// URLs require endpoint kind cast"))
+        case .success:
+            XCTFail("Expected server error failure")
+        }
     }
 }
