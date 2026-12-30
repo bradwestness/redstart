@@ -306,8 +306,6 @@ extension RedstartAppStore {
 
     func cancelActiveTurn() {
         guard let activeClient = client, let sid = activeSessionId else { return }
-        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
-        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         Task { [weak self] in
             do {
@@ -321,8 +319,6 @@ extension RedstartAppStore {
 
     func setConfigOption(configId: String, value: String) {
         guard let activeClient = client, let sid = activeSessionId else { return }
-        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
-        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         Task { [weak self] in
@@ -351,8 +347,6 @@ extension RedstartAppStore {
         answers: [String: String] = [:]
     ) {
         guard let activeClient = client else { return }
-        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
-        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingPermissions.firstIndex { $0.id == permission.id }
@@ -391,8 +385,6 @@ extension RedstartAppStore {
         contentJson: String? = nil
     ) {
         guard let activeClient = client else { return }
-        let effectiveQueueMode = queueMode ?? (isGenerating ? busySendMode.wireQueueMode : nil)
-        let concisePrompt = conciseSystemPromptIfEnabled()
         let myEpoch = connectionEpoch
         let mySelectGen = sessionSelectGen
         let originalIndex = pendingElicitations.firstIndex { $0.id == elicitation.id }
