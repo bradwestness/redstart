@@ -11,6 +11,7 @@ enum ActiveUtilitySheet: String, Identifiable, Sendable {
     case virtualBrowser
     case dynamicPanels
     case schedules
+    case mcpHub
     case sessionHandoff
     case preferences
 

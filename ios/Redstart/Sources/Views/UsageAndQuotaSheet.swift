@@ -28,6 +28,8 @@ struct UsageAndQuotaSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     sessionUsageCard
                     Divider().overlay(palette.hairline)
+                    TurnTelemetrySectionView(store: store)
+                    Divider().overlay(palette.hairline)
                     quotaSection
                 }
                 .padding(16)

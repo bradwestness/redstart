@@ -234,6 +234,14 @@ struct SidebarView: View {
             .accessibilityLabel("Hosts")
 
             Button {
+                store.activeUtilitySheet = .mcpHub
+            } label: {
+                Image(systemName: "puzzlepiece.extension")
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .accessibilityLabel("MCP Hub")
+
+            Button {
                 store.activeUtilitySheet = .schedules
             } label: {
                 Image(systemName: "calendar.badge.clock")

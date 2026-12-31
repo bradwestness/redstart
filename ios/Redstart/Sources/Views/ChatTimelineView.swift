@@ -222,6 +222,18 @@ struct ChatTimelineView: View {
                     }
                     .disabled((store.activeSessionId?.isEmpty ?? true) || store.isGenerating)
 
+                    Button {
+                        store.activeUtilitySheet = .mcpHub
+                    } label: {
+                        Label("MCP Hub", systemImage: "puzzlepiece.extension")
+                    }
+
+                    Button {
+                        store.activeUtilitySheet = .usageAndQuota
+                    } label: {
+                        Label("Turn Telemetry & Quota", systemImage: "chart.bar.xaxis")
+                    }
+
                     if !store.timeline.isEmpty {
                         ShareLink(item: store.exportCurrentTranscriptMarkdown()) {
                             Label("Export Transcript (Markdown)", systemImage: "square.and.arrow.up")
