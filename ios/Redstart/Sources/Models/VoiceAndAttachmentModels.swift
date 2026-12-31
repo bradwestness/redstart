@@ -31,10 +31,11 @@ enum VoiceTranscriptMerger {
     }
 }
 
-/// Composer attachment ready to send over ACP `session/prompt` (image or embedded text resource).
+/// Composer attachment ready to send over ACP `session/prompt` (image, audio clip, or text resource).
 struct PendingComposerAttachment: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case image(PromptImageAttachment, previewData: Data)
+        case audio(PromptAudioAttachment, durationSeconds: Double)
         case resource(PromptResourceAttachment)
     }
 
@@ -181,16 +182,18 @@ enum AttachmentEncoder {
 
     static func splitForPrompt(
         _ attachments: [PendingComposerAttachment]
-    ) -> (images: [PromptImageAttachment], resources: [PromptResourceAttachment]) {
+    ) -> (images: [PromptImageAttachment], audio: [PromptAudioAttachment], resources: [PromptResourceAttachment]) {
         var images: [PromptImageAttachment] = []
+        var audio: [PromptAudioAttachment] = []
         var resources: [PromptResourceAttachment] = []
         for item in attachments {
             switch item.kind {
             case .image(let img, _): images.append(img)
+            case .audio(let clip, _): audio.append(clip)
             case .resource(let res): resources.append(res)
             }
         }
-        return (images, resources)
+        return (images, audio, resources)
     }
 
     private static func downscaleIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {

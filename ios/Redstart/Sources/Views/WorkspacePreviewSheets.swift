@@ -131,6 +131,9 @@ struct WorkspacePreviewSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 headerMetadata(preview)
+                if case .file(let path) = target {
+                    FileLspDiagnosticsBanner(store: store, cwd: cwd, filePath: path, palette: palette)
+                }
 
                 if let commit = preview.commitDetail {
                     commitDetailCard(commit)

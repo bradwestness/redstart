@@ -137,10 +137,11 @@ struct PreferencesSheet: View {
                     }
                     Toggle("Voice / Mobile Concise Mode", isOn: $store.conciseMode)
                     Toggle("Auto-Send Push-to-Talk", isOn: $store.pttAutoSend)
+                    Toggle("Direct Audio Clip Recording", isOn: $store.pttRawAudio)
                 } header: {
                     Text("Voice")
                 } footer: {
-                    Text("Concise mode appends a brief, speakable response directive to new sessions. Turn off Auto-Send to review dictated prompts before sending.")
+                    Text("Concise mode appends a brief, speakable response directive to new sessions. Direct Audio Clip Recording attaches recorded audio directly to multimodal agents instead of speech-to-text.")
                 }
 
                 Section("About") {
