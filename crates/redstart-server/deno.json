@@ -54,6 +54,7 @@
     "@rs/diff_table": "./assets/ts/diff_table.ts",
     "@rs/viewer": "./assets/ts/viewer.ts",
     "@rs/snapshot_merge": "./assets/ts/snapshot_merge.ts",
+    "@rs/snapshot_subagents": "./assets/ts/snapshot_subagents.ts",
     "@rs/tab_status": "./assets/ts/tab_status.ts",
     "@rs/plan": "./assets/ts/plan.ts",
     "@rs/usage_parse": "./assets/ts/usage_parse.ts",

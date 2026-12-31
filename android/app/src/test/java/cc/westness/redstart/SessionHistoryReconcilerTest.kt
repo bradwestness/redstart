@@ -280,4 +280,32 @@ class SessionHistoryReconcilerTest {
         val first = kindMerged[0] as TimelineItem.Chat
         assertEquals(listOf("image"), first.attachments.map { it.kind })
     }
+
+    @Test
+    fun reconcileUpgradesSubagentInPlaceWithoutAppendingDuplicatesToTail() {
+        val replayed = listOf<TimelineItem>(
+            TimelineItem.Chat("u1", "You", "Migrate sites"),
+            TimelineItem.Tool("t-sa-1", "sa-1", "invoke_subagent", "other", "completed", "Done"),
+            TimelineItem.Chat("a1", "Agent", "Finished migration."),
+            TimelineItem.Chat("u2", "You", "Next task"),
+            TimelineItem.Chat("a2", "Agent", "Working on next task."),
+        )
+        val cached = listOf<TimelineItem>(
+            TimelineItem.Chat("u1", "You", "Migrate sites"),
+            TimelineItem.Subagent(
+                id = "subagent-1",
+                subagentId = "sa-1",
+                role = "VerifiedMark Slipform Migrator",
+                status = "completed",
+            ),
+            TimelineItem.Chat("a1", "Agent", "Finished migration."),
+            TimelineItem.Chat("u2", "You", "Next task"),
+            TimelineItem.Chat("a2", "Agent", "Working on next task."),
+        )
+
+        val merged = SessionHistoryReconciler.reconcile(replayed, null, cached)
+        assertEquals(5, merged.size)
+        assertEquals("VerifiedMark Slipform Migrator", (merged[1] as TimelineItem.Subagent).role)
+        assertEquals("Working on next task.", (merged.last() as TimelineItem.Chat).body)
+    }
 }

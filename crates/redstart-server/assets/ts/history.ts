@@ -250,14 +250,15 @@ export async function selectSession(
       : (snapItems.length ? snap.appendLiveDeltaItems(cachedItems, snapItems) : cachedItems);
     const eph = useSnap
       ? snap.extractAnchoredEphemerals(cachedItems)
-      : { dividers: [], others: [] };
+      : { dividers: [], subagents: [], others: [] };
     const pruned = snapshot
       ? hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending)
       : null;
     const cleanBase = interactive.filterPrunedInteractiveItems(baseItems, pruned, sid);
     const cleanDeltas = interactive.filterResolvedInteractiveItems(liveDeltas, sid);
+    const withSubagents = snap.reinsertAnchoredSubagents(cleanBase, eph.subagents);
     const merged = snap.reinsertAnchoredDividers(
-      snap.appendLiveDeltaItems(cleanBase, eph.others.concat(cleanDeltas)),
+      snap.appendLiveDeltaItems(withSubagents, eph.others.concat(cleanDeltas)),
       eph.dividers,
     );
     state.items = attachPending(merged, sid);
@@ -435,9 +436,10 @@ export function refreshCurrentSessionSnapshotSilently(): Promise<void> {
         const pruned = hydratePendingInteractiveFromSnapshot(sid, snapshot, preFetchPending);
         const snapItems = parseSnapshotItems(snapshot.items);
         const eph = snap.extractAnchoredEphemerals(state.items);
+        const withSubagents = snap.reinsertAnchoredSubagents(snapItems, eph.subagents);
         const merged = attachPending(
           snap.reinsertAnchoredDividers(
-            snap.appendLiveDeltaItems(snapItems, eph.others),
+            snap.appendLiveDeltaItems(withSubagents, eph.others),
             eph.dividers,
           ),
           sid,

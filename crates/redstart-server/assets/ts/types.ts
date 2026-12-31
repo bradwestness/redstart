@@ -145,6 +145,7 @@ export interface ToolUiCard {
   body?: string;
   summary?: string;
   badge?: string;
+  pills?: string[];
   status?: string;
   items?: Array<{ label?: string; value?: string; status?: string }>;
   steps?: Array<{ content: string; status: string }>;

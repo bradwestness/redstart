@@ -13,6 +13,7 @@ import {
   resumeWaitingActivityIfIdle,
 } from '@rs/interactive_state';
 import { dispatchSessionAction } from '@rs/session_store';
+import { findMatchingSubagentToolIndex } from '@rs/snapshot_subagents';
 import { appHooks, scheduleRenderTimeline, state } from '@rs/state';
 import { clearSessionNeedsInput, notifyBrowserAttention, syncTabStatus } from '@rs/tab_status';
 import { renderTimeline } from '@rs/timeline';
@@ -185,7 +186,7 @@ export function handleSubagentUpdate(sid: string | null | undefined, u: unknown)
       summary,
       toolCount: count ?? 0,
     };
-    const toolIdx = list.findIndex((it) => it.type === 'tool' && it.toolCallId === subagentId);
+    const toolIdx = findMatchingSubagentToolIndex(list, subagentId, item.role);
     if (toolIdx >= 0) list.splice(toolIdx, 1, item);
     else list.push(item);
   };
