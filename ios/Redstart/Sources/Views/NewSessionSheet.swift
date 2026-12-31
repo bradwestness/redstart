@@ -7,6 +7,7 @@ struct NewSessionSheet: View {
     @Bindable var store: RedstartAppStore
 
     @State private var targets: CoreLaunchTargetsSnapshot?
+    @State private var fleetHealth: [CoreFleetHostHealth] = []
     @State private var isLoading = true
     @State private var selectedHostId: String?
     @State private var selectedAgentId: String?
@@ -41,6 +42,20 @@ struct NewSessionSheet: View {
         selectedHost?.isSelf ?? true
     }
 
+    private var smartRecommendation: SmartLaunchRecommendation? {
+        guard let targets, targets.hosts.count > 1 else { return nil }
+        let cleanCwd = cwdInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingRepo = targets.repos.first { repo in
+            repo.locations.contains { $0.path == cleanCwd }
+        }
+        return SmartLaunchRecommender.recommend(
+            hosts: targets.hosts,
+            health: fleetHealth,
+            preferredAgentId: selectedAgentId ?? store.activeAgentId,
+            repoLocations: matchingRepo?.locations ?? []
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -52,6 +67,37 @@ struct NewSessionSheet: View {
                             Text(launchError)
                                 .font(.caption)
                                 .foregroundStyle(palette.errText)
+                        }
+                    }
+                }
+
+                if let rec = smartRecommendation,
+                   rec.hostId != selectedHost?.hostId || (rec.agentId != nil && rec.agentId != selectedAgentId)
+                {
+                    Section("Smart Launch") {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(palette.primary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(rec.hostName)\(rec.agentName.map { " · \($0)" } ?? "")")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(rec.reason)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            Spacer()
+                            Button("Use") {
+                                selectedHostId = rec.hostId
+                                if let agentId = rec.agentId {
+                                    selectedAgentId = agentId
+                                }
+                                if let cwd = rec.suggestedCwd, !cwd.isEmpty {
+                                    cwdInput = cwd
+                                }
+                                syncDefaultsForHost()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
                     }
                 }
@@ -360,9 +406,14 @@ struct NewSessionSheet: View {
         }
         let wsUrl = host.baseUrl
         let token = store.activeToken
-        let fetched = await Task.detached {
+        async let fetchedTargets = Task.detached {
             coreFetchLaunchTargets(wsUrl: wsUrl, token: token)
         }.value
+        async let fetchedHealth = Task.detached {
+            coreFetchFleetHealth(wsUrl: wsUrl, token: token, checkUpdates: false) ?? []
+        }.value
+        let fetched = await fetchedTargets
+        fleetHealth = await fetchedHealth
         targets = fetched
         if let fetched {
             selectedHostId = fetched.hosts.first(where: { $0.isSelf })?.hostId ?? fetched.hosts.first?.hostId

@@ -7,6 +7,7 @@ extension RedstartAppStore {
         static let autoArchiveDays = "redstart.ios.auto_archive_days"
         static let conciseMode = "redstart.ios.concise_mode"
         static let pttAutoSend = "redstart.ios.ptt_auto_send"
+        static let pttRawAudio = "redstart.ios.ptt_raw_audio"
         static let spokenReplies = "redstart.ios.spoken_replies"
         static let ttsVoice = "redstart.ios.tts_voice"
         static let ttsRate = "redstart.ios.tts_rate"
@@ -33,6 +34,9 @@ extension RedstartAppStore {
         if defaults.object(forKey: PrefDefaultsKey.pttAutoSend) != nil {
             pttAutoSend = defaults.bool(forKey: PrefDefaultsKey.pttAutoSend)
         }
+        if defaults.object(forKey: PrefDefaultsKey.pttRawAudio) != nil {
+            pttRawAudio = defaults.bool(forKey: PrefDefaultsKey.pttRawAudio)
+        }
         if defaults.object(forKey: PrefDefaultsKey.spokenReplies) != nil {
             spokenRepliesEnabled = defaults.bool(forKey: PrefDefaultsKey.spokenReplies)
         }
@@ -58,6 +62,7 @@ extension RedstartAppStore {
         defaults.set(autoArchiveDays.rawValue, forKey: PrefDefaultsKey.autoArchiveDays)
         defaults.set(conciseMode, forKey: PrefDefaultsKey.conciseMode)
         defaults.set(pttAutoSend, forKey: PrefDefaultsKey.pttAutoSend)
+        defaults.set(pttRawAudio, forKey: PrefDefaultsKey.pttRawAudio)
         defaults.set(spokenRepliesEnabled, forKey: PrefDefaultsKey.spokenReplies)
         defaults.set(ttsVoiceIdentifier, forKey: PrefDefaultsKey.ttsVoice)
         defaults.set(ttsSpeechRate, forKey: PrefDefaultsKey.ttsRate)
@@ -70,6 +75,7 @@ extension RedstartAppStore {
             autoArchiveDays: autoArchiveDays,
             conciseMode: conciseMode,
             pttAutoSend: pttAutoSend,
+            pttRawAudio: pttRawAudio,
             spokenRepliesEnabled: spokenRepliesEnabled,
             ttsVoiceIdentifier: ttsVoiceIdentifier,
             ttsSpeechRate: ttsSpeechRate
@@ -85,6 +91,7 @@ extension RedstartAppStore {
         autoArchiveDays = snapshot.autoArchiveDays
         conciseMode = snapshot.conciseMode
         pttAutoSend = snapshot.pttAutoSend
+        pttRawAudio = snapshot.pttRawAudio
         spokenRepliesEnabled = snapshot.spokenRepliesEnabled
         ttsVoiceIdentifier = snapshot.ttsVoiceIdentifier
         ttsSpeechRate = snapshot.ttsSpeechRate

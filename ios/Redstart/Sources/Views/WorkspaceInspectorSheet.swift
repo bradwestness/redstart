@@ -132,6 +132,14 @@ struct WorkspaceInspectorSheet: View {
                             subject: commit.subject
                         )
                     }
+                case .diagnostics:
+                    WorkspaceLspDiagnosticsTab(
+                        store: store,
+                        cwd: effectiveCwd,
+                        refreshToken: refreshToken
+                    ) { path in
+                        activePreview = .file(path: path)
+                    }
                 }
             }
             .background(palette.canvas)

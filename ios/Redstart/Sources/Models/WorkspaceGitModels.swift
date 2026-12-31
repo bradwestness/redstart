@@ -6,6 +6,7 @@ enum WorkspaceInspectorTab: String, CaseIterable, Identifiable, Sendable {
     case changes
     case files
     case history
+    case diagnostics
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum WorkspaceInspectorTab: String, CaseIterable, Identifiable, Sendable {
         case .changes: "Changes"
         case .files: "Files"
         case .history: "History"
+        case .diagnostics: "LSP"
         }
     }
 
@@ -22,6 +24,7 @@ enum WorkspaceInspectorTab: String, CaseIterable, Identifiable, Sendable {
         case .changes: "arrow.triangle.branch"
         case .files: "folder"
         case .history: "clock.arrow.circlepath"
+        case .diagnostics: "stethoscope"
         }
     }
 }

@@ -34,6 +34,9 @@ final class RedstartAppStore {
     var pttAutoSend: Bool = true {
         didSet { handleSyncedPrefChanged(key: "ptt_auto_send", value: pttAutoSend ? "true" : "false") }
     }
+    var pttRawAudio: Bool = false {
+        didSet { handleSyncedPrefChanged(key: "ptt_raw_audio", value: pttRawAudio ? "true" : "false") }
+    }
     var ttsVoiceIdentifier: String = "" {
         didSet {
             syncVoiceControllerSettings()
@@ -99,6 +102,7 @@ final class RedstartAppStore {
 
     // MARK: - Voice & Notifications
     let voiceController = VoiceDictationController()
+    let audioClipRecorder = AudioClipRecorder()
     let handsFreeCoordinator: HandsFreeCockpitCoordinator
     let notificationManager: LocalNotificationManager
     var spokenRepliesEnabled: Bool = true {
@@ -388,6 +392,7 @@ final class RedstartAppStore {
         composerAttachmentGen &+= 1
         voiceController.finishDictation()
         voiceController.stopSpeaking()
+        audioClipRecorder.cancelRecording()
         configOptions = []
         slashCommands = []
         unifiedSessions = []

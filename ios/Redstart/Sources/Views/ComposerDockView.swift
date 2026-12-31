@@ -39,7 +39,13 @@ struct ComposerDockView: View {
                 }
             }
 
-            voiceStatusBanner
+            ComposerVoiceStatusBanner(
+                store: store,
+                palette: palette,
+                canSend: canSend
+            ) {
+                Task { await toggleAudioClipRecording() }
+            }
 
             if !store.configOptions.isEmpty || !store.slashCommands.isEmpty {
                 controlsRail
@@ -109,6 +115,14 @@ struct ComposerDockView: View {
             } label: {
                 Label("Attach Text / Code File", systemImage: "doc.badge.plus")
             }
+            Button {
+                Task { await toggleAudioClipRecording() }
+            } label: {
+                Label(
+                    store.audioClipRecorder.isRecording ? "Stop Audio Recording" : "Record Audio Clip",
+                    systemImage: store.audioClipRecorder.isRecording ? "stop.circle" : "waveform.badge.mic"
+                )
+            }
             Divider()
             Button {
                 store.enterHandsFreeMode()
@@ -132,16 +146,19 @@ struct ComposerDockView: View {
     }
 
     private var voiceButton: some View {
-        let isListening = store.voiceController.state.isListening
+        let isRecordingClip = store.audioClipRecorder.isRecording
+        let isListening = store.voiceController.state.isListening || isRecordingClip
         let isLocked = store.voiceController.state.isLockedHandsFree
 
-        return Image(systemName: isListening ? (isLocked ? "mic.fill" : "waveform.circle.fill") : "mic")
+        return Image(systemName: isRecordingClip ? "stop.circle.fill" : (isListening ? (isLocked ? "mic.fill" : "waveform.circle.fill") : "mic"))
             .font(.system(size: 22))
             .foregroundStyle(isListening ? palette.errText : palette.secondaryText)
             .frame(width: 30, height: 34)
             .contentShape(Rectangle())
             .onTapGesture {
-                if isListening {
+                if store.pttRawAudio || isRecordingClip {
+                    Task { await toggleAudioClipRecording() }
+                } else if store.voiceController.state.isListening {
                     store.voiceController.finishDictation()
                 } else {
                     store.voiceController.startDictation(
@@ -187,80 +204,6 @@ struct ComposerDockView: View {
                     }
             )
             .accessibilityLabel(isListening ? "Stop voice dictation" : "Voice dictation (tap or hold)")
-    }
-
-    @ViewBuilder
-    private var voiceStatusBanner: some View {
-        switch store.voiceController.state {
-        case .idle:
-            EmptyView()
-        case .requestingPermission:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.mini)
-                Text("Requesting microphone & speech access…")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-        case .listening(_, let locked):
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(palette.errText)
-                    .frame(width: 8, height: 8)
-                Text(locked ? "Listening (hands-free)…" : "Hold to talk · Slide left to lock")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.primaryText)
-                ProgressView(value: store.voiceController.audioLevel, total: 1.0)
-                    .tint(palette.primary)
-                    .frame(width: 48)
-                Spacer()
-                Button("OLED") {
-                    store.enterHandsFreeMode()
-                }
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                Button("Cancel") {
-                    store.voiceController.cancelDictation()
-                }
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                Button("Done") {
-                    store.voiceController.finishDictation()
-                    if store.pttAutoSend && canSend {
-                        store.sendPrompt()
-                    }
-                }
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-        case .error(let msg):
-            HStack(spacing: 8) {
-                Image(systemName: "mic.slash.fill")
-                    .foregroundStyle(palette.errText)
-                Text(msg)
-                    .font(.caption2)
-                    .foregroundStyle(palette.errText)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    store.voiceController.state = .idle
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2)
-                        .foregroundStyle(palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-        }
     }
 
     @ViewBuilder
@@ -450,6 +393,24 @@ struct ComposerDockView: View {
                 _ = store.addComposerAttachment(attachment)
             case .failure(let err):
                 store.errorNotice = err.message
+            }
+        }
+    }
+
+    private func toggleAudioClipRecording() async {
+        if store.audioClipRecorder.isRecording {
+            guard let outcome = store.audioClipRecorder.finishRecording() else { return }
+            switch outcome {
+            case .success(let attachment):
+                _ = store.addComposerAttachment(attachment)
+                if store.pttAutoSend && canSend { store.sendPrompt() }
+            case .failure(let err):
+                store.errorNotice = err.message
+            }
+        } else {
+            let started = await store.audioClipRecorder.startRecording()
+            if !started, let err = store.audioClipRecorder.errorMessage {
+                store.errorNotice = err
             }
         }
     }

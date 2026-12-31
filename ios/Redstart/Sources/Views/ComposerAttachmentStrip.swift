@@ -33,6 +33,9 @@ struct ComposerAttachmentStrip: View {
                     Image(systemName: "photo")
                         .foregroundStyle(palette.infoText)
                 }
+            case .audio:
+                Image(systemName: "waveform")
+                    .foregroundStyle(palette.primary)
             case .resource:
                 Image(systemName: "doc.text")
                     .foregroundStyle(palette.infoText)
@@ -63,5 +66,95 @@ struct ComposerAttachmentStrip: View {
         .padding(.vertical, 5)
         .background(palette.tonalFill, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.hairline, lineWidth: 1))
+    }
+}
+
+/// Live dictation and direct audio clip recording status strip above the composer input.
+struct ComposerVoiceStatusBanner: View {
+    @Bindable var store: RedstartAppStore
+    let palette: RedstartPalette
+    let canSend: Bool
+    let onAttachClip: () -> Void
+
+    var body: some View {
+        if store.audioClipRecorder.isRecording {
+            HStack(spacing: 8) {
+                Circle().fill(palette.errText).frame(width: 8, height: 8)
+                Text("Recording clip \(AudioClipEncoder.formatDuration(store.audioClipRecorder.elapsedSeconds))…")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Button("Cancel") { store.audioClipRecorder.cancelRecording() }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("Attach", action: onAttachClip)
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        } else {
+            dictationBanner
+        }
+    }
+
+    @ViewBuilder
+    private var dictationBanner: some View {
+        switch store.voiceController.state {
+        case .idle:
+            EmptyView()
+        case .requestingPermission:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                Text("Requesting microphone & speech access…")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+        case .listening(_, let locked):
+            HStack(spacing: 8) {
+                Circle().fill(palette.errText).frame(width: 8, height: 8)
+                Text(locked ? "Listening (hands-free)…" : "Hold to talk · Slide left to lock")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.primaryText)
+                ProgressView(value: store.voiceController.audioLevel, total: 1.0)
+                    .tint(palette.primary)
+                    .frame(width: 48)
+                Spacer()
+                Button("OLED") { store.enterHandsFreeMode() }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("Cancel") { store.voiceController.cancelDictation() }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("Done") {
+                    store.voiceController.finishDictation()
+                    if store.pttAutoSend && canSend { store.sendPrompt() }
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        case .error(let msg):
+            HStack(spacing: 8) {
+                Image(systemName: "mic.slash.fill").foregroundStyle(palette.errText)
+                Text(msg).font(.caption2).foregroundStyle(palette.errText).lineLimit(2)
+                Spacer()
+                Button { store.voiceController.state = .idle } label: {
+                    Image(systemName: "xmark").font(.caption2).foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
     }
 }

@@ -141,6 +141,16 @@ struct FleetHealthSheet: View {
                 .disabled(loadFence.isLoading || isBusyAction)
             }
 
+            if store.activeHost != nil {
+                Button {
+                    store.activeUtilitySheet = .fleetPowerTools
+                } label: {
+                    Label("Power Tools", systemImage: "paperplane.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
             Spacer()
         }
         .padding(.horizontal, 16)

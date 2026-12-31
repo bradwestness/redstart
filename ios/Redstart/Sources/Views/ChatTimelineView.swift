@@ -229,6 +229,12 @@ struct ChatTimelineView: View {
                     }
 
                     Button {
+                        store.activeUtilitySheet = .fleetPowerTools
+                    } label: {
+                        Label("Fleet Power Tools", systemImage: "paperplane.circle")
+                    }
+
+                    Button {
                         store.activeUtilitySheet = .usageAndQuota
                     } label: {
                         Label("Turn Telemetry & Quota", systemImage: "chart.bar.xaxis")

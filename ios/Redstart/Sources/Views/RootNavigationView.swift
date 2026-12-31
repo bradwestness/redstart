@@ -87,6 +87,8 @@ struct RootNavigationView: View {
                 UsageAndQuotaSheet(store: store)
             case .fleetHealth:
                 FleetHealthSheet(store: store)
+            case .fleetPowerTools:
+                FleetPowerToolsSheet(store: store)
             case .workspaceInspector:
                 WorkspaceInspectorSheet(store: store)
             case .privateShell:

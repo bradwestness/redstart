@@ -279,7 +279,7 @@ extension RedstartAppStore {
                     sessionId: sid,
                     prompt: text,
                     images: encoded.images,
-                    audio: [],
+                    audio: encoded.audio,
                     resources: encoded.resources,
                     queueMode: effectiveQueueMode,
                     cwd: cwdSnapshot

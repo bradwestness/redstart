@@ -51,6 +51,7 @@ struct SyncedPrefsSnapshot: Equatable, Sendable {
     var autoArchiveDays: AutoArchiveDays = .off
     var conciseMode: Bool = false
     var pttAutoSend: Bool = true
+    var pttRawAudio: Bool = false
     var spokenRepliesEnabled: Bool = true
     var ttsVoiceIdentifier: String = ""
     var ttsSpeechRate: Double = 1.0
@@ -136,6 +137,9 @@ enum SyncedPrefsCodec {
         }
         if let rawPtt = map["ptt_auto_send"], let val = parseBool(rawPtt) {
             snapshot.pttAutoSend = val
+        }
+        if let rawAudio = map["ptt_raw_audio"], let val = parseBool(rawAudio) {
+            snapshot.pttRawAudio = val
         }
         if let rawVoice = map["voice_replies"], let val = parseBool(rawVoice) {
             snapshot.spokenRepliesEnabled = val
