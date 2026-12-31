@@ -79,6 +79,7 @@
     "@rs/phase3_composer": "./assets/ts/phase3_composer.ts",
     "@rs/history": "./assets/ts/history.ts",
     "@rs/queue": "./assets/ts/queue.ts",
+    "@rs/composer_markdown": "./assets/ts/composer_markdown.ts",
     "@rs/composer_wrap": "./assets/ts/composer_wrap.ts",
     "@rs/mentions": "./assets/ts/mentions.ts",
     "@rs/commands": "./assets/ts/commands.ts",

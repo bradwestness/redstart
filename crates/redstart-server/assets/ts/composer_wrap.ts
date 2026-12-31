@@ -1,4 +1,5 @@
 /** Composer prompt-history navigation and soft-wrap visual caret edge measurement. */
+import { syncComposerMarkdownOverlay } from '@rs/composer_markdown';
 import { editQueuedPrompt, getSessionQueue } from '@rs/queue';
 import { appHooks, state } from '@rs/state';
 
@@ -157,6 +158,7 @@ export function setComposerTextAtEnd(input: HTMLTextAreaElement, text: string): 
     /* ignore selection errors */
   }
   composerHistoryNav.lastRecalledPos = composerHistoryNav.idx !== -1 ? end : -1;
+  syncComposerMarkdownOverlay(input);
   appHooks.syncComposerActionButton();
 }
 

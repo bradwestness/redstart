@@ -1,6 +1,7 @@
 /** Node builders and in-place patchers for Redstart's Web UI timeline items. */
+import { hasComposerMarkdownSyntax } from '@rs/composer_markdown';
 import { $, escapeHtml, lucideSvg } from '@rs/dom';
-import { patchMarkdownBlocksInPlace } from '@rs/markdown';
+import { patchMarkdownBlocksInPlace, renderMarkdown, wireCopyCodeButtons } from '@rs/markdown';
 import { appHooks } from '@rs/state';
 import { getAskQuestionToolState, webItemDetailKey } from '@rs/tool_groups';
 import { bindDetailsToggle, patchToolDetailsNode, type RedstartDetailsElement } from '@rs/tools';
@@ -417,11 +418,15 @@ export function buildSingleTimelineNode(
     const div = document.createElement('div');
     div.className = 'rs-user-msg';
     const resolved = resolveUserDisplay(item.body || '', item.attachments);
+    const hasMd = Boolean(resolved.text && hasComposerMarkdownSyntax(resolved.text));
     const textHtml = resolved.text
-      ? `<div class="rs-user-text">${escapeHtml(resolved.text)}</div>`
+      ? (hasMd
+        ? `<div class="rs-user-text rs-md">${renderMarkdown(resolved.text, false)}</div>`
+        : `<div class="rs-user-text">${escapeHtml(resolved.text)}</div>`)
       : '';
     const attHtml = renderUserAttachmentsHtml(resolved.attachments);
     div.innerHTML = `<div class="rs-user-content">${textHtml}${attHtml}</div>`;
+    if (hasMd) wireCopyCodeButtons(div);
     return div;
   }
   if (item.type === 'tool') {

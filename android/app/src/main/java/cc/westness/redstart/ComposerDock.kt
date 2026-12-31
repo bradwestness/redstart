@@ -16,19 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,18 +29,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import cc.westness.redstart.ui.theme.LocalRedstartTokens
@@ -309,7 +294,7 @@ private fun ComposerSurfaceCard(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
                             }
-                            ComposerInputRow(
+                            ComposerMarkdownInputSection(
                                 state = state,
                                 promptInput = promptInput,
                                 onOpenAttach = { modals.showAttachSheet = true },
@@ -417,76 +402,5 @@ private fun openHandoffOrNotice(
         vm.showBannerNotice("Open a session first before handing it off.")
     } else {
         modals.handoffTarget = HandoffRequestTarget(sid, state.activeAgentId, state.cwd)
-    }
-}
-
-@Composable
-private fun ComposerInputRow(
-    state: RedstartUiState,
-    promptInput: String,
-    onOpenAttach: () -> Unit,
-    onDraftChange: (String) -> Unit,
-    onEditQueued: (String) -> Unit,
-    onSend: () -> Unit,
-    onComposerFocusChanged: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onOpenAttach, modifier = Modifier.size(38.dp)) {
-            Icon(
-                imageVector = Icons.Default.AddCircleOutline,
-                contentDescription = "Attach or capture",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        val historyNav = remember { ComposerHistoryNavigator() }
-        TextField(
-            value = promptInput,
-            onValueChange = { next ->
-                historyNav.reset()
-                onDraftChange(next)
-            },
-            maxLines = 4,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Sentences,
-                imeAction = if (state.enterToSendEnabled) ImeAction.Send else ImeAction.Default,
-            ),
-            keyboardActions = KeyboardActions(onSend = { onSend() }),
-            placeholder = {
-                Text(
-                    ElicitationReplyHelper.composerPlaceholder(state),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                )
-            },
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-                disabledContainerColor = Color.Transparent,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                disabledIndicatorColor = Color.Transparent,
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .onFocusChanged { onComposerFocusChanged(it.hasFocus) }
-                .nudgeAnchor(NudgeId.FILE_MENTIONS)
-                .nudgeAnchor(NudgeId.SLASH_COMMANDS)
-                .onPreviewKeyEvent { ev ->
-                    handleComposerKeyEvent(
-                        ev = ev,
-                        state = state,
-                        promptInput = promptInput,
-                        historyNav = historyNav,
-                        onSend = onSend,
-                        onEditQueued = onEditQueued,
-                        onReplaceDraft = onDraftChange,
-                    )
-                },
-        )
     }
 }

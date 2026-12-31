@@ -2,6 +2,11 @@
 import { rpcCall } from '@rs/api';
 import { renderPendingAttachments, restoreFailedComposerDraft } from '@rs/attachments';
 import { executeLocalSlashCommand, parseLocalSlashCommand } from '@rs/commands';
+import {
+  bindComposerMarkdown,
+  handleComposerMarkdownKeydown,
+  syncComposerMarkdownOverlay,
+} from '@rs/composer_markdown';
 import { handleComposerArrowKey, resetComposerHistoryNav } from '@rs/composer_wrap';
 import { $, getErrorMessage, isRecord } from '@rs/dom';
 import { syncExternalCliBanner } from '@rs/external_cli_banner';
@@ -48,6 +53,7 @@ let composerEventsBound = false;
 
 function clearComposerInput(input: HTMLTextAreaElement, clearAttachments: boolean): void {
   input.value = '';
+  syncComposerMarkdownOverlay(input);
   if (globalThis.matchMedia?.('(max-width: 768px)').matches) input.blur();
   if (clearAttachments) {
     state.pendingImages = [];
@@ -319,7 +325,9 @@ export function bindComposerEvents(): void {
   let shiftHeld = false;
   const inputEl = $<HTMLTextAreaElement>('rs-prompt-input');
   if (inputEl) {
+    bindComposerMarkdown(inputEl);
     inputEl.addEventListener('input', () => {
+      syncComposerMarkdownOverlay(inputEl);
       if (inputEl.value.trim().length > 0) appHooks.hideActiveNudge();
       plan.saveCurrentDraft();
       resetComposerHistoryNav();
@@ -349,6 +357,7 @@ export function bindComposerEvents(): void {
           return mentions.hideAutocompletePopup(popup);
         }
       }
+      if (handleComposerMarkdownKeydown(e, inputEl)) return;
       if (handleComposerArrowKey(e, inputEl)) return;
       const sendKey = (prefs.enterToSend && !e.shiftKey) ||
         (!prefs.enterToSend && (e.ctrlKey || e.metaKey));

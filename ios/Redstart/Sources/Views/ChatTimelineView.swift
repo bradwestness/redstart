@@ -404,10 +404,7 @@ struct ChatTimelineView: View {
         case .userMessage:
             HStack {
                 Spacer(minLength: 44)
-                Text(item.text)
-                    .font(RedstartTypography.userBubbleFont(size: store.chatTextSize))
-                    .foregroundStyle(palette.primaryText)
-                    .textSelection(.enabled)
+                userMessageBubbleContent(item.text)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(palette.tonalFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -440,6 +437,38 @@ struct ChatTimelineView: View {
                 .foregroundStyle(palette.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func userMessageBubbleContent(_ text: String) -> some View {
+        if ComposerMarkdownFormatter.hasBlockMarkdownSyntax(text) {
+            MarkdownBlocksView(
+                rawMarkdown: text,
+                isStreaming: false,
+                fontFamily: store.chatFontFamily,
+                textSize: store.chatTextSize,
+                palette: palette,
+                hostBaseUrl: store.activeHost?.baseUrl,
+                authToken: store.activeToken,
+                diagramCacheEpoch: store.diagramCacheEpoch
+            )
+        } else if ComposerMarkdownFormatter.hasMarkdownSyntax(text),
+                  let attributed = ComposerMarkdownFormatter.renderInlineUserMarkdown(
+                      text,
+                      palette: palette,
+                      textSize: store.chatTextSize
+                  )
+        {
+            Text(attributed)
+                .font(RedstartTypography.userBubbleFont(size: store.chatTextSize))
+                .foregroundStyle(palette.primaryText)
+                .textSelection(.enabled)
+        } else {
+            Text(text)
+                .font(RedstartTypography.userBubbleFont(size: store.chatTextSize))
+                .foregroundStyle(palette.primaryText)
+                .textSelection(.enabled)
         }
     }
 }

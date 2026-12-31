@@ -43,6 +43,7 @@ const TS_MODULES: &[(&str, &str)] = ts_modules![
     "code_viewer",
     "commands",
     "composer",
+    "composer_markdown",
     "composer_wrap",
     "config_popover",
     "dir_browser",
