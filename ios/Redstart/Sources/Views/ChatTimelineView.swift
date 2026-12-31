@@ -107,22 +107,10 @@ struct ChatTimelineView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: store.reconnectBanner)
 
-            if let changes = store.turnChangesSummary {
-                HStack {
-                    TurnChangesPillButton(summary: changes, palette: palette) {
-                        store.activeUtilitySheet = .workspaceInspector
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(palette.canvas)
-            }
-
             ComposerDockView(store: store)
         }
-        .task(id: "\(store.connectionEpoch):\(store.activeCwd):\(store.isGenerating)") {
-            if !store.isGenerating {
+        .task(id: "\(store.connectionEpoch):\(store.isConnected):\(store.activeSessionId ?? ""):\(store.activeCwd):\(store.isLoadingSession):\(store.isGenerating)") {
+            if store.isConnected && !store.isGenerating && !store.isLoadingSession {
                 await store.refreshTurnChangesSummary()
             }
         }
@@ -164,34 +152,19 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("Needs Attention")
 
                 Button {
-                    store.activeUtilitySheet = .agentHub
+                    store.activeUtilitySheet = .workspaceInspector
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                        if store.fleetBadges.agentHubActiveCount > 0 {
-                            Text("\(store.fleetBadges.agentHubActiveCount)")
-                                .font(.caption2.monospacedDigit().weight(.bold))
-                                .foregroundStyle(palette.okText)
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "folder")
+                        if store.turnChangesSummary != nil {
+                            Circle()
+                                .fill(palette.primary)
+                                .frame(width: 6, height: 6)
+                                .offset(x: 3, y: -2)
                         }
                     }
                 }
-                .accessibilityLabel("Agent Hub")
-
-                Button {
-                    store.activeUtilitySheet = .usageAndQuota
-                } label: {
-                    if let pct = store.usageState.contextPercent {
-                        Text("\(pct)%")
-                            .font(.caption2.monospaced().weight(.semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(palette.tonalFill, in: Capsule())
-                            .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
-                    } else {
-                        Image(systemName: "gauge.with.needle")
-                    }
-                }
-                .accessibilityLabel("Context and Account Quota")
+                .accessibilityLabel("Workspace and Git Inspector")
 
                 Button {
                     store.enterHandsFreeMode()
@@ -201,13 +174,6 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("Hands-Free Voice Cockpit")
 
                 Button {
-                    store.activeUtilitySheet = .workspaceInspector
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .accessibilityLabel("Workspace and Git Inspector")
-
-                Button {
                     store.showNewSessionSheet = true
                 } label: {
                     Image(systemName: "square.and.pencil")
@@ -215,6 +181,25 @@ struct ChatTimelineView: View {
                 .accessibilityLabel("New Session")
 
                 Menu {
+                    Button {
+                        store.activeUtilitySheet = .agentHub
+                    } label: {
+                        let active = store.fleetBadges.agentHubActiveCount
+                        Label(
+                            active > 0 ? "Agent Hub (\(active) active)" : "Agent Hub",
+                            systemImage: "point.3.connected.trianglepath.dotted"
+                        )
+                    }
+
+                    Button {
+                        store.activeUtilitySheet = .usageAndQuota
+                    } label: {
+                        let pctLabel = store.usageState.contextPercent.map { " (\($0)%)" } ?? ""
+                        Label("Context & Telemetry\(pctLabel)", systemImage: "chart.bar.xaxis")
+                    }
+
+                    Divider()
+
                     Button {
                         store.activeUtilitySheet = .sessionHandoff
                     } label: {
@@ -231,16 +216,11 @@ struct ChatTimelineView: View {
                     Button {
                         store.activeUtilitySheet = .fleetPowerTools
                     } label: {
-                        Label("Fleet Power Tools", systemImage: "paperplane.circle")
-                    }
-
-                    Button {
-                        store.activeUtilitySheet = .usageAndQuota
-                    } label: {
-                        Label("Turn Telemetry & Quota", systemImage: "chart.bar.xaxis")
+                        Label("Host Tools", systemImage: "paperplane.circle")
                     }
 
                     if !store.timeline.isEmpty {
+                        Divider()
                         ShareLink(item: store.exportCurrentTranscriptMarkdown()) {
                             Label("Export Transcript (Markdown)", systemImage: "square.and.arrow.up")
                         }

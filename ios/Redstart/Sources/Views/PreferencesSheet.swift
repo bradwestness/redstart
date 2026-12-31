@@ -58,6 +58,7 @@ struct PreferencesSheet: View {
                 } footer: {
                     Text("Sending mode and auto-archive settings sync automatically across Web, Android, iOS, and peer hosts.")
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section("Display") {
                     Picker("Theme", selection: $store.themePreference) {
@@ -76,6 +77,7 @@ struct PreferencesSheet: View {
                         }
                     }
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section("Alerts") {
                     Toggle(
@@ -105,6 +107,7 @@ struct PreferencesSheet: View {
                         }
                     }
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section {
                     Toggle("Spoken Agent Replies", isOn: $store.spokenRepliesEnabled)
@@ -143,6 +146,7 @@ struct PreferencesSheet: View {
                 } footer: {
                     Text("Concise mode appends a brief, speakable response directive to new sessions. Direct Audio Clip Recording attaches recorded audio directly to multimodal agents instead of speech-to-text.")
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section("About") {
                     HStack {
@@ -159,7 +163,11 @@ struct PreferencesSheet: View {
                         Link("GitHub Repository", destination: repoUrl)
                     }
                 }
+                .listRowBackground(palette.elevatedSurface)
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.primary)
             .navigationTitle("Preferences")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

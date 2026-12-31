@@ -47,49 +47,21 @@ struct WorkspaceInspectorSheet: View {
                         Spacer()
                     }
 
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                        spacing: 8
-                    ) {
-                        Button {
-                            store.activeUtilitySheet = .privateShell
-                        } label: {
-                            Label("Private Shell", systemImage: "terminal")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            quickActionPill("Shell", systemImage: "terminal") {
+                                store.activeUtilitySheet = .privateShell
+                            }
+                            quickActionPill("Browser", systemImage: "globe") {
+                                store.activeUtilitySheet = .virtualBrowser
+                            }
+                            quickActionPill("Panels", systemImage: "rectangle.3.group") {
+                                store.activeUtilitySheet = .dynamicPanels
+                            }
+                            quickActionPill("Schedules", systemImage: "calendar.badge.clock") {
+                                store.activeUtilitySheet = .schedules
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            store.activeUtilitySheet = .virtualBrowser
-                        } label: {
-                            Label("Virtual Browser", systemImage: "globe")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            store.activeUtilitySheet = .dynamicPanels
-                        } label: {
-                            Label("Panels", systemImage: "rectangle.3.group")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            store.activeUtilitySheet = .schedules
-                        } label: {
-                            Label("Schedules", systemImage: "calendar.badge.clock")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -166,5 +138,21 @@ struct WorkspaceInspectorSheet: View {
                 cwd: effectiveCwd
             )
         }
+    }
+
+    private func quickActionPill(
+        _ title: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.primary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.tonalFill, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

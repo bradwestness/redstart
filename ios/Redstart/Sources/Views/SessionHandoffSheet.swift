@@ -46,11 +46,12 @@ struct SessionHandoffSheet: View {
                             .font(.caption.monospaced())
                             .foregroundStyle(palette.secondaryText)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.head)
                     }
                 } header: {
                     Text("Source Session")
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section {
                     if isLoadingAgents && agents.isEmpty {
@@ -77,7 +78,11 @@ struct SessionHandoffSheet: View {
                 } footer: {
                     Text("Preserves uncommitted working-tree edits in place and seeds the target agent with recent transcript context and git diff summary.")
                 }
+                .listRowBackground(palette.elevatedSurface)
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.primary)
             .navigationTitle("Hand Off Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

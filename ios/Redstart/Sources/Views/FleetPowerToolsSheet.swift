@@ -90,7 +90,7 @@ struct FleetPowerToolsSheet: View {
                 }
             }
             .background(palette.canvas)
-            .navigationTitle("Fleet Power Tools")
+            .navigationTitle("Host Tools")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -158,20 +158,35 @@ struct FleetPowerToolsSheet: View {
 
     private var teleportTabView: some View {
         Form {
-            Section("Source Workspace") {
-                LabeledContent("Directory") {
-                    Text(effectiveCwd)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-                if let branch = targets?.branch {
-                    LabeledContent("Branch") {
-                        Text(targets?.isDirty == true ? "\(branch) (dirty)" : branch)
+                Section("Source Workspace") {
+                    HStack {
+                        Text("Directory")
+                        Spacer(minLength: 12)
+                        Text(effectiveCwd)
                             .font(.caption.monospaced())
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    if let branch = targets?.branch {
+                        HStack {
+                            Text("Branch")
+                            Spacer()
+                            Text(branch)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(palette.primaryText)
+                            if targets?.isDirty == true {
+                                Text("dirty")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(palette.warnText)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(palette.warnText.opacity(0.14), in: Capsule())
+                            }
+                        }
                     }
                 }
-            }
+                .listRowBackground(palette.elevatedSurface)
 
             Section {
                 if siblingHosts.isEmpty {
@@ -214,6 +229,7 @@ struct FleetPowerToolsSheet: View {
             } footer: {
                 Text("Packs commits and uncommitted changes into a direct Git bundle over your tailnet without pushing to a remote forge.")
             }
+            .listRowBackground(palette.elevatedSurface)
 
             if let res = lastTeleport {
                 Section("Last Teleport") {
@@ -235,8 +251,12 @@ struct FleetPowerToolsSheet: View {
                         }
                     }
                 }
+                .listRowBackground(palette.elevatedSurface)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+        .tint(palette.primary)
     }
 
     private func loadAll() async {

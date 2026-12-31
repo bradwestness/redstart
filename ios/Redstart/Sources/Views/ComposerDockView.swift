@@ -47,7 +47,11 @@ struct ComposerDockView: View {
                 Task { await toggleAudioClipRecording() }
             }
 
-            if !store.configOptions.isEmpty || !store.slashCommands.isEmpty {
+            if !store.configOptions.isEmpty
+                || !store.slashCommands.isEmpty
+                || store.turnChangesSummary != nil
+                || store.usageState.contextPercent != nil
+            {
                 controlsRail
             }
 
@@ -289,6 +293,31 @@ struct ComposerDockView: View {
     private var controlsRail: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                if let changes = store.turnChangesSummary {
+                    TurnChangesPillButton(summary: changes, palette: palette) {
+                        store.activeUtilitySheet = .workspaceInspector
+                    }
+                }
+
+                if let pct = store.usageState.contextPercent {
+                    Button {
+                        store.activeUtilitySheet = .usageAndQuota
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "gauge.with.needle")
+                                .font(.system(size: 10))
+                            Text("\(pct)%")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(palette.tonalFill, in: Capsule())
+                        .foregroundStyle(pct >= 90 ? palette.errText : palette.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Context usage \(pct) percent")
+                }
+
                 if !store.slashCommands.isEmpty {
                     Menu {
                         ForEach(store.slashCommands, id: \.name) { cmd in
