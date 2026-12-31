@@ -97,6 +97,8 @@ struct RootNavigationView: View {
                 DynamicPanelsSheet(store: store)
             case .schedules:
                 SchedulesSheet(store: store)
+            case .mcpHub:
+                McpHubSheet(store: store)
             case .sessionHandoff:
                 SessionHandoffSheet(store: store)
             case .preferences:
