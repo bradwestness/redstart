@@ -3,9 +3,17 @@ import { isRecord } from '@rs/dom';
 import { hasDroppedUnresolvedInteractive } from '@rs/interactive_state';
 import { hasSharedOrEmbeddedMedia } from '@rs/shared_media';
 import { extractPlanStepsFromObj, isChecklistToolTitle } from '@rs/plan';
+import {
+  type AnchoredDivider,
+  type AnchoredEphemerals,
+  type AnchoredSubagent,
+  extractAnchoredEphemerals as extractAnchoredEphemeralsInner,
+  findMatchingSubagentToolIndex,
+  reinsertAnchoredDividers as reinsertAnchoredDividersInner,
+  reinsertAnchoredSubagents as reinsertAnchoredSubagentsInner,
+} from '@rs/snapshot_subagents';
 import type {
   AgentTimelineItem,
-  DividerTimelineItem,
   SubagentTimelineItem,
   TimelineItem,
   ToolTimelineItem,
@@ -41,15 +49,7 @@ export interface KmpMatchResult {
   lps: Int32Array | null;
 }
 
-export interface AnchoredDivider {
-  item: DividerTimelineItem;
-  beforeCount: number;
-}
-
-export interface AnchoredEphemerals {
-  dividers: AnchoredDivider[];
-  others: TimelineItem[];
-}
+export type { AnchoredDivider, AnchoredEphemerals, AnchoredSubagent };
 
 export const MIN_CHUNK_OVERLAP_CHARS = 3;
 export const MIN_FALLBACK_OVERLAP_CHARS = 4;
@@ -290,7 +290,7 @@ export function appendLiveDeltaItems(
       if (existing) {
         Object.assign(existing, { ...d });
       } else {
-        const toolIdx = out.findIndex((i) => i.type === 'tool' && i.toolCallId === d.subagentId);
+        const toolIdx = findMatchingSubagentToolIndex(out, d.subagentId, d.role);
         if (toolIdx >= 0) out.splice(toolIdx, 1, { ...d });
         else out.push({ ...d });
       }
@@ -410,50 +410,21 @@ export function isNonCanonicalTimelineItem(it: TimelineItem | null | undefined):
 export function extractAnchoredEphemerals(
   items: readonly TimelineItem[] | null | undefined,
 ): AnchoredEphemerals {
-  const dividers: AnchoredDivider[] = [];
-  const others: TimelineItem[] = [];
-  let canonicalCount = 0;
-  for (const it of Array.isArray(items) ? items : []) {
-    if (!it) continue;
-    if (it.type === 'divider') {
-      dividers.push({ item: { ...it }, beforeCount: canonicalCount });
-    } else if (
-      it.type === 'subagent' || it.type === 'shared_media' ||
-      (it.type === 'auth_required' && !it.resolved)
-    ) {
-      others.push({ ...it });
-      if (!isNonCanonicalTimelineItem(it)) canonicalCount += 1;
-    } else if (!isNonCanonicalTimelineItem(it)) {
-      canonicalCount += 1;
-    }
-  }
-  return { dividers, others };
+  return extractAnchoredEphemeralsInner(items, isNonCanonicalTimelineItem);
+}
+
+export function reinsertAnchoredSubagents(
+  items: readonly TimelineItem[],
+  anchoredSubagents: readonly AnchoredSubagent[] | null | undefined,
+): TimelineItem[] {
+  return reinsertAnchoredSubagentsInner(items, anchoredSubagents, isNonCanonicalTimelineItem);
 }
 
 export function reinsertAnchoredDividers(
   items: readonly TimelineItem[],
   anchoredDividers: readonly AnchoredDivider[] | null | undefined,
 ): TimelineItem[] {
-  if (!Array.isArray(anchoredDividers) || !anchoredDividers.length) return items.slice();
-  const out = items.slice();
-  const sorted = anchoredDividers.slice().sort((a, b) => a.beforeCount - b.beforeCount);
-  for (const entry of sorted) {
-    let seen = 0;
-    let insertAt = out.length;
-    for (let i = 0; i < out.length; i += 1) {
-      if (seen >= entry.beforeCount) {
-        insertAt = i;
-        break;
-      }
-      if (!isNonCanonicalTimelineItem(out[i])) seen += 1;
-    }
-    const prev = insertAt > 0 ? out[insertAt - 1] : null;
-    const next = insertAt < out.length ? out[insertAt] : null;
-    const dupPrev = prev?.type === 'divider' && prev.label === entry.item.label;
-    const dupNext = next?.type === 'divider' && next.label === entry.item.label;
-    if (!dupPrev && !dupNext) out.splice(insertAt, 0, { ...entry.item });
-  }
-  return out;
+  return reinsertAnchoredDividersInner(items, anchoredDividers, isNonCanonicalTimelineItem);
 }
 
 export function shouldApplySilentSnapshotItems(

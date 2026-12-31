@@ -53,8 +53,8 @@ object SessionHistoryReconciler {
     }
 
     private fun itemMatchKey(item: TimelineItem): String = when (item) {
-        is TimelineItem.Tool -> if (item.toolCallId.isNotBlank()) "tool:${item.toolCallId}" else ""
-        is TimelineItem.Subagent -> if (item.subagentId.isNotBlank()) "subagent:${item.subagentId}" else ""
+        is TimelineItem.Tool -> if (item.toolCallId.isNotBlank()) "call:${item.toolCallId}" else ""
+        is TimelineItem.Subagent -> if (item.subagentId.isNotBlank()) "call:${item.subagentId}" else ""
         is TimelineItem.Elicitation -> "elicitation:${item.requestIdJson}"
         is TimelineItem.Permission -> "perm:${item.rawRequestIdJson}"
         is TimelineItem.SystemDivider -> "divider:${item.label}"
@@ -99,31 +99,45 @@ object SessionHistoryReconciler {
         )
     }
 
-    private fun mergeTailItems(
-        base: List<TimelineItem>,
+    private fun callIdOf(item: TimelineItem): String? = when (item) {
+        is TimelineItem.Tool -> item.toolCallId.takeIf { it.isNotBlank() }
+        is TimelineItem.Subagent -> item.subagentId.takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    private fun mergeToolInPlace(
+        cur: TimelineItem.Tool,
+        extraTools: Map<String, TimelineItem.Tool>,
+        extraSubagents: Map<String, TimelineItem.Subagent>,
+    ): TimelineItem {
+        extraSubagents[cur.toolCallId]?.let { return it }
+        val p = extraTools[cur.toolCallId] ?: return cur
+        val nextStatus = if (!isTerminalToolStatus(cur.status) && isTerminalToolStatus(p.status)) p.status else cur.status
+        val nextDetail = if (cur.detail.isNullOrBlank() || (p.detail != null && p.detail.length > cur.detail.length)) {
+            p.detail ?: cur.detail
+        } else {
+            cur.detail
+        }
+        return if (nextStatus != cur.status || nextDetail != cur.detail) {
+            cur.copy(status = nextStatus, detail = nextDetail)
+        } else {
+            cur
+        }
+    }
+
+    private fun enrichExistingItemsInPlace(
+        out: MutableList<TimelineItem>,
         extra: List<TimelineItem>,
-    ): MutableList<TimelineItem> {
-        if (extra.isEmpty()) return base.toMutableList()
-        if (base.isEmpty()) return extra.toMutableList()
-        val out = base.toMutableList()
-        val existingToolIds = HashSet<String>()
+        existingCallIds: MutableSet<String>,
+    ) {
         val extraTools = extra.filterIsInstance<TimelineItem.Tool>().associateBy { it.toolCallId }
+        val extraSubagents = extra.filterIsInstance<TimelineItem.Subagent>().associateBy { it.subagentId }
         val extraChatsById = extra.filterIsInstance<TimelineItem.Chat>().associateBy { it.id }
         for (i in out.indices) {
-            when (val cur = out[i]) {
-                is TimelineItem.Tool -> {
-                    existingToolIds.add(cur.toolCallId)
-                    val p = extraTools[cur.toolCallId] ?: continue
-                    val nextStatus = if (!isTerminalToolStatus(cur.status) && isTerminalToolStatus(p.status)) p.status else cur.status
-                    val nextDetail = if (cur.detail.isNullOrBlank() || (p.detail != null && p.detail.length > cur.detail.length)) {
-                        p.detail ?: cur.detail
-                    } else {
-                        cur.detail
-                    }
-                    if (nextStatus != cur.status || nextDetail != cur.detail) {
-                        out[i] = cur.copy(status = nextStatus, detail = nextDetail)
-                    }
-                }
+            val cur = out[i]
+            callIdOf(cur)?.let { existingCallIds.add(it) }
+            when (cur) {
+                is TimelineItem.Tool -> out[i] = mergeToolInPlace(cur, extraTools, extraSubagents)
                 is TimelineItem.Chat -> {
                     val sameId = extraChatsById[cur.id]
                     if (sameId != null && sameId.sender == cur.sender) {
@@ -133,6 +147,17 @@ object SessionHistoryReconciler {
                 else -> Unit
             }
         }
+    }
+
+    private fun mergeTailItems(
+        base: List<TimelineItem>,
+        extra: List<TimelineItem>,
+    ): MutableList<TimelineItem> {
+        if (extra.isEmpty()) return base.toMutableList()
+        if (base.isEmpty()) return extra.toMutableList()
+        val out = base.toMutableList()
+        val existingCallIds = HashSet<String>()
+        enrichExistingItemsInPlace(out, extra, existingCallIds)
         UserAttachmentsReconcile.enrichReplayedUserAttachments(out, extra)
         val tailStart = (out.size - 6).coerceAtLeast(0)
         var anchorBaseIdx = -1
@@ -157,11 +182,12 @@ object SessionHistoryReconciler {
         }
         val existingIds = out.mapTo(HashSet()) { it.id }
         for (p in toAppend) {
-            if (p is TimelineItem.Tool && p.toolCallId in existingToolIds) continue
+            val callId = callIdOf(p)
+            if (callId != null && callId in existingCallIds) continue
             if (p.id in existingIds) continue
             out.add(p)
             existingIds.add(p.id)
-            if (p is TimelineItem.Tool) existingToolIds.add(p.toolCallId)
+            if (callId != null) existingCallIds.add(callId)
         }
         return out
     }
