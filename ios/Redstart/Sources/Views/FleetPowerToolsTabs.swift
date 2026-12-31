@@ -48,7 +48,7 @@ struct FleetMatrixTabView: View {
                         .disabled(!host.online)
                     }
                 } else if isLoading {
-                    ProgressView("Probing fleet hosts…")
+                    ProgressView("Probing hosts…")
                 } else {
                     Text("No matrix targets available.")
                         .font(.caption)
@@ -197,7 +197,7 @@ struct FleetPendingOpsTabView: View {
     var body: some View {
         if pendingOps.isEmpty {
             ContentUnavailableView(
-                "No Pending Fleet Ops",
+                "No Pending Host Ops",
                 systemImage: "checkmark.shield",
                 description: Text("Agent approval prompts for homelab commands, matrix builds, and phone input appear here.")
             )

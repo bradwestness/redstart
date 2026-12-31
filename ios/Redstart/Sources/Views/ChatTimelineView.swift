@@ -216,7 +216,7 @@ struct ChatTimelineView: View {
                     Button {
                         store.activeUtilitySheet = .fleetPowerTools
                     } label: {
-                        Label("Fleet Power Tools", systemImage: "paperplane.circle")
+                        Label("Host Tools", systemImage: "paperplane.circle")
                     }
 
                     if !store.timeline.isEmpty {

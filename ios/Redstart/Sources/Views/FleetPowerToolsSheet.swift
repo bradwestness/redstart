@@ -90,7 +90,7 @@ struct FleetPowerToolsSheet: View {
                 }
             }
             .background(palette.canvas)
-            .navigationTitle("Fleet Power Tools")
+            .navigationTitle("Host Tools")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

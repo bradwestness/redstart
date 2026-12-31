@@ -102,7 +102,7 @@ struct McpHubSheet: View {
                         }
                         Toggle("Attach to New Sessions by Default", isOn: $draftAttachDefault)
                         if hasMeshPeers {
-                            Toggle("Share With Tailnet Fleet", isOn: $draftShareWithFleet)
+                            Toggle("Share Across Hosts", isOn: $draftShareWithFleet)
                         }
                         HStack {
                             Button("Cancel", role: .cancel) { resetAddForm() }

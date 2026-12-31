@@ -139,7 +139,7 @@ struct AttentionInboxSheet: View {
                 systemImage: "bell.slash",
                 description: Text(
                     scope == .all
-                        ? "No pending approvals, questions, or unread turns across your fleet."
+                        ? "No pending approvals, questions, or unread turns across your hosts."
                         : "No pending approvals, questions, or unread turns on this host."
                 )
             )

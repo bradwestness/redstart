@@ -145,7 +145,7 @@ struct FleetHealthSheet: View {
                 Button {
                     store.activeUtilitySheet = .fleetPowerTools
                 } label: {
-                    Label("Power Tools", systemImage: "paperplane.circle")
+                    Label("Host Tools", systemImage: "paperplane.circle")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
