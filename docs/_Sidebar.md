@@ -3,8 +3,14 @@
 - [[Home]]
 - [[Getting Started|Getting-Started]]
 - [[Redstart Server|Redstart-Server]]
+- [[Smart Speakers & Voice|Smart-Speakers]]
 - [[Android App|Android-App]]
 - [[Architecture|Architecture]]
+
+### Release Guides
+
+- [[App Store Release|App-Store-Release]]
+- [[Play Store Release|Play-Store-Release]]
 
 ---
 
