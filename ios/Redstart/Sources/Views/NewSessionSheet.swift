@@ -235,6 +235,9 @@ struct NewSessionSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.primary)
             .overlay {
                 if isLoading && targets == nil {
                     ProgressView("Loading hosts & repositories…")

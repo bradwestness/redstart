@@ -55,6 +55,7 @@ struct FleetMatrixTabView: View {
                         .foregroundStyle(palette.secondaryText)
                 }
             }
+            .listRowBackground(palette.elevatedSurface)
 
             Section("Command") {
                 if let presets = targets?.presets, !presets.isEmpty {
@@ -94,6 +95,7 @@ struct FleetMatrixTabView: View {
                         || command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }
+            .listRowBackground(palette.elevatedSurface)
 
             if !matrixRuns.isEmpty {
                 Section("Recent Runs") {
@@ -112,8 +114,12 @@ struct FleetMatrixTabView: View {
                         .padding(.vertical, 4)
                     }
                 }
+                .listRowBackground(palette.elevatedSurface)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.canvas)
+        .tint(palette.primary)
     }
 
     private func legRow(_ leg: MatrixLegResultItem) -> some View {
@@ -199,9 +205,13 @@ struct FleetPendingOpsTabView: View {
             List {
                 ForEach(pendingOps) { op in
                     opCard(op)
+                        .listRowBackground(palette.elevatedSurface)
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.primary)
         }
     }
 

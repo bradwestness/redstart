@@ -47,9 +47,20 @@ struct McpHubSheet: View {
                                 .foregroundStyle(palette.secondaryText)
                         }
                     } else if servers.isEmpty {
-                        Text("No managed MCP servers configured on this host yet. Add an HTTP or stdio MCP server below to share it across all ACP agents.")
-                            .font(.footnote)
-                            .foregroundStyle(palette.secondaryText)
+                        VStack(spacing: 10) {
+                            Image(systemName: "puzzlepiece.extension")
+                                .font(.title2)
+                                .foregroundStyle(palette.primary)
+                            Text("No Managed MCP Servers")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.primaryText)
+                            Text("Add an HTTP or stdio MCP server to share tools across all ACP agents on this host.")
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(servers) { server in
                             serverRow(server)
@@ -58,6 +69,7 @@ struct McpHubSheet: View {
                 } header: {
                     Text("Managed MCP Servers")
                 }
+                .listRowBackground(palette.elevatedSurface)
 
                 Section {
                     if showAddForm {
@@ -112,7 +124,11 @@ struct McpHubSheet: View {
                 } header: {
                     Text("Add Server")
                 }
+                .listRowBackground(palette.elevatedSurface)
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas)
+            .tint(palette.primary)
             .navigationTitle("MCP Hub")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

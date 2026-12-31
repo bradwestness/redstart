@@ -34,14 +34,22 @@ struct WorkspaceLspDiagnosticsTab: View {
                     description: Text(errorMessage)
                 )
             } else if snapshot?.available == false {
-                ContentUnavailableView(
-                    "No Language Server Active",
-                    systemImage: "chevron.left.forwardslash.chevron.right",
-                    description: Text(
-                        status?.detectedLanguage.map { "Detected \($0), but no matching LSP binary was found on the host." }
-                            ?? "Open a supported workspace (Rust, TypeScript, Python, Go, Kotlin, C/C++, or Terrane) to inspect diagnostics."
+                if let server = status?.availableServer, !server.isEmpty {
+                    ContentUnavailableView(
+                        "Language Server Ready",
+                        systemImage: "checkmark.circle",
+                        description: Text("\(server) is available for \(status?.detectedLanguage ?? "this workspace"). Open a source file or tap Refresh to collect diagnostics.")
                     )
-                )
+                } else {
+                    ContentUnavailableView(
+                        "No Language Server Active",
+                        systemImage: "chevron.left.forwardslash.chevron.right",
+                        description: Text(
+                            status?.detectedLanguage.map { "Detected \($0), but no matching LSP binary was found on the host." }
+                                ?? "Open a supported workspace (Rust, TypeScript, Python, Go, Kotlin, C/C++, or Terrane) to inspect diagnostics."
+                        )
+                    )
+                }
             } else if filteredItems.isEmpty {
                 ContentUnavailableView(
                     "Clean Diagnostics",
