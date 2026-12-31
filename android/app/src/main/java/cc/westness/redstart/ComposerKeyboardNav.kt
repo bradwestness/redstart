@@ -74,6 +74,7 @@ private fun sentUserPrompts(items: List<TimelineItem>): List<String> =
         .filter { (it.sender.equals("You", ignoreCase = true) || it.sender.equals("user", ignoreCase = true)) && it.body.isNotBlank() }
         .map { it.body }
 
+@Suppress("LongParameterList")
 internal fun handleComposerKeyEvent(
     ev: KeyEvent,
     state: RedstartUiState,
@@ -82,8 +83,14 @@ internal fun handleComposerKeyEvent(
     onSend: () -> Unit,
     onEditQueued: (String) -> Unit,
     onReplaceDraft: (String) -> Unit,
+    onMarkdownAction: ((ComposerMarkdownAction) -> Unit)? = null,
 ): Boolean {
     if (ev.type != KeyEventType.KeyDown) return false
+    val mdAction = if (onMarkdownAction != null) ComposerMarkdownFormatter.resolveShortcut(ev) else null
+    if (mdAction != null && onMarkdownAction != null) {
+        onMarkdownAction(mdAction)
+        return true
+    }
     if (state.enterToSendEnabled && !ev.isShiftPressed && (ev.key == Key.Enter || ev.key == Key.NumPadEnter)) {
         historyNav.reset()
         onSend()

@@ -12,6 +12,8 @@ struct ComposerDockView: View {
     @State private var showFileImporter = false
     @State private var activeImportCount = 0
     @State private var holdDictationActive = false
+    @State private var showMarkdownToolbar = false
+    @State private var showMarkdownPreview = false
 
     private var isLoadingAttachments: Bool { activeImportCount > 0 }
 
@@ -55,8 +57,24 @@ struct ComposerDockView: View {
                 controlsRail
             }
 
+            ComposerMarkdownSection(
+                showToolbar: showMarkdownToolbar,
+                showPreview: showMarkdownPreview,
+                rawMarkdown: store.composerText,
+                fontFamily: store.chatFontFamily,
+                textSize: store.chatTextSize,
+                palette: palette,
+                hostBaseUrl: store.activeHost?.baseUrl,
+                authToken: store.activeToken,
+                diagramCacheEpoch: store.diagramCacheEpoch,
+                onAction: applyMarkdownAction,
+                onTogglePreview: { showMarkdownPreview.toggle() }
+            )
+
             HStack(alignment: .bottom, spacing: 8) {
                 attachMenuButton
+
+                markdownToggleButton
 
                 TextField(
                     store.isGenerating ? "Queue or steer follow-up…" : "Message agent…",
@@ -129,6 +147,15 @@ struct ComposerDockView: View {
             }
             Divider()
             Button {
+                showMarkdownToolbar.toggle()
+                if !showMarkdownToolbar { showMarkdownPreview = false }
+            } label: {
+                Label(
+                    showMarkdownToolbar ? "Hide Markdown Toolbar" : "Markdown Formatting",
+                    systemImage: "textformat"
+                )
+            }
+            Button {
                 store.enterHandsFreeMode()
             } label: {
                 Label("Hands-Free Voice Cockpit", systemImage: "waveform.circle")
@@ -147,6 +174,25 @@ struct ComposerDockView: View {
         }
         .disabled(isLoadingAttachments || store.pendingAttachments.count >= AttachmentEncoder.maxAttachmentsPerPrompt)
         .accessibilityLabel("Attach photos or files")
+    }
+
+    private var markdownToggleButton: some View {
+        Button {
+            showMarkdownToolbar.toggle()
+            if !showMarkdownToolbar { showMarkdownPreview = false }
+        } label: {
+            Image(systemName: "textformat")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(showMarkdownToolbar ? palette.primary : palette.secondaryText)
+                .frame(width: 26, height: 34)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showMarkdownToolbar ? "Hide Markdown toolbar" : "Markdown formatting")
+    }
+
+    private func applyMarkdownAction(_ action: ComposerMarkdownAction) {
+        let result = ComposerMarkdownFormatter.apply(action, to: store.composerText)
+        store.composerText = result.text
     }
 
     private var voiceButton: some View {
