@@ -15,7 +15,7 @@ This guide covers signing, archiving, uploading to **TestFlight**, and submittin
 3. **Create the App Store Connect record:**
    - Sign in at [appstoreconnect.apple.com](https://appstoreconnect.apple.com) → **Apps → `+` → New App**.
    - **Platforms:** iOS (universal builds include iPadOS automatically)
-   - **Name:** `Redstart`
+   - **Name:** `Redstart Client` *(App Store display name; `Redstart` on home screen via `CFBundleDisplayName`)*
    - **Primary Language:** English (U.S.)
    - **Bundle ID:** `cc.westness.redstart`
    - **SKU:** `cc.westness.redstart`
@@ -96,7 +96,7 @@ All screenshots in `assets/app-store/` are pre-flattened 8-bit opaque RGB PNGs (
 
 ## 4. App Store Listing Copy
 
-- **App Name:** `Redstart`
+- **App Name:** `Redstart Client`
 - **Subtitle (30 chars max):** `Tailscale AI Coding Agents`
 - **Category:** Primary: **Developer Tools** · Secondary: **Productivity**
 - **Promotional Text:**
@@ -110,7 +110,7 @@ All screenshots in `assets/app-store/` are pre-flattened 8-bit opaque RGB PNGs (
   > - **Workspace & Git Inspector:** Browse repository files (with VS Code file nesting and `.gitattributes` awareness), inspect staged/unstaged diffs, stage/unstage, commit, switch branches, stash, sync, and view visual multi-branch commit history.
   > - **Hands-Free OLED Voice Cockpit:** Swipe up or tap for an eyes-free voice loop with on-device-preferred speech recognition, streaming spoken replies, and spoken tool-permission prompts.
   > - **End-to-End Encrypted Private Shell & Sandboxed Virtual Browser:** Open a live terminal or observe and take over an agent's sandboxed browser session directly from your device.
-  > - **Fleet Health, Agent Hub, Usage & Schedules:** Monitor host telemetry, manage active agents and approval prompts in the Needs Attention inbox, inspect account quotas, and edit recurring cron schedules.
+  > - **Host Health, Agent Hub, Usage & Schedules:** Monitor host telemetry, manage active agents and approval prompts in the Needs Attention inbox, inspect account quotas, and edit recurring cron schedules.
   > - **Privacy & Local-First Design:** Open-source (MIT), zero developer servers, zero analytics, and Keychain-backed host credentials.
   >
   > *Requires a self-hosted `redstart-server` running on your Linux, macOS, or Windows workstation (setup instructions at https://redstart.westness.cc).*

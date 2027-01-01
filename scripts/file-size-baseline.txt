@@ -5,8 +5,8 @@
 1937 crates/redstart-protocol/src/lib.rs
 1058 crates/redstart-server/src/agent.rs
 1380 crates/redstart-server/src/db.rs
-564 crates/redstart-server/src/homelab.rs
-1242 crates/redstart-server/src/mcp.rs
-655 crates/redstart-server/src/scheduler.rs
+418 crates/redstart-server/src/homelab.rs
+1215 crates/redstart-server/src/mcp.rs
+565 crates/redstart-server/src/scheduler.rs
 1675 crates/redstart-server/src/server.rs
 870 crates/redstart-server/src/workspace.rs
