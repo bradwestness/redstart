@@ -16,7 +16,8 @@ The name **Redstart** comes from the songbird known for its bright flame-orange 
 - **[[Getting Started|Getting-Started]]** — Install `redstart-server`, expose it over Tailscale Serve, open the Web UI or pair your phone via QR code, and build the mobile apps.
 - **[[Redstart Server|Redstart-Server]]** — CLI flags, environment variables, systemd service setup, endpoints, and using other ACP agents.
 - **[[Smart Speakers & Voice|Smart-Speakers]]** — Zero-cloud LAN Google Home / Cast speaker announcements, local TTS, Home Assistant Assist, Siri Shortcuts, and opt-in Alexa skill setup.
-- **[[Android App|Android-App]]** — Push-to-Talk, streaming TTS, TUI controls, session management, and local Android dev workflow.
+- **[[Android App|Android-App]]** — Push-to-Talk, Hands-Free Mode, streaming TTS, Composer Markdown, mobile IDE/Git/LSP tools, and local Android dev workflow.
+- **[[iOS & iPadOS App|iOS-App]]** — Native SwiftUI iPhone & iPad client, Hands-Free voice cockpit, Composer Markdown, Git/LSP inspector, Host Power Tools, and XcodeGen dev workflow.
 - **[[Architecture|Architecture]]** — Workspace crate layout, UniFFI bindings, ACP JSON-RPC lifecycle, and `initialize` caching.
 - **[[App Store Release|App-Store-Release]]** — Signing, archiving, TestFlight, and App Store Connect release guide for iOS & iPadOS.
 - **[[Play Store Release|Play-Store-Release]]** — Signed `.aab` builds, side-by-side dev installs, and Google Play Console release guide for Android.

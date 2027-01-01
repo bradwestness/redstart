@@ -111,7 +111,7 @@ private fun ConfirmForgetHostDialog(
                 "Removes this saved host, its stored token, and its offline cache from this device. " +
                     "Sessions on the host server itself are untouched."
             } else {
-                "Removes this trusted host from your fleet peer list."
+                "Removes this trusted host from your host list."
             }
             Text(detail)
         },

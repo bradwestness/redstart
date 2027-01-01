@@ -173,3 +173,48 @@ fn builds_viewing_session_lease_notifications() {
         serde_json::from_str(&build_viewing_session_notification(Some(&overlong))).expect("json");
     assert!(dropped["params"]["sessionId"].is_null());
 }
+
+#[test]
+fn mixed_0_12_and_1_0_semver_handshake_stays_compatible() {
+    let server_1_0 = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocolVersion": 1,
+            "_meta": {
+                "redstart": {
+                    "serverVersion": "1.0.0",
+                    "apiVersion": CURRENT_SERVER_API_VERSION,
+                    "minClientApiVersion": CURRENT_MIN_CLIENT_API_VERSION,
+                    "hostOs": "linux",
+                    "capabilities": ["version_handshake", "fleet", "future_additive_cap"]
+                }
+            }
+        }
+    });
+    let info = parse_server_handshake(&server_1_0.to_string());
+    let report =
+        evaluate_server_compatibility(&info, CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION);
+    assert_eq!(report.status, ServerCompatibilityStatus::Compatible);
+    assert!(!report.is_hard_incompatible());
+    assert_eq!(report.server_version.as_deref(), Some("1.0.0"));
+    assert!(
+        report
+            .capabilities
+            .iter()
+            .any(|c| c == "future_additive_cap")
+    );
+
+    let server_0_12 = json!({
+        "status": "ok",
+        "serverVersion": "0.12.1",
+        "apiVersion": 1,
+        "minClientApiVersion": 1,
+        "capabilities": ["version_handshake", "session_snapshot"]
+    });
+    let old_info = parse_healthz_handshake(&server_0_12.to_string()).expect("0.12.1 healthz");
+    let old_report =
+        evaluate_server_compatibility(&old_info, CLIENT_API_VERSION, CLIENT_MIN_SERVER_API_VERSION);
+    assert_eq!(old_report.status, ServerCompatibilityStatus::Compatible);
+    assert!(!old_report.is_hard_incompatible());
+}

@@ -81,7 +81,7 @@ internal fun FleetMatrixBottomSheet(
                     error = "Open a Git repository workspace to run a Cross-OS Verify Matrix."
                 }
             }
-            .onFailure { err -> error = err.message ?: "Failed loading fleet targets." }
+            .onFailure { err -> error = err.message ?: "Failed loading host targets." }
         loading = false
     }
 

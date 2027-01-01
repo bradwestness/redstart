@@ -181,7 +181,7 @@ export async function openTeleportDialog(opts: OpenTeleportOptions = {}): Promis
   targetHosts = [];
   selectedHostId = null;
   selectedAgentId = null;
-  setStatus('Loading fleet hosts…');
+  setStatus('Loading hosts…');
   const metaEl = $('rs-teleport-source-meta');
   if (metaEl) metaEl.textContent = currentOpts.cwd || 'No workspace selected';
   if (!dlg.open) dlg.showModal();
@@ -211,7 +211,7 @@ export async function openTeleportDialog(opts: OpenTeleportOptions = {}): Promis
     renderHostAndAgentChips();
   } catch (err) {
     if (gen !== dialogGeneration || !dlg.open) return;
-    setStatus(err instanceof Error ? err.message : 'Failed loading fleet hosts.', true);
+    setStatus(err instanceof Error ? err.message : 'Failed loading hosts.', true);
     renderHostAndAgentChips();
   }
 }

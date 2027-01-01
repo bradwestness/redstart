@@ -350,7 +350,7 @@ export async function openMatrixDialog(cwdOverride?: string | null): Promise<voi
   stopPolling();
   const openGen = pollGeneration;
   const cwd = (cwdOverride ?? state.cwd ?? '').trim();
-  setStatus('Loading fleet OS/arch targets…');
+  setStatus('Loading host OS/arch targets…');
   if (!dlg.open) dlg.showModal();
   renderMatrixRunResults();
   startPollingIfRunning();

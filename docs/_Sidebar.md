@@ -5,6 +5,7 @@
 - [[Redstart Server|Redstart-Server]]
 - [[Smart Speakers & Voice|Smart-Speakers]]
 - [[Android App|Android-App]]
+- [[iOS & iPadOS App|iOS-App]]
 - [[Architecture|Architecture]]
 
 ### Release Guides

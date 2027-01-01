@@ -390,3 +390,99 @@ async fn legacy_auto_vacuum_migration_persists_incremental_mode_across_pooled_co
     let _ = tokio::fs::remove_file(db_path.with_extension("db-wal")).await;
     let _ = tokio::fs::remove_file(db_path.with_extension("db-shm")).await;
 }
+
+#[tokio::test]
+async fn legacy_0_12_sqlite_schema_migrates_without_data_loss() {
+    let db_path = std::env::temp_dir().join(format!(
+        "redstart-legacy-schema-{}-{}.db",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = tokio::fs::remove_file(&db_path).await;
+
+    // Seed a minimal legacy pre-1.0 SQLite schema (before newer tables/columns existed).
+    {
+        let opts = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .expect("create legacy db");
+        sqlx::query(
+            "CREATE TABLE session_meta (
+                session_id TEXT PRIMARY KEY,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                title TEXT,
+                cwd TEXT,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create legacy session_meta");
+        sqlx::query(
+            "INSERT INTO session_meta (session_id, pinned, archived, title, cwd, updated_at)
+             VALUES ('s-legacy', 1, 0, 'Pre-1.0 Session', '/tmp/repo', 1700000000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy session_meta");
+        sqlx::query(
+            "CREATE TABLE client_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create legacy client_state");
+        sqlx::query(
+            "INSERT INTO client_state (key, value, updated_at)
+             VALUES ('theme', 'dark', 1700000000)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy client_state");
+        pool.close().await;
+    }
+
+    let db = ServerDb::open(&db_path).await.expect("migrate legacy db");
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM session_meta WHERE session_id = 's-legacy'")
+            .fetch_one(db.pool())
+            .await
+            .expect("read migrated session_meta");
+    assert_eq!(title.as_deref(), Some("Pre-1.0 Session"));
+
+    let pinned: i64 =
+        sqlx::query_scalar("SELECT pinned FROM session_meta WHERE session_id = 's-legacy'")
+            .fetch_one(db.pool())
+            .await
+            .expect("read migrated pinned");
+    assert_eq!(pinned, 1);
+
+    let theme: String = sqlx::query_scalar("SELECT value FROM client_state WHERE key = 'theme'")
+        .fetch_one(db.pool())
+        .await
+        .expect("read migrated client_state");
+    assert_eq!(theme, "dark");
+
+    // Verify post-migration tables exist and are queryable.
+    let events_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_events")
+        .fetch_one(db.pool())
+        .await
+        .expect("session_events table migrated");
+    assert_eq!(events_count, 0);
+
+    drop(db);
+    let _ = tokio::fs::remove_file(&db_path).await;
+    let _ = tokio::fs::remove_file(db_path.with_extension("db-wal")).await;
+    let _ = tokio::fs::remove_file(db_path.with_extension("db-shm")).await;
+}
