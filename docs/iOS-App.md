@@ -1,6 +1,6 @@
 # iOS & iPadOS App
 
-The iOS & iPadOS app (`cc.westness.redstart`, listed as **Redstart Client** on the App Store) is a native SwiftUI client targeting **iOS 18+** and **iPadOS 18+**, powered by the shared Rust `redstart-core` networking and ACP protocol library via Mozilla UniFFI (`RedstartCoreFFI.xcframework`).
+The iOS & iPadOS app (`cc.westness.redstart`, available on the **[Apple App Store as Redstart Client](https://apps.apple.com/us/app/redstart-client/id6853279548)**) is a native SwiftUI client targeting **iOS 18+** and **iPadOS 18+**, powered by the shared Rust `redstart-core` networking and ACP protocol library via Mozilla UniFFI (`RedstartCoreFFI.xcframework`).
 
 ## Key Features
 

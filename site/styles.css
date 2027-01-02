@@ -1691,6 +1691,38 @@ code {
 
 .beta-head h2 { margin-top: 4px; }
 
+.beta-ios-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  margin-top: 20px;
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.beta-ios-copy {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.beta-ios-copy .beta-step-head svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.beta-ios-copy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.56;
+}
+
 .beta-steps {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
