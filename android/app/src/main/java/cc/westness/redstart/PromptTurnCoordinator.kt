@@ -160,7 +160,7 @@ internal class PromptTurnCoordinator(
         if (currentState.url.isBlank()) return
         currentState.sessionId?.let { sid -> rt.draftStore.remove(currentState.activeHostId, sid) }
         rt.pendingPromptAfterConnect = QueuedPrompt(text, audioClip, currentState.url.trim(), currentState.sessionId)
-        rt.state.update { it.withBanner("Resuming session…").copy(composerDraft = "") }
+        rt.state.update(SessionLifecycleReducers::applyStagedPromptForReconnect)
         if (!rt.pendingConnectActions.isConnectInFlight() && rt.connectJob?.isActive != true) {
             rt.reconnectCoordinator.cancel(resetAttempts = true)
             rt.bus.connectInternal(buildStagedPromptReconnectParams(currentState))
