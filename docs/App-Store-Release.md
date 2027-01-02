@@ -90,6 +90,9 @@ All screenshots in `assets/app-store/` are pre-flattened 8-bit opaque RGB PNGs (
 - **iPad 13" Display (`2064×2752`, primary required slot):**
   1. `assets/app-store/ipad-01-chat.png`
   2. `assets/app-store/ipad-02-chat-light.png`
+- **App Store Creative Assets (Woodland Field Guide key art, opaque 8-bit RGB):**
+  - **Product Page Header (`3840×1646`, 21:9):** `assets/app-store/header-3840x1646.png`
+  - **Search Results Image (`3840×2560`, 3:2):** `assets/app-store/search-results-3840x2560.png`
 - **App Icon (`1024×1024`, opaque RGB):** Bundled directly in `ios/Redstart/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
 
 ---
