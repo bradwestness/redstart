@@ -16,8 +16,8 @@ Security fixes are provided for the latest release line of Redstart.
 | Version | Supported |
 | :--- | :--- |
 | `1.x` (planned GA) | Active security support |
-| `0.12.x` (current release) | Active security fixes until `1.0.0` |
-| `< 0.12` | Unsupported |
+| `0.13.x` (current release) | Active security fixes until `1.0.0` |
+| `< 0.13` | Unsupported |
 
 ## Reporting a Vulnerability
 

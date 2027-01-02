@@ -56,7 +56,7 @@ jobs:
           with open("ios/project.yml", "r", encoding="utf-8") as f:
               text = f.read()
           m = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', text)
-          print(m.group(1) if m else "0.12.1")
+          print(m.group(1) if m else "0.13.0")
           PY
           )"
 
