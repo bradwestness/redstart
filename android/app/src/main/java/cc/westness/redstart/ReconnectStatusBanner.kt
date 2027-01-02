@@ -72,7 +72,9 @@ internal fun ReconnectStatusBanner(
         }
     }
     if (!visibleCandidate || (!bannerShown && !showImmediately)) return
-    val isInFlight = connectionState.startsWith("Connecting") || connectionState.startsWith("Reconnecting")
+    val isInFlight = connectionState.startsWith("Connecting") ||
+        connectionState.startsWith("Reconnecting") ||
+        connectionState.startsWith("Resuming")
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         shape = RoundedCornerShape(999.dp),

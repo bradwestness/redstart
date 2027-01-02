@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Sticky `"Resuming session…"` Error Banner on Android (`android/`):** Stopped putting the transient `"Resuming session…"` reconnect state into the dismissible `ErrorBannerCard` when staging a prompt during an in-flight reconnect ([PromptTurnCoordinator.kt](android/app/src/main/java/cc/westness/redstart/PromptTurnCoordinator.kt), [SessionLifecycleReducers.kt](android/app/src/main/java/cc/westness/redstart/SessionLifecycleReducers.kt), [ReconnectStatusBanner.kt](android/app/src/main/java/cc/westness/redstart/ReconnectStatusBanner.kt), [ReconnectPreservationTest.kt](android/app/src/test/java/cc/westness/redstart/ReconnectPreservationTest.kt)); instead routes it through the transient status/activity indicator so it clears automatically once the session reconnects.
+
 ## [0.13.0] - 2027-01-01
 
 ### Added

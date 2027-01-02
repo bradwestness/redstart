@@ -160,7 +160,7 @@ internal class PromptTurnCoordinator(
         if (currentState.url.isBlank()) return
         currentState.sessionId?.let { sid -> rt.draftStore.remove(currentState.activeHostId, sid) }
         rt.pendingPromptAfterConnect = QueuedPrompt(text, audioClip, currentState.url.trim(), currentState.sessionId)
-        rt.state.update { it.withBanner("Resuming session…").copy(composerDraft = "") }
+        rt.state.update(::applyStagedPromptForReconnect)
         if (!rt.pendingConnectActions.isConnectInFlight() && rt.connectJob?.isActive != true) {
             rt.reconnectCoordinator.cancel(resetAttempts = true)
             rt.bus.connectInternal(buildStagedPromptReconnectParams(currentState))
@@ -168,6 +168,15 @@ internal class PromptTurnCoordinator(
     }
 
     internal companion object {
+        fun applyStagedPromptForReconnect(current: RedstartUiState): RedstartUiState {
+            val base = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
+            return base.copy(
+                composerDraft = "",
+                connectionState = RESUMING_SESSION_STATUS,
+                activityLabel = if (base.isGenerating) base.activityLabel else RESUMING_SESSION_STATUS,
+            )
+        }
+
         fun buildStagedPromptReconnectParams(currentState: RedstartUiState): HostConnectParams =
             HostConnectParams(
                 url = currentState.url,

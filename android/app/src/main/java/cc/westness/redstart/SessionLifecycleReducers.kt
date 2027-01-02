@@ -5,6 +5,8 @@ import uniffi.redstart_core.RedstartEvent
 import uniffi.redstart_core.ServerHandshakeEventInfo
 import uniffi.redstart_core.SessionInfo
 
+internal const val RESUMING_SESSION_STATUS = "Resuming session…"
+
 internal object SessionLifecycleReducers {
     fun canDispatchPrompt(
         state: RedstartUiState,
@@ -49,20 +51,23 @@ internal object SessionLifecycleReducers {
         current: RedstartUiState,
         restoredDraftText: String? = null,
         isAutoReconnect: Boolean = false,
-    ): RedstartUiState = current.copy(
-        isConnected = false,
-        isLoadingSession = false,
-        isGenerating = false,
-        activityLabel = null,
-        connectionState = "Update required",
-        showConnectionEditor = if (isAutoReconnect) current.showConnectionEditor else false,
-        errorDialogMessage = null,
-        composerDraft = if (!restoredDraftText.isNullOrBlank()) {
-            current.composerDraft.ifBlank { restoredDraftText }
-        } else {
-            current.composerDraft
-        },
-    )
+    ): RedstartUiState {
+        val base = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
+        return base.copy(
+            isConnected = false,
+            isLoadingSession = false,
+            isGenerating = false,
+            activityLabel = null,
+            connectionState = "Update required",
+            showConnectionEditor = if (isAutoReconnect) base.showConnectionEditor else false,
+            errorDialogMessage = null,
+            composerDraft = if (!restoredDraftText.isNullOrBlank()) {
+                base.composerDraft.ifBlank { restoredDraftText }
+            } else {
+                base.composerDraft
+            },
+        )
+    }
     fun applyAuthResult(
         current: RedstartUiState,
         success: Boolean,
@@ -271,7 +276,8 @@ internal object SessionLifecycleReducers {
         updatedSessions: List<SessionInfo>,
         restoredDraft: SessionDraft?,
     ): RedstartUiState {
-        val cleaned = SessionHistoryReconciler.clearSessionAttention(current, activeSession)
+        val bannerCleaned = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
+        val cleaned = SessionHistoryReconciler.clearSessionAttention(bannerCleaned, activeSession)
         val draftAlreadySent = restoredDraft != null &&
             restoredDraft.images.isEmpty() &&
             restoredDraft.resources.isEmpty() &&
@@ -284,6 +290,7 @@ internal object SessionLifecycleReducers {
             sessionId = activeSession,
             isConnected = true,
             isLoadingSession = false,
+            activityLabel = if (cleaned.activityLabel == RESUMING_SESSION_STATUS) null else cleaned.activityLabel,
             needsTailscaleReminder = false,
             errorDialogMessage = null,
             composerDraft = if (applyDraft) restoredDraft.text else cleaned.composerDraft,
@@ -325,7 +332,8 @@ internal object SessionLifecycleReducers {
         quietFailure: Boolean = false,
     ): RedstartUiState {
         val suppressInterrupts = isAutoReconnect || missingTailscale || quietFailure
-        return current.copy(
+        val base = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
+        return base.copy(
             isVpnActive = vpnActive,
             needsTailscaleReminder = missingTailscale,
             connectionState = when {
@@ -408,23 +416,26 @@ internal object SessionLifecycleReducers {
         clearComposerDraft: Boolean,
         attachments: List<UserAttachmentUi> = emptyList(),
         steered: Boolean = false,
-    ): RedstartUiState = current.copy(
-        isGenerating = true,
-        activityLabel = label,
-        planSteps = emptyList(),
-        speakingItemId = null,
-        composerDraft = if (clearComposerDraft) "" else current.composerDraft,
-        pendingImages = if (clearComposerDraft) emptyList() else current.pendingImages,
-        pendingResources = if (clearComposerDraft) emptyList() else current.pendingResources,
-        items = current.items + TimelineItem.Chat(
-            id = msgId,
-            sender = "You",
-            body = displayBody,
-            imageCount = imageCount,
-            attachments = attachments,
-            steered = steered,
-        ),
-    )
+    ): RedstartUiState {
+        val base = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
+        return base.copy(
+            isGenerating = true,
+            activityLabel = label,
+            planSteps = emptyList(),
+            speakingItemId = null,
+            composerDraft = if (clearComposerDraft) "" else base.composerDraft,
+            pendingImages = if (clearComposerDraft) emptyList() else base.pendingImages,
+            pendingResources = if (clearComposerDraft) emptyList() else base.pendingResources,
+            items = base.items + TimelineItem.Chat(
+                id = msgId,
+                sender = "You",
+                body = displayBody,
+                imageCount = imageCount,
+                attachments = attachments,
+                steered = steered,
+            ),
+        )
+    }
 
     fun clearSteeredFlag(
         current: RedstartUiState,

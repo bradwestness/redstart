@@ -373,4 +373,42 @@ class ReconnectPreservationTest {
             vm.onAppBackgrounded()
         }
     }
+
+    @Test
+    fun stagingPromptForReconnectDoesNotStickErrorBannerAndClearsOnConnectSuccess() {
+        val initial = RedstartUiState(
+            url = "wss://workstation.ts.net/acp/agy",
+            sessionId = "s-1",
+            isConnected = false,
+            connectionState = "Reconnecting…",
+            composerDraft = "Please run tests",
+        )
+
+        val staged = PromptTurnCoordinator.applyStagedPromptForReconnect(initial)
+        assertEquals("", staged.composerDraft)
+        assertEquals(null, staged.bannerMessage)
+        assertEquals(RESUMING_SESSION_STATUS, staged.connectionState)
+        assertEquals(RESUMING_SESSION_STATUS, staged.activityLabel)
+
+        // When reconnect completes, the transient resuming activity clears automatically.
+        val connected = SessionLifecycleReducers.applyConnectSuccess(
+            current = staged,
+            activeSession = "s-1",
+            updatedSessions = emptyList(),
+            restoredDraft = null,
+        )
+        assertEquals(true, connected.isConnected)
+        assertEquals(null, connected.bannerMessage)
+        assertEquals(null, connected.activityLabel)
+
+        // Genuine session banners (e.g. fresh session notice) are preserved on connect success.
+        val freshNotice = SessionLifecycleReducers.applyConnectSuccess(
+            current = staged.withBanner("Started a fresh session here"),
+            activeSession = "s-2",
+            updatedSessions = emptyList(),
+            restoredDraft = null,
+        )
+        assertEquals("Started a fresh session here", freshNotice.bannerMessage)
+        assertEquals(null, freshNotice.activityLabel)
+    }
 }
