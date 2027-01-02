@@ -5,12 +5,13 @@
 [![CI](https://github.com/bradwestness/redstart/actions/workflows/ci.yml/badge.svg)](https://github.com/bradwestness/redstart/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-DEA584)](https://www.rust-lang.org/)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84)](https://developer.android.com/compose)
-[![iOS](https://img.shields.io/badge/iOS%20%26%20iPadOS-SwiftUI-0A84FF)](https://developer.apple.com/xcode/swiftui/)
+[![iOS](https://img.shields.io/badge/iOS%20%26%20iPadOS-SwiftUI-0A84FF)](https://apps.apple.com/us/app/redstart-client/id6853279548)
+[![App Store](https://img.shields.io/badge/App%20Store-Redstart%20Client-0D96F6)](https://apps.apple.com/us/app/redstart-client/id6853279548)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/bradwestness/redstart/blob/main/LICENSE)
 
 **Tailscale-native ACP host server, Web UI, Android (Jetpack Compose), and iOS/iPadOS (SwiftUI) clients powered by Rust and UniFFI.**
 
-[Website](https://redstart.westness.cc) · [Android Closed Beta](https://redstart.westness.cc/#android-beta) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
+[Website](https://redstart.westness.cc) · [App Store (iOS & iPadOS)](https://apps.apple.com/us/app/redstart-client/id6853279548) · [Android Closed Beta](https://redstart.westness.cc/#android-beta) · [Setup Walkthrough](https://github.com/bradwestness/redstart/wiki/Getting-Started) · [Roadmap](https://github.com/bradwestness/redstart/blob/main/ROADMAP.md) · [Changelog](https://github.com/bradwestness/redstart/blob/main/CHANGELOG.md) · [Contributing](https://github.com/bradwestness/redstart/blob/main/CONTRIBUTING.md) · [Security](https://github.com/bradwestness/redstart/blob/main/SECURITY.md)
 
 Redstart lets you talk to a persistent local coding agent (`agy acp` or any stdio ACP server) from your browser, iPhone/iPad, or Android phone over your private Tailscale tailnet—no third-party cloud relays, no SSH terminal juggling.
 
@@ -40,6 +41,9 @@ Swipe up from the mic button for a zero-tap, full-screen OLED voice cockpit with
 | :---: | :---: |
 | ![Android Hands-Free Mode Speaking](assets/screenshots/android-hands-free.png) | ![Android Hands-Free Mode Listening](assets/screenshots/android-hands-free-listening.png) |
 
+> **Download for iOS & iPadOS (App Store):**
+> Install **[Redstart Client on the App Store](https://apps.apple.com/us/app/redstart-client/id6853279548)** (free, MIT-licensed, iOS & iPadOS 18+).
+>
 > **Join the Android Closed Beta (Google Play):**
 > 1. Join the open tester group: **[redstart-testers@googlegroups.com](https://groups.google.com/g/redstart-testers)**
 > 2. Opt in on the web: **[play.google.com/apps/testing/cc.westness.redstart](https://play.google.com/apps/testing/cc.westness.redstart)**

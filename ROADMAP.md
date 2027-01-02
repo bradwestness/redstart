@@ -6,8 +6,8 @@ This is a living, prioritized roadmap organized into **Now / Next / Later** by i
 
 Remaining external distribution milestones before tagging `v1.0.0`:
 
-- **Apple App Store (iOS & iPadOS)** — Clear App Review on the initial submission (`Redstart Client`) and verify the automated `.github/workflows/ios-release.yml` App Store Connect upload on tag.
 - **Google Play Store (Android)** — Complete Google Play's **14-day / 12-tester closed testing** requirement on the `alpha` Closed Testing track and promote to Production.
+- **Automated iOS Release Verification** — Verify `.github/workflows/ios-release.yml` App Store Connect upload on the next tagged release (`Redstart Client` is live on the App Store).
 
 ## Now
 
