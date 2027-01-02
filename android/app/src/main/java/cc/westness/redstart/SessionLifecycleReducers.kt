@@ -47,15 +47,6 @@ internal object SessionLifecycleReducers {
         !connectInFlight &&
         !connectJobActive
 
-    fun applyStagedPromptForReconnect(current: RedstartUiState): RedstartUiState {
-        val base = if (current.bannerMessage == RESUMING_SESSION_STATUS) current.clearBanner() else current
-        return base.copy(
-            composerDraft = "",
-            connectionState = RESUMING_SESSION_STATUS,
-            activityLabel = if (base.isGenerating) base.activityLabel else RESUMING_SESSION_STATUS,
-        )
-    }
-
     fun applyHardIncompatibleConnect(
         current: RedstartUiState,
         restoredDraftText: String? = null,

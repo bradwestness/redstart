@@ -384,7 +384,7 @@ class ReconnectPreservationTest {
             composerDraft = "Please run tests",
         )
 
-        val staged = SessionLifecycleReducers.applyStagedPromptForReconnect(initial)
+        val staged = PromptTurnCoordinator.applyStagedPromptForReconnect(initial)
         assertEquals("", staged.composerDraft)
         assertEquals(null, staged.bannerMessage)
         assertEquals(RESUMING_SESSION_STATUS, staged.connectionState)
